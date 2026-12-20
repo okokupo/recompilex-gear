@@ -139,9 +139,11 @@ NSString* ButtonLabel(std::size_t index) {
 // The right-hand text of a Button Settings row: the target and where it comes from.
 NSString* TargetText(const rx::player::InputProfile& profile, const rx::player::InputProfile& shared, std::size_t index) {
     const auto effective = profile.Effective(rx::player::ControllerButtons[index], shared);
-    // The menu's name for the target; None and a name the game rejects keep their spelling.
+    // The menu's name for the target, in three cases: a PlayStation button by its symbol, None as 无, and a name the game
+    // rejects with its spelling. Display only, as PadButtonLabels: a file still gets NoneTarget and PadButtons entries.
     const auto row = rx::player::TargetIndex(effective.target);
-    const auto label = row < rx::player::PadButtonLabels.size() ? rx::player::PadButtonLabels[row] : effective.target;
+    const auto label = row < rx::player::PadButtonLabels.size() ? rx::player::PadButtonLabels[row]
+                                                               : effective.target == rx::player::NoneTarget ? std::string_view{"无"} : effective.target;
     switch (effective.source) {
         case rx::player::TargetSource::Invalid: return @"无效";
         case rx::player::TargetSource::SharedFile: return [NSString stringWithFormat:@"%@（共享文件）", InputText(label)];
