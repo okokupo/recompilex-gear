@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "SDL_gamecontroller.h"
 #include "SDL_joystick.h"
 #include "prx/libc/include/general/LogMacros.hpp"
 #include "prx/libSceVideoOut/include/Pro2Ble.hpp"
