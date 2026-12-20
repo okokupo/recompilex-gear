@@ -702,7 +702,7 @@ BOOL AttachWindow(UIWindow* window) {
 
 - (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) return @"把每个游戏的文件夹（含 eboot.bin 和 sce_sys 的那个）拷进本 app 的 Documents 文件夹。在游戏上向左轻扫可移除，下拉刷新。";
-    return @"游戏中三指轻点屏幕呼出 RecompileX 菜单：显示方式、诊断浮层和退回游戏库。";
+    return @"游戏中三指轻点屏幕呼出 RecompileX 菜单：显示方式、诊断浮层、按键设置和退回游戏库。";
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
