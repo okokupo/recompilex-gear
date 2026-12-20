@@ -388,6 +388,11 @@ if(BUILD_TESTING)
         set_tests_properties(pad_output_pacing PROPERTIES ENVIRONMENT_MODIFICATION
             "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
     endif()
+    add_test_executable(switch2_proto_tests tests/Switch2Proto.cpp)
+    target_include_directories(switch2_proto_tests PRIVATE ${LIBS_INCLUDE_DIR})
+    set_target_properties(switch2_proto_tests PROPERTIES CXX_EXTENSIONS OFF)
+    configure_host_test_executable(switch2_proto_tests)
+    add_test(NAME switch2_proto COMMAND switch2_proto_tests)
 endif()
 
 if(BUILD_TESTING)
