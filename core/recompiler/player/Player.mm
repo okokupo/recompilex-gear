@@ -3,10 +3,13 @@
 #import <objc/runtime.h>
 
 #include "DisplayMode.hpp"
+#include "InputProfile.hpp"
 #include "LiveContainerTweaks.hpp"
 
+#include <cerrno>
 #include <crt_externs.h>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <mach/mach.h>
 #include <os/proc.h>
 #include <unistd.h>
@@ -76,6 +79,72 @@ bool IsDirectory(NSString* path) {
 
 NSString* DocumentsPath() {
     return NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+}
+
+// The input mapping of the running game (docs/user/INPUT_MAPPING.md). The shared file is the one ANYPS5_INPUT_CONFIG names;
+// the game looks for the per-title profiles beside it. A game without a title ID has no profile, so its settings go there.
+NSString* InputProfilePath(NSString* titleId) {
+    NSString* name = titleId.length ? [NSString stringWithFormat:@"anyps5-input.%@.ini", titleId] : @"anyps5-input.ini";
+    return [DocumentsPath() stringByAppendingPathComponent:name];
+}
+
+std::string DataBytes(NSData* data) {
+    if (data == nil || data.length == 0) return {};
+    return std::string(static_cast<const char*>(data.bytes), static_cast<std::size_t>(data.length));
+}
+
+std::string ReadFileBytes(NSString* path) {
+    return DataBytes([NSData dataWithContentsOfFile:path]);
+}
+
+NSString* InputText(std::string_view text) {
+    return [[NSString alloc] initWithBytes:text.data() length:text.size() encoding:NSUTF8StringEncoding];
+}
+
+// Writes a temporary file beside `path` and renames it over `path`, so the game never reads half a file. Returns nil, or the
+// reason `path` is unchanged.
+NSString* WriteFileAtomically(NSString* path, std::string_view text) {
+    NSString* temporary = [path stringByAppendingString:@".tmp"];
+    const char* temporaryName = temporary.fileSystemRepresentation;
+    const int descriptor = open(temporaryName, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (descriptor < 0) return [NSString stringWithFormat:@"Cannot create %@: %s", temporary.lastPathComponent, std::strerror(errno)];
+    std::size_t written = 0;
+    int reason = 0;
+    while (written < text.size()) {
+        const ssize_t count = write(descriptor, text.data() + written, text.size() - written);
+        if (count > 0) written += static_cast<std::size_t>(count);
+        else if (count < 0 && errno == EINTR) continue;
+        else {
+            reason = count < 0 ? errno : EIO;
+            break;
+        }
+    }
+    if (close(descriptor) != 0 && reason == 0) reason = errno;
+    if (reason == 0 && rename(temporaryName, path.fileSystemRepresentation) != 0) reason = errno;
+    if (reason != 0) unlink(temporaryName);
+    return reason == 0 ? nil : [NSString stringWithFormat:@"Cannot write %@: %s", path.lastPathComponent, std::strerror(reason)];
+}
+
+// iPad shows an action sheet as a popover that needs an anchor, as confirmRemove: does below; an alert has no popover and
+// ignores this.
+void AnchorPopover(UIAlertController* alert, UIView* view) {
+    alert.popoverPresentationController.sourceView = view;
+    alert.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(view.bounds), CGRectGetMidY(view.bounds), 1, 1);
+}
+
+NSString* ButtonLabel(std::size_t index) {
+    return InputText(rx::player::ControllerButtonLabels[index]);
+}
+
+// The right-hand text of a Button Settings row: the target and where it comes from.
+NSString* TargetText(const rx::player::InputProfile& profile, const rx::player::InputProfile& shared, std::size_t index) {
+    const auto effective = profile.Effective(rx::player::ControllerButtons[index], shared);
+    switch (effective.source) {
+        case rx::player::TargetSource::Invalid: return @"Invalid";
+        case rx::player::TargetSource::SharedFile: return [NSString stringWithFormat:@"%@ (shared file)", InputText(effective.target)];
+        case rx::player::TargetSource::Default: return [NSString stringWithFormat:@"%@ (default)", InputText(effective.target)];
+        default: return InputText(effective.target);
+    }
 }
 
 void RedirectOutput(NSString* path) {
@@ -752,6 +821,172 @@ BOOL AttachWindow(UIWindow* window) {
 
 @end
 
+// Button Settings, the second level: the PlayStation button a controller button sends, None to switch it off, or Restore
+// default to drop its line from the profile.
+@interface RxButtonTargetController : UITableViewController
+@property(nonatomic, copy) NSString* profilePath;
+@property(nonatomic, assign) NSInteger buttonIndex;
+@property(nonatomic, assign) NSInteger current;
+@property(nonatomic, assign) BOOL customized;
+@end
+
+@implementation RxButtonTargetController
+
+- (instancetype)init {
+    return [super initWithStyle:UITableViewStyleInsetGrouped];
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    [self.tableView registerClass:[UITableViewCell class] forCellReuseIdentifier:@"target"];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView*)tableView {
+    return 2;
+}
+
+- (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
+    return section == 0 ? static_cast<NSInteger>(rx::player::PadButtons.size() + 1) : 1;
+}
+
+- (NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
+    if (section != 0) return nil;
+    const auto index = static_cast<std::size_t>(self.buttonIndex);
+    return [NSString stringWithFormat:@"%@ sends", index < rx::player::ControllerButtons.size() ? ButtonLabel(index) : @"Button"];
+}
+
+- (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
+    return section == 0 ? nil : @"Restore default deletes the line for this button from the profile, so the shared file or the built-in assignment applies.";
+}
+
+- (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
+    UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:@"target" forIndexPath:indexPath];
+    UIListContentConfiguration* content = [UIListContentConfiguration valueCellConfiguration];
+    cell.accessoryType = UITableViewCellAccessoryNone;
+    if (indexPath.section == 1) {
+        content.text = @"Restore default";
+        content.textProperties.color = UIColor.systemRedColor;
+        if (!self.customized) cell.accessoryType = UITableViewCellAccessoryCheckmark;
+    } else if (indexPath.row == static_cast<NSInteger>(rx::player::NoneTargetIndex)) {
+        content.text = @"None (button off)";
+        if (indexPath.row == self.current) cell.accessoryType = UITableViewCellAccessoryCheckmark;
+    } else {
+        content.text = InputText(rx::player::PadButtons[static_cast<std::size_t>(indexPath.row)]);
+        if (indexPath.row == self.current) cell.accessoryType = UITableViewCellAccessoryCheckmark;
+    }
+    cell.contentConfiguration = content;
+    return cell;
+}
+
+- (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    const bool restore = indexPath.section == 1;
+    const auto row = static_cast<std::size_t>(indexPath.row);
+    const auto index = static_cast<std::size_t>(self.buttonIndex);
+    if (index >= rx::player::ControllerButtons.size() || (!restore && row > rx::player::NoneTargetIndex)) return;
+    const auto target = restore ? std::string_view{} : row == rx::player::NoneTargetIndex ? rx::player::NoneTarget : rx::player::PadButtons[row];
+    const auto button = rx::player::ControllerButtons[index];
+    const rx::player::InputProfile profile(ReadFileBytes(self.profilePath));
+    NSString* failure = WriteFileAtomically(self.profilePath, profile.WithAssignment(button, target));
+    if (failure != nil) {
+        Report([NSString stringWithFormat:@"button settings: %@", failure]);
+        UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Not saved" message:failure preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+        AnchorPopover(alert, self.view);
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+    Report([NSString stringWithFormat:@"button settings: %@ = %@", InputText(button), target.empty() ? @"default" : InputText(target)]);
+    [self.navigationController popViewControllerAnimated:YES];
+}
+
+@end
+
+// Button Settings, the first level: one row per controller button with the PlayStation button it sends now.
+@interface RxButtonListController : UITableViewController
+@property(nonatomic, copy) NSString* profilePath;
+@property(nonatomic, copy) NSString* sharedPath;
+@property(nonatomic, copy) NSString* fileDescription;
+@property(nonatomic, strong) NSData* profileData;
+@property(nonatomic, strong) NSData* sharedData;
+@property(nonatomic, copy) void (^done)(void);
+@end
+
+@implementation RxButtonListController
+
+- (instancetype)init {
+    return [super initWithStyle:UITableViewStyleInsetGrouped];
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"Button Settings";
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(finish)];
+    [self.tableView registerClass:[UITableViewCell class] forCellReuseIdentifier:@"button"];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    self.profileData = [NSData dataWithContentsOfFile:self.profilePath];
+    self.sharedData = [NSData dataWithContentsOfFile:self.sharedPath];
+    [self.tableView reloadData];
+}
+
+- (void)finish {
+    __weak RxButtonListController* weakSelf = self;
+    [weakSelf dismissViewControllerAnimated:YES completion:^{
+        if (weakSelf.done) weakSelf.done();
+    }];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView*)tableView {
+    return 1;
+}
+
+- (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
+    return static_cast<NSInteger>(rx::player::ControllerButtons.size());
+}
+
+- (NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
+    return @"Controller button and the PlayStation button it sends";
+}
+
+- (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
+    return [NSString stringWithFormat:@"Saved to %@. A running game applies a change within a second or two.", self.fileDescription];
+}
+
+- (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
+    const auto index = static_cast<std::size_t>(indexPath.row);
+    UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:@"button" forIndexPath:indexPath];
+    const rx::player::InputProfile profile(DataBytes(self.profileData));
+    const rx::player::InputProfile shared(DataBytes(self.sharedData));
+    UIListContentConfiguration* content = [UIListContentConfiguration valueCellConfiguration];
+    content.text = ButtonLabel(index);
+    content.secondaryText = TargetText(profile, shared, index);
+    cell.contentConfiguration = content;
+    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    return cell;
+}
+
+- (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    const auto index = static_cast<std::size_t>(indexPath.row);
+    if (index >= rx::player::ControllerButtons.size()) return;
+    const rx::player::InputProfile profile(DataBytes(self.profileData));
+    const rx::player::InputProfile shared(DataBytes(self.sharedData));
+    const auto button = rx::player::ControllerButtons[index];
+    const auto effective = profile.Effective(button, shared);
+    RxButtonTargetController* targets = [[RxButtonTargetController alloc] init];
+    targets.title = ButtonLabel(index);
+    targets.profilePath = self.profilePath;
+    targets.buttonIndex = static_cast<NSInteger>(index);
+    targets.current = effective.target.empty() ? NSNotFound : static_cast<NSInteger>(rx::player::TargetIndex(effective.target));
+    targets.customized = profile.Assignment(button).present;
+    [self.navigationController pushViewController:targets animated:YES];
+}
+
+@end
+
 @interface RxPlayerDelegate : UIResponder <UIApplicationDelegate, UIGestureRecognizerDelegate>
 @property(nonatomic, strong) UIWindow* window;
 @property(nonatomic, strong) UILabel* status;
@@ -1001,6 +1236,9 @@ BOOL AttachWindow(UIWindow* window) {
         style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
         [weakSelf showDisplayMenu];
     }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Button settings" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
+        [weakSelf showButtonSettings];
+    }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"Quit to library" style:UIAlertActionStyleDestructive handler:^(UIAlertAction*) {
         [weakSelf confirmQuit];
     }]];
@@ -1012,6 +1250,28 @@ BOOL AttachWindow(UIWindow* window) {
 
 - (void)closeMenu {
     self.menuWindow.hidden = YES;
+}
+
+// Shows `controller` from the menu window; a menu that is still closing is dismissed first.
+- (void)presentInMenu:(UIViewController*)controller {
+    UIViewController* root = self.menuWindow.rootViewController;
+    void (^present)(void) = ^{ [root presentViewController:controller animated:YES completion:nil]; };
+    if (root.presentedViewController != nil) [root dismissViewControllerAnimated:NO completion:present];
+    else present();
+}
+
+- (void)showButtonSettings {
+    RxButtonListController* list = [[RxButtonListController alloc] init];
+    list.profilePath = InputProfilePath(self.game.titleId);
+    list.sharedPath = InputProfilePath(nil);
+    list.fileDescription = self.game.titleId.length ? list.profilePath.lastPathComponent
+                                                    : [list.profilePath.lastPathComponent stringByAppendingString:@" (all games)"];
+    __weak RxPlayerDelegate* weakSelf = self;
+    list.done = ^{ [weakSelf closeMenu]; };
+    self.menuWindow.hidden = NO;
+    UINavigationController* navigation = [[UINavigationController alloc] initWithRootViewController:list];
+    navigation.modalPresentationStyle = UIModalPresentationFormSheet;
+    [self presentInMenu:navigation];
 }
 
 - (void)confirmQuit {
@@ -1037,6 +1297,19 @@ BOOL AttachWindow(UIWindow* window) {
     _exit(0);
 }
 
+// The game reads anyps5-input.ini and the per-title profiles from ANYPS5_INPUT_CONFIG and reloads them when they change
+// (docs/user/INPUT_MAPPING.md). It stops when the named file is missing, so the file is created first. This has to run
+// before the game starts: PadInput reads ANYPS5_INPUT_WATCH when it is constructed.
+- (void)prepareInputMapping {
+    NSString* path = InputProfilePath(nil);
+    NSFileManager* files = [NSFileManager defaultManager];
+    if ([files fileExistsAtPath:path] || [files createFileAtPath:path contents:[NSData data] attributes:nil])
+        setenv("ANYPS5_INPUT_CONFIG", path.fileSystemRepresentation, 1);
+    else
+        Report([NSString stringWithFormat:@"input mapping: cannot create %@; the game will look in its own folder", path]);
+    setenv("ANYPS5_INPUT_WATCH", "1", 1);
+}
+
 - (void)setDiagnosticsVisible:(BOOL)visible {
     [RxDiagnostics setEnabled:visible];
     if (visible) [self.diagnostics showInScene:self.window.windowScene];
@@ -1057,6 +1330,7 @@ BOOL AttachWindow(UIWindow* window) {
     NSString* vulkan = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libMoltenVK.dylib"];
     setenv("ANYPS5_VULKAN_LIBRARY", vulkan.fileSystemRepresentation, 1);
     setenv("SDL_VULKAN_LIBRARY", vulkan.fileSystemRepresentation, 1);
+    [self prepareInputMapping];
     if (chdir(root.fileSystemRepresentation) != 0) {
         [self report:@"Cannot open the game's folder."];
         return;
