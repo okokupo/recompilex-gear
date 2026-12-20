@@ -13,6 +13,7 @@
 
 #include "SDL.h"
 #include "prx/libSceVideoOut/include/PadInput.hpp"
+#include "prx/libSceVideoOut/include/Pro2Ble.hpp"
 #include "prx/libSceVideoOut/include/DualSenseStatus.hpp"
 #include "prx/libScePad/include/PadTriggerEffect.hpp"
 #include "prx/libSceVideoOut/include/PadStatusSdl.hpp"
@@ -106,6 +107,8 @@ PadInput::~PadInput() {
     for (int i = 0; i < PAD_MAX_CONTROLLERS; ++i) {
         closeController(i);
     }
+    // A Switch 2 Pro Controller on Bluetooth is an SDL controller the transport attaches: it goes before SDL's subsystem does
+    Pad::Pro2BleStop();
     if (controllerSubsystem) SDL_QuitSubSystem(SDL_INIT_GAMECONTROLLER);
 }
 
@@ -121,6 +124,8 @@ void PadInput::openAvailableControllers() {
         if (!SDL_IsGameController(deviceIndex)) continue;
         openController(deviceIndex);
     }
+    // A Switch 2 Pro Controller that pairs over Bluetooth later arrives as a controller SDL adds (Pro2Ble.hpp)
+    Pad::Pro2BleStart();
 }
 
 void PadInput::openController(int deviceIndex) {

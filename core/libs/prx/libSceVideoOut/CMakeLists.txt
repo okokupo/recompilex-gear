@@ -38,6 +38,13 @@ target_link_libraries(libSceVideoOut PRIVATE libSceAgcDriver libScePad libSceUse
 if(WIN32)
     target_link_libraries(libSceVideoOut PRIVATE comctl32 dxgi)
 endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    # A Switch 2 Pro Controller on Bluetooth becomes an SDL controller (src/Pro2Ble.mm): Objective-C++ with CoreBluetooth, compiled as the player's
+    # Player.mm is (core/recompiler/CMakeLists.txt)
+    target_sources(libSceVideoOut PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/Pro2Ble.mm)
+    set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/src/Pro2Ble.mm PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "-xobjective-c++;-fobjc-arc")
+    target_link_libraries(libSceVideoOut PRIVATE "-framework CoreBluetooth")
+endif()
 set_target_properties(libSceVideoOut PROPERTIES CXX_EXTENSIONS OFF)
 configure_windows_unwind(libSceVideoOut)
 
