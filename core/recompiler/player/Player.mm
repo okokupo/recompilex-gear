@@ -107,7 +107,7 @@ NSString* WriteFileAtomically(NSString* path, std::string_view text) {
     NSString* temporary = [path stringByAppendingString:@".tmp"];
     const char* temporaryName = temporary.fileSystemRepresentation;
     const int descriptor = open(temporaryName, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (descriptor < 0) return [NSString stringWithFormat:@"Cannot create %@: %s", temporary.lastPathComponent, std::strerror(errno)];
+    if (descriptor < 0) return [NSString stringWithFormat:@"无法创建 %@：%s", temporary.lastPathComponent, std::strerror(errno)];
     std::size_t written = 0;
     int reason = 0;
     while (written < text.size()) {
@@ -122,7 +122,7 @@ NSString* WriteFileAtomically(NSString* path, std::string_view text) {
     if (close(descriptor) != 0 && reason == 0) reason = errno;
     if (reason == 0 && rename(temporaryName, path.fileSystemRepresentation) != 0) reason = errno;
     if (reason != 0) unlink(temporaryName);
-    return reason == 0 ? nil : [NSString stringWithFormat:@"Cannot write %@: %s", path.lastPathComponent, std::strerror(reason)];
+    return reason == 0 ? nil : [NSString stringWithFormat:@"无法写入 %@：%s", path.lastPathComponent, std::strerror(reason)];
 }
 
 // iPad shows an action sheet as a popover that needs an anchor, as confirmRemove: does below; an alert has no popover and
@@ -140,9 +140,9 @@ NSString* ButtonLabel(std::size_t index) {
 NSString* TargetText(const rx::player::InputProfile& profile, const rx::player::InputProfile& shared, std::size_t index) {
     const auto effective = profile.Effective(rx::player::ControllerButtons[index], shared);
     switch (effective.source) {
-        case rx::player::TargetSource::Invalid: return @"Invalid";
-        case rx::player::TargetSource::SharedFile: return [NSString stringWithFormat:@"%@ (shared file)", InputText(effective.target)];
-        case rx::player::TargetSource::Default: return [NSString stringWithFormat:@"%@ (default)", InputText(effective.target)];
+        case rx::player::TargetSource::Invalid: return @"无效";
+        case rx::player::TargetSource::SharedFile: return [NSString stringWithFormat:@"%@（共享文件）", InputText(effective.target)];
+        case rx::player::TargetSource::Default: return [NSString stringWithFormat:@"%@（默认）", InputText(effective.target)];
         default: return InputText(effective.target);
     }
 }
@@ -267,10 +267,10 @@ NSString* DisplayKey(NSString* base, NSString* titleId) {
 
 NSString* DisplayTitle(rx::player::DisplayMode mode, double zoom) {
     switch (mode) {
-    case rx::player::DisplayMode::Fill: return @"Fill";
-    case rx::player::DisplayMode::Stretch: return @"Stretch";
-    case rx::player::DisplayMode::Zoom: return [NSString stringWithFormat:@"Zoom %.0f%%", rx::player::ClampZoom(zoom) * 100.0];
-    default: return @"Fit";
+    case rx::player::DisplayMode::Fill: return @"填充";
+    case rx::player::DisplayMode::Stretch: return @"拉伸";
+    case rx::player::DisplayMode::Zoom: return [NSString stringWithFormat:@"缩放 %.0f%%", rx::player::ClampZoom(zoom) * 100.0];
+    default: return @"适应";
     }
 }
 
@@ -319,7 +319,7 @@ BOOL AttachWindow(UIWindow* window) {
 - (NSString*)displayTitle {
     if (self.title.length) return self.title;
     if (self.titleId.length) return self.titleId;
-    return @"Game";
+    return @"游戏";
 }
 
 - (UIImage*)icon {
@@ -438,7 +438,7 @@ BOOL AttachWindow(UIWindow* window) {
     if ([files removeItemAtPath:game.library error:&failure]) {
         if (game.metadata) [files removeItemAtPath:game.metadata error:nil];
     } else if (game.file || stamp == nil) {
-        *error = [NSString stringWithFormat:@"Cannot remove the game: %@", failure.localizedDescription];
+        *error = [NSString stringWithFormat:@"无法移除游戏：%@", failure.localizedDescription];
         return NO;
     } else {
         NSMutableArray* list = [([NSUserDefaults.standardUserDefaults arrayForKey:HiddenGamesKey] ?: @[]) mutableCopy];
@@ -452,7 +452,7 @@ BOOL AttachWindow(UIWindow* window) {
     if (game.titleId) [folders addObject:[[documents stringByAppendingPathComponent:@"RecompileX"] stringByAppendingPathComponent:game.titleId]];
     for (NSString* folder in folders) {
         if ([files fileExistsAtPath:folder] && ![files removeItemAtPath:folder error:&failure]) {
-            *error = [NSString stringWithFormat:@"The game was removed, but %@ could not be deleted: %@", folder.lastPathComponent, failure.localizedDescription];
+            *error = [NSString stringWithFormat:@"游戏已移除，但 %@ 无法删除：%@", folder.lastPathComponent, failure.localizedDescription];
             return NO;
         }
     }
@@ -469,11 +469,11 @@ BOOL AttachWindow(UIWindow* window) {
     if ([game.data isEqualToString:app0]) return root;
     NSError* failure = nil;
     if (![files createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:&failure]) {
-        *error = [NSString stringWithFormat:@"Cannot create the game folder: %@", failure.localizedDescription];
+        *error = [NSString stringWithFormat:@"无法创建游戏文件夹：%@", failure.localizedDescription];
         return nil;
     }
     if (![game.data hasPrefix:[documents stringByAppendingString:@"/"]]) {
-        *error = @"The game data must be inside this app's Documents folder.";
+        *error = @"游戏数据必须位于本 app 的 Documents 文件夹内。";
         return nil;
     }
     NSString* relative = [@"../.." stringByAppendingPathComponent:[game.data substringFromIndex:documents.length + 1]];
@@ -482,12 +482,12 @@ BOOL AttachWindow(UIWindow* window) {
         if ([attributes.fileType isEqualToString:NSFileTypeSymbolicLink] &&
             [[files destinationOfSymbolicLinkAtPath:app0 error:nil] isEqualToString:relative]) return root;
         if (![files removeItemAtPath:app0 error:&failure]) {
-            *error = [NSString stringWithFormat:@"Cannot update the game folder link: %@", failure.localizedDescription];
+            *error = [NSString stringWithFormat:@"无法更新游戏文件夹链接：%@", failure.localizedDescription];
             return nil;
         }
     }
     if (![files createSymbolicLinkAtPath:app0 withDestinationPath:relative error:&failure]) {
-        *error = [NSString stringWithFormat:@"Cannot link the game data: %@", failure.localizedDescription];
+        *error = [NSString stringWithFormat:@"无法链接游戏数据：%@", failure.localizedDescription];
         return nil;
     }
     return root;
@@ -592,18 +592,18 @@ BOOL AttachWindow(UIWindow* window) {
 
 - (NSString*)heat {
     switch (NSProcessInfo.processInfo.thermalState) {
-    case NSProcessInfoThermalStateNominal: return @"Normal";
-    case NSProcessInfoThermalStateFair: return @"Warm";
-    case NSProcessInfoThermalStateSerious: return @"Hot";
-    case NSProcessInfoThermalStateCritical: return @"Critical";
+    case NSProcessInfoThermalStateNominal: return @"正常";
+    case NSProcessInfoThermalStateFair: return @"温热";
+    case NSProcessInfoThermalStateSerious: return @"发热";
+    case NSProcessInfoThermalStateCritical: return @"严重";
     }
-    return @"Unknown";
+    return @"未知";
 }
 
 - (NSString*)battery {
     UIDevice* device = UIDevice.currentDevice;
-    if (device.batteryLevel < 0) return @"n/a";
-    NSString* state = device.batteryState == UIDeviceBatteryStateCharging ? @" charging" : device.batteryState == UIDeviceBatteryStateFull ? @" full" : @"";
+    if (device.batteryLevel < 0) return @"未知";
+    NSString* state = device.batteryState == UIDeviceBatteryStateCharging ? @" 充电中" : device.batteryState == UIDeviceBatteryStateFull ? @" 已充满" : @"";
     return [NSString stringWithFormat:@"%.0f%%%@", device.batteryLevel * 100.0, state];
 }
 
@@ -615,7 +615,7 @@ BOOL AttachWindow(UIWindow* window) {
     self.lastFrames = frames;
     self.lastTime = now;
     const double available = static_cast<double>(os_proc_available_memory()) / (1024.0 * 1024.0);
-    self.label.text = [NSString stringWithFormat:@"  FPS %.0f   CPU %.0f%%  \n  Memory %.0f MB, %.0f MB free  \n  Heat %@   Battery %@  ",
+    self.label.text = [NSString stringWithFormat:@"  FPS %.0f   CPU %.0f%%  \n  内存 %.0f MB，可用 %.0f MB  \n  温度 %@   电量 %@  ",
                        fps, [self cpuPercent], [self footprintMB], available, [self heat], [self battery]];
 }
 
@@ -655,7 +655,7 @@ BOOL AttachWindow(UIWindow* window) {
     logo.layer.cornerRadius = 12;
     logo.layer.masksToBounds = YES;
     UILabel* eyebrow = [[UILabel alloc] init];
-    eyebrow.text = @"GAME LIBRARY";
+    eyebrow.text = @"游戏库";
     eyebrow.font = [UIFont systemFontOfSize:11 weight:UIFontWeightHeavy];
     eyebrow.textColor = AccentColor();
     UILabel* title = [[UILabel alloc] init];
@@ -697,19 +697,19 @@ BOOL AttachWindow(UIWindow* window) {
 }
 
 - (NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
-    return section == 0 ? @"Games" : @"Settings";
+    return section == 0 ? @"游戏" : @"设置";
 }
 
 - (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0) return @"Copy each game's folder, the one with eboot.bin and sce_sys, into this app's Documents folder. Swipe left on a game to remove it. Pull down to refresh.";
-    return @"In a game, tap the screen with three fingers for the RecompileX menu: display size, diagnostics and quitting to this library.";
+    if (section == 0) return @"把每个游戏的文件夹（含 eboot.bin 和 sce_sys 的那个）拷进本 app 的 Documents 文件夹。在游戏上向左轻扫可移除，下拉刷新。";
+    return @"游戏中三指轻点屏幕呼出 RecompileX 菜单：显示方式、诊断浮层和退回游戏库。";
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
     if (indexPath.section == 1) {
         UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:@"setting" forIndexPath:indexPath];
         UIListContentConfiguration* content = [UIListContentConfiguration valueCellConfiguration];
-        content.text = @"Show diagnostics in games";
+        content.text = @"在游戏中显示诊断浮层";
         cell.contentConfiguration = content;
         UISwitch* toggle = [[UISwitch alloc] init];
         toggle.on = [RxDiagnostics enabled];
@@ -730,9 +730,9 @@ BOOL AttachWindow(UIWindow* window) {
     content.imageProperties.cornerRadius = 10;
     cell.backgroundColor = PanelColor();
     if (self.games.count == 0) {
-        content.text = @"No games yet";
-        content.secondaryText = LiveContainerTweaks() ? @"Convert a game with RxProbe in LiveContainer, then open RecompileX again from LiveContainer's app list."
-                                                     : @"Convert a game with RxProbe, then install the RecompileX IPA it makes.";
+        content.text = @"还没有游戏";
+        content.secondaryText = LiveContainerTweaks() ? @"用 RxProbe 在 LiveContainer 里转换一个游戏，然后在 LiveContainer 的 app 列表里重新打开 RecompileX。"
+                                                     : @"用 RxProbe 转换一个游戏，然后安装它生成的 RecompileX IPA。";
         content.image = [UIImage systemImageNamed:@"square.stack.3d.up"];
         content.imageProperties.tintColor = SilverColor();
         cell.contentConfiguration = content;
@@ -743,8 +743,8 @@ BOOL AttachWindow(UIWindow* window) {
     RxGame* game = self.games[static_cast<NSUInteger>(indexPath.row)];
     content.text = [game displayTitle];
     NSString* titleId = game.titleId ?: @"Game.dylib";
-    content.secondaryText = game.data ? [NSString stringWithFormat:@"%@  ·  Ready", titleId]
-                                      : [NSString stringWithFormat:@"%@  ·  Add the game's folder to Documents", titleId];
+    content.secondaryText = game.data ? [NSString stringWithFormat:@"%@  ·  就绪", titleId]
+                                      : [NSString stringWithFormat:@"%@  ·  请把游戏文件夹放进 Documents", titleId];
     content.image = [game icon] ?: [UIImage systemImageNamed:@"gamecontroller.fill"];
     content.imageProperties.tintColor = AccentColor();
     cell.contentConfiguration = content;
@@ -759,9 +759,9 @@ BOOL AttachWindow(UIWindow* window) {
     RxGame* game = self.games[static_cast<NSUInteger>(indexPath.row)];
     if (game.data == nil) {
         UIAlertController* alert = [UIAlertController alertControllerWithTitle:[game displayTitle]
-            message:@"Copy this game's folder, the one with eboot.bin and sce_sys, into the RecompileX Documents folder in the Files app, then pull down to refresh."
+            message:@"在「文件」app 里把本游戏的文件夹（含 eboot.bin 和 sce_sys 的那个）拷进 RecompileX 的 Documents 文件夹，然后下拉刷新。"
             preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
         [self presentViewController:alert animated:YES completion:nil];
         return;
     }
@@ -771,7 +771,7 @@ BOOL AttachWindow(UIWindow* window) {
 - (UISwipeActionsConfiguration*)tableView:(UITableView*)tableView trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath*)indexPath {
     if (indexPath.section != 0 || self.games.count == 0) return nil;
     RxGame* game = self.games[static_cast<NSUInteger>(indexPath.row)];
-    UIContextualAction* remove = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive title:@"Remove"
+    UIContextualAction* remove = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive title:@"移除"
         handler:^(UIContextualAction*, UIView*, void (^done)(BOOL)) {
             [self confirmRemove:game];
             done(YES);
@@ -782,18 +782,18 @@ BOOL AttachWindow(UIWindow* window) {
 }
 
 - (void)confirmRemove:(RxGame*)game {
-    UIAlertController* sheet = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"Remove %@?", [game displayTitle]]
-        message:@"Removing the game keeps its folder and saves in Documents, so adding it again brings it back as it was. Removing its files too deletes the game's folder and its RecompileX folder, where its saves are."
+    UIAlertController* sheet = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"移除 %@？", [game displayTitle]]
+        message:@"移除游戏会保留它在 Documents 里的文件夹和存档，再次添加即可原样恢复。连文件一起移除会删除游戏文件夹和 RecompileX 文件夹（存档在里面）。"
         preferredStyle:UIAlertControllerStyleActionSheet];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"Remove game" style:UIAlertActionStyleDestructive handler:^(UIAlertAction*) {
+    [sheet addAction:[UIAlertAction actionWithTitle:@"移除游戏" style:UIAlertActionStyleDestructive handler:^(UIAlertAction*) {
         [self removeGame:game withFiles:NO];
     }]];
     if (game.data || game.titleId) {
-        [sheet addAction:[UIAlertAction actionWithTitle:@"Remove game and its files" style:UIAlertActionStyleDestructive handler:^(UIAlertAction*) {
+        [sheet addAction:[UIAlertAction actionWithTitle:@"移除游戏及其文件" style:UIAlertActionStyleDestructive handler:^(UIAlertAction*) {
             [self removeGame:game withFiles:YES];
         }]];
     }
-    [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     sheet.popoverPresentationController.sourceView = self.view;
     sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
     [self presentViewController:sheet animated:YES completion:nil];
@@ -808,10 +808,10 @@ BOOL AttachWindow(UIWindow* window) {
     [self reload];
     NSString* message = failure;
     if (removed && hidden)
-        message = @"This RecompileX can't change its own files, so the game is hidden from the library. Its code still takes space inside the app. Converting the game again shows it again.";
+        message = @"这个 RecompileX 无法修改自身文件，所以只在游戏库里隐藏了该游戏。它的代码仍占用 app 内空间。重新转换该游戏即可再次显示。";
     if (message == nil) return;
     UIAlertController* alert = [UIAlertController alertControllerWithTitle:[game displayTitle] message:message preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 
@@ -852,11 +852,11 @@ BOOL AttachWindow(UIWindow* window) {
 - (NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
     if (section != 0) return nil;
     const auto index = static_cast<std::size_t>(self.buttonIndex);
-    return [NSString stringWithFormat:@"%@ sends", index < rx::player::ControllerButtons.size() ? ButtonLabel(index) : @"Button"];
+    return [NSString stringWithFormat:@"%@ 发送的按键", index < rx::player::ControllerButtons.size() ? ButtonLabel(index) : @"按键"];
 }
 
 - (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
-    return section == 0 ? nil : @"Restore default deletes the line for this button from the profile, so the shared file or the built-in assignment applies.";
+    return section == 0 ? nil : @"恢复默认会从配置文件里删掉该按键的那一行，改用共享文件或内置的默认分配。";
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
@@ -864,11 +864,11 @@ BOOL AttachWindow(UIWindow* window) {
     UIListContentConfiguration* content = [UIListContentConfiguration valueCellConfiguration];
     cell.accessoryType = UITableViewCellAccessoryNone;
     if (indexPath.section == 1) {
-        content.text = @"Restore default";
+        content.text = @"恢复默认";
         content.textProperties.color = UIColor.systemRedColor;
         if (!self.customized) cell.accessoryType = UITableViewCellAccessoryCheckmark;
     } else if (indexPath.row == static_cast<NSInteger>(rx::player::NoneTargetIndex)) {
-        content.text = @"None (button off)";
+        content.text = @"无（关闭该按键）";
         if (indexPath.row == self.current) cell.accessoryType = UITableViewCellAccessoryCheckmark;
     } else {
         content.text = InputText(rx::player::PadButtons[static_cast<std::size_t>(indexPath.row)]);
@@ -890,8 +890,8 @@ BOOL AttachWindow(UIWindow* window) {
     NSString* failure = WriteFileAtomically(self.profilePath, profile.WithAssignment(button, target));
     if (failure != nil) {
         Report([NSString stringWithFormat:@"button settings: %@", failure]);
-        UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Not saved" message:failure preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+        UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"未保存" message:failure preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
         AnchorPopover(alert, self.view);
         [self presentViewController:alert animated:YES completion:nil];
         return;
@@ -920,7 +920,7 @@ BOOL AttachWindow(UIWindow* window) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Button Settings";
+    self.title = @"按键设置";
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(finish)];
     [self.tableView registerClass:[UITableViewCell class] forCellReuseIdentifier:@"button"];
 }
@@ -948,11 +948,11 @@ BOOL AttachWindow(UIWindow* window) {
 }
 
 - (NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
-    return @"Controller button and the PlayStation button it sends";
+    return @"手柄按键及其发送的 PlayStation 按键";
 }
 
 - (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
-    return [NSString stringWithFormat:@"Saved to %@. A running game applies a change within a second or two.", self.fileDescription];
+    return [NSString stringWithFormat:@"保存到 %@。运行中的游戏会在一两秒内应用更改。", self.fileDescription];
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
@@ -1122,8 +1122,8 @@ BOOL AttachWindow(UIWindow* window) {
     const auto mode = [self displayMode];
     const double zoom = [self displayZoom];
     const CGSize size = (self.displayParent ?: [self gameWindow].rootViewController.view).bounds.size;
-    UIAlertController* sheet = [UIAlertController alertControllerWithTitle:@"Display"
-        message:[NSString stringWithFormat:@"Now: %@. Saved for %@.", DisplayTitle(mode, zoom), [self.game displayTitle]]
+    UIAlertController* sheet = [UIAlertController alertControllerWithTitle:@"显示方式"
+        message:[NSString stringWithFormat:@"当前：%@。已为 %@ 保存。", DisplayTitle(mode, zoom), [self.game displayTitle]]
         preferredStyle:UIAlertControllerStyleAlert];
     __weak RxPlayerDelegate* weakSelf = self;
     const auto choose = ^(NSString* title, rx::player::DisplayMode chosen) {
@@ -1132,12 +1132,12 @@ BOOL AttachWindow(UIWindow* window) {
             [weakSelf closeMenu];
         }]];
     };
-    choose(@"Fit: whole picture, with bars", rx::player::DisplayMode::Fit);
-    choose(@"Fill: no bars, edges cropped", rx::player::DisplayMode::Fill);
-    choose(@"Stretch: no bars, picture stretched", rx::player::DisplayMode::Stretch);
+    choose(@"适应：完整画面，带黑边", rx::player::DisplayMode::Fit);
+    choose(@"填充：无黑边，裁掉边缘", rx::player::DisplayMode::Fill);
+    choose(@"拉伸：无黑边，画面拉伸", rx::player::DisplayMode::Stretch);
     for (const int direction : {1, -1}) {
         const double next = rx::player::StepZoom(mode, zoom, size.width, size.height, direction);
-        [sheet addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%@ (%.0f%%)", direction > 0 ? @"Zoom in" : @"Zoom out", next * 100.0]
+        [sheet addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%@ (%.0f%%)", direction > 0 ? @"放大" : @"缩小", next * 100.0]
             style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
             [weakSelf saveDisplayMode:rx::player::DisplayMode::Zoom zoom:next];
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -1145,7 +1145,7 @@ BOOL AttachWindow(UIWindow* window) {
             });
         }]];
     }
-    [sheet addAction:[UIAlertAction actionWithTitle:@"Done" style:UIAlertActionStyleCancel handler:^(UIAlertAction*) {
+    [sheet addAction:[UIAlertAction actionWithTitle:@"完成" style:UIAlertActionStyleCancel handler:^(UIAlertAction*) {
         [weakSelf closeMenu];
     }]];
     self.menuWindow.hidden = NO;
@@ -1162,7 +1162,7 @@ BOOL AttachWindow(UIWindow* window) {
     self.status.textAlignment = NSTextAlignmentCenter;
     self.status.textColor = SilverColor();
     self.status.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
-    self.status.text = [NSString stringWithFormat:@"Starting %@", [game displayTitle]];
+    self.status.text = [NSString stringWithFormat:@"正在启动 %@", [game displayTitle]];
     [controller.view addSubview:self.status];
     self.window.rootViewController = controller;
     [self performSelector:@selector(startGame) withObject:nil afterDelay:0.1];
@@ -1228,21 +1228,21 @@ BOOL AttachWindow(UIWindow* window) {
     BOOL showing = self.diagnostics.window != nil && !self.diagnostics.window.hidden;
     UIAlertController* menu = [UIAlertController alertControllerWithTitle:[self.game displayTitle] message:@"RecompileX" preferredStyle:UIAlertControllerStyleAlert];
     __weak RxPlayerDelegate* weakSelf = self;
-    [menu addAction:[UIAlertAction actionWithTitle:showing ? @"Hide diagnostics" : @"Show diagnostics" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
+    [menu addAction:[UIAlertAction actionWithTitle:showing ? @"隐藏诊断浮层" : @"显示诊断浮层" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
         [weakSelf setDiagnosticsVisible:!showing];
         [weakSelf closeMenu];
     }]];
-    [menu addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"Display: %@", DisplayTitle([self displayMode], [self displayZoom])]
+    [menu addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"显示方式：%@", DisplayTitle([self displayMode], [self displayZoom])]
         style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
         [weakSelf showDisplayMenu];
     }]];
-    [menu addAction:[UIAlertAction actionWithTitle:@"Button settings" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
+    [menu addAction:[UIAlertAction actionWithTitle:@"按键设置" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
         [weakSelf showButtonSettings];
     }]];
-    [menu addAction:[UIAlertAction actionWithTitle:@"Quit to library" style:UIAlertActionStyleDestructive handler:^(UIAlertAction*) {
+    [menu addAction:[UIAlertAction actionWithTitle:@"退回游戏库" style:UIAlertActionStyleDestructive handler:^(UIAlertAction*) {
         [weakSelf confirmQuit];
     }]];
-    [menu addAction:[UIAlertAction actionWithTitle:@"Resume" style:UIAlertActionStyleCancel handler:^(UIAlertAction*) {
+    [menu addAction:[UIAlertAction actionWithTitle:@"继续" style:UIAlertActionStyleCancel handler:^(UIAlertAction*) {
         [weakSelf closeMenu];
     }]];
     [self.menuWindow.rootViewController presentViewController:menu animated:YES completion:nil];
@@ -1265,7 +1265,7 @@ BOOL AttachWindow(UIWindow* window) {
     list.profilePath = InputProfilePath(self.game.titleId);
     list.sharedPath = InputProfilePath(nil);
     list.fileDescription = self.game.titleId.length ? list.profilePath.lastPathComponent
-                                                    : [list.profilePath.lastPathComponent stringByAppendingString:@" (all games)"];
+                                                    : [list.profilePath.lastPathComponent stringByAppendingString:@"（所有游戏）"];
     __weak RxPlayerDelegate* weakSelf = self;
     list.done = ^{ [weakSelf closeMenu]; };
     self.menuWindow.hidden = NO;
@@ -1275,14 +1275,14 @@ BOOL AttachWindow(UIWindow* window) {
 }
 
 - (void)confirmQuit {
-    UIAlertController* confirm = [UIAlertController alertControllerWithTitle:@"Quit to library?"
-        message:@"Progress since your last save is lost. RecompileX closes; open it again to choose a game."
+    UIAlertController* confirm = [UIAlertController alertControllerWithTitle:@"退回游戏库？"
+        message:@"上次存档之后的进度会丢失。RecompileX 会关闭；重新打开可再选游戏。"
         preferredStyle:UIAlertControllerStyleAlert];
     __weak RxPlayerDelegate* weakSelf = self;
-    [confirm addAction:[UIAlertAction actionWithTitle:@"Quit" style:UIAlertActionStyleDestructive handler:^(UIAlertAction*) {
+    [confirm addAction:[UIAlertAction actionWithTitle:@"退出" style:UIAlertActionStyleDestructive handler:^(UIAlertAction*) {
         [weakSelf quitToLibrary];
     }]];
-    [confirm addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:^(UIAlertAction*) {
+    [confirm addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:^(UIAlertAction*) {
         [weakSelf closeMenu];
     }]];
     [self.menuWindow.rootViewController presentViewController:confirm animated:YES completion:nil];
@@ -1332,16 +1332,16 @@ BOOL AttachWindow(UIWindow* window) {
     setenv("SDL_VULKAN_LIBRARY", vulkan.fileSystemRepresentation, 1);
     [self prepareInputMapping];
     if (chdir(root.fileSystemRepresentation) != 0) {
-        [self report:@"Cannot open the game's folder."];
+        [self report:@"无法打开游戏文件夹。"];
         return;
     }
     Report([NSString stringWithFormat:@"game root %@", root]);
     void* handle = dlopen(game.library.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
     if (handle == nullptr) {
-        NSString* reason = [NSString stringWithUTF8String:dlerror() ?: "unknown error"];
+        NSString* reason = [NSString stringWithUTF8String:dlerror() ?: "未知错误"];
         if (game.file)
-            reason = [reason stringByAppendingString:@"\n\nThis game was added as a file and is not signed yet. In LiveContainer's Tweaks tab, tap the signing button at the top right, leave the game switched off, then close RecompileX and open it again from LiveContainer's app list."];
-        [self report:[NSString stringWithFormat:@"Cannot load the game library: %@", reason]];
+            reason = [reason stringByAppendingString:@"\n\n这个游戏是以文件方式添加的，尚未签名。请在 LiveContainer 的 Tweaks 标签页点右上角的签名按钮，不要打开该游戏的开关，然后关闭 RecompileX，再从 LiveContainer 的 app 列表重新打开。"];
+        [self report:[NSString stringWithFormat:@"无法加载游戏库：%@", reason]];
         return;
     }
     const auto* base = static_cast<const std::uint64_t*>(dlsym(handle, "rx_module_base"));
@@ -1349,7 +1349,7 @@ BOOL AttachWindow(UIWindow* window) {
     const auto start = reinterpret_cast<StartGuest>(dlsym(RTLD_DEFAULT, "Aps5StartGuest_nid_no_patch"));
     enterGuestMainStack = reinterpret_cast<EnterGuestMainStack>(dlsym(RTLD_DEFAULT, "EnterGuestMainStack_nid_no_patch"));
     if (base == nullptr || entry == nullptr || start == nullptr || enterGuestMainStack == nullptr) {
-        [self report:@"The game library or the system libraries are missing the start functions."];
+        [self report:@"游戏库或系统库缺少启动函数。"];
         return;
     }
     guestEntry = reinterpret_cast<GuestEntry>(*base + *entry);

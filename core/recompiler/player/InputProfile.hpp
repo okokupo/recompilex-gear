@@ -25,9 +25,9 @@ inline constexpr std::array<std::string_view, 21> ControllerButtons{
 
 // What the menu calls them, in the same order.
 inline constexpr std::array<std::string_view, ControllerButtons.size()> ControllerButtonLabels{
-    "A", "B", "X", "Y", "Back", "Start", "Left shoulder", "Right shoulder", "Left stick click", "Right stick click",
-    "D-pad up", "D-pad right", "D-pad down", "D-pad left", "Guide", "Misc 1", "Paddle 1", "Paddle 2", "Paddle 3", "Paddle 4",
-    "Touchpad",
+    "A", "B", "X", "Y", "返回键", "开始键", "左肩键", "右肩键", "左摇杆按下", "右摇杆按下",
+    "方向键 上", "方向键 右", "方向键 下", "方向键 左", "Home 键", "Misc 1", "背键 1", "背键 2", "背键 3", "背键 4",
+    "触摸板",
 };
 
 // Pad::parsePadButton (InputMapping.cpp:124-143) accepts these after uppercasing the name; InputMapping.cpp:424 maps "None" to
