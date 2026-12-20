@@ -91,6 +91,8 @@
     <true/>
     <key>MinimumOSVersion</key>
     <string>18.0</string>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>RecompileX connects to a Nintendo Switch 2 Pro Controller over Bluetooth so that it can be used as the game controller.</string>
     <key>UIApplicationSupportsIndirectInputEvents</key>
     <true/>
     <key>UIDeviceFamily</key>
