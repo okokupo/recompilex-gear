@@ -139,11 +139,14 @@ NSString* ButtonLabel(std::size_t index) {
 // The right-hand text of a Button Settings row: the target and where it comes from.
 NSString* TargetText(const rx::player::InputProfile& profile, const rx::player::InputProfile& shared, std::size_t index) {
     const auto effective = profile.Effective(rx::player::ControllerButtons[index], shared);
+    // The menu's name for the target; None and a name the game rejects keep their spelling.
+    const auto row = rx::player::TargetIndex(effective.target);
+    const auto label = row < rx::player::PadButtonLabels.size() ? rx::player::PadButtonLabels[row] : effective.target;
     switch (effective.source) {
         case rx::player::TargetSource::Invalid: return @"无效";
-        case rx::player::TargetSource::SharedFile: return [NSString stringWithFormat:@"%@（共享文件）", InputText(effective.target)];
-        case rx::player::TargetSource::Default: return [NSString stringWithFormat:@"%@（默认）", InputText(effective.target)];
-        default: return InputText(effective.target);
+        case rx::player::TargetSource::SharedFile: return [NSString stringWithFormat:@"%@（共享文件）", InputText(label)];
+        case rx::player::TargetSource::Default: return [NSString stringWithFormat:@"%@（默认）", InputText(label)];
+        default: return InputText(label);
     }
 }
 
@@ -871,7 +874,7 @@ BOOL AttachWindow(UIWindow* window) {
         content.text = @"无（关闭该按键）";
         if (indexPath.row == self.current) cell.accessoryType = UITableViewCellAccessoryCheckmark;
     } else {
-        content.text = InputText(rx::player::PadButtons[static_cast<std::size_t>(indexPath.row)]);
+        content.text = InputText(rx::player::PadButtonLabels[static_cast<std::size_t>(indexPath.row)]);
         if (indexPath.row == self.current) cell.accessoryType = UITableViewCellAccessoryCheckmark;
     }
     cell.contentConfiguration = content;

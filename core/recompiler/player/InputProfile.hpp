@@ -10,6 +10,7 @@
 
 #include <array>
 #include <cstddef>
+#include <iterator>
 #include <string>
 #include <string_view>
 
@@ -36,6 +37,13 @@ inline constexpr std::string_view NoneTarget = "None";
 inline constexpr std::array<std::string_view, 16> PadButtons{
     "Cross", "Circle", "Square", "Triangle", "L1", "R1", "L2", "R2", "L3", "R3", "Options", "Up", "Right", "Down", "Left", "TouchPad",
 };
+
+// What the menu calls the entries of PadButtons, in the same order. For display only: a profile file gets the PadButtons
+// spelling.
+inline constexpr std::array<std::string_view, 16> PadButtonLabels{
+    "✕", "○", "□", "△", "L1", "R1", "L2", "R2", "L3", "R3", "Options", "上", "右", "下", "左", "触摸板",
+};
+static_assert(std::size(PadButtonLabels) == std::size(PadButtons));
 
 // DefaultControllerButtons (PadInput.cpp:41-59) assigns these when neither file mentions the button and leaves the rest at
 // PadButton::None. Back sends None instead on a controller with a PlayStation layout (PadInput.cpp:481-482).
