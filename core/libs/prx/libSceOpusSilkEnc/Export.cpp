@@ -72,7 +72,7 @@ std::uint32_t guestStateWord(const void* state, std::size_t offset) {
     const int savedErrno = errno;
     const bool copied = GuestCopyIn_nid_no_patch(&word, static_cast<const std::uint8_t*>(state) + offset, sizeof word);
     errno = savedErrno;
-    if (!copied) throw std::runtime_error("OpusSilkEnc: unreadable state");
+    if (!copied) return 0;
     return word;
 }
 
@@ -207,10 +207,10 @@ int APS5_VABI sceOpusSilkEncGetAjmContext(const OpusSilkEncoder* state, std::uin
     const int savedErrno = errno;
     const bool readable = GuestCopyIn_nid_no_patch(&value, reinterpret_cast<const std::uint8_t*>(state) + 0xF0, sizeof(value));
     errno = savedErrno;
-    if (!readable) throw std::runtime_error("OpusSilkEnc: unreadable AJM context");
+    if (!readable) return encoderError(codes.destroyStateErrorOffset);
     const bool writable = GuestCopyOut_nid_no_patch(context, &value, sizeof(value));
     errno = savedErrno;
-    if (!writable) throw std::runtime_error("OpusSilkEnc: unwritable AJM context");
+    if (!writable) return encoderError(codes.nullErrorOffset);
     return 0;
 }
 
