@@ -1255,7 +1255,7 @@ int CreateGraphicsService(const FontMemory* memory, const FontGraphicsServicePar
     data->tag = ServiceTag;
     data->revision = param->revision;
     data->memory = *memory;
-    data->iface = BridgeInterface(*memory->iface);
+    data->iface = *memory->iface;
     data->memory.iface = &data->iface;
     data->instanceSlot = param->instanceSlot;
     if (!CopyOutGuest(service, reinterpret_cast<FontGraphicsService*>(data))) {
@@ -1271,7 +1271,7 @@ int DestroyGraphicsService(FontGraphicsService** service) {
     auto* const data = reinterpret_cast<FontGraphicsServiceData*>(*service);
     if (data == nullptr || !IsUsableMemory(&data->memory)) return Fail(FONT_GRAPHICS_ERROR_INVALID_SERVICE);
     if (data->instanceSlot != nullptr) DetachInstance(data->instanceSlot);
-    data->memory.iface->dealloc(data->memory.mspace_handle, data);
+    BridgeInterface(data->memory.iface)->dealloc(data->memory.mspace_handle, data);
     *service = nullptr;
     return SCE_FONT_OK;
 }
