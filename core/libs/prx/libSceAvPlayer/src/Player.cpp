@@ -11,10 +11,17 @@
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/GuestHeap.hpp"
 #include "prx/libkernel_sys/include/Api.hpp"
+#include "rx/Bridge.hpp"
 
 namespace AvPlayer {
 
 namespace {
+
+#if defined(APS5_RX_GUEST)
+template <typename T> T GuestFunction(T function) { return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function)); }
+#else
+template <typename T> T GuestFunction(T function) { return function; }
+#endif
 
 bool EqualsIgnoreCase(std::string_view left, std::string_view right) {
     return std::ranges::equal(left, right, [](unsigned char a, unsigned char b) { return std::tolower(a) == std::tolower(b); });
@@ -55,6 +62,27 @@ AvPlayerMemAllocator WithGuestHeapFallback(AvPlayerMemAllocator memory) {
     return memory;
 }
 
+AvPlayerMemAllocator WithGuestFunctions(AvPlayerMemAllocator memory) {
+    memory.allocate = GuestFunction(memory.allocate);
+    memory.deallocate = GuestFunction(memory.deallocate);
+    memory.allocate_texture = GuestFunction(memory.allocate_texture);
+    memory.deallocate_texture = GuestFunction(memory.deallocate_texture);
+    return memory;
+}
+
+AvPlayerFileReplacement WithGuestFunctions(AvPlayerFileReplacement file) {
+    file.open = GuestFunction(file.open);
+    file.close = GuestFunction(file.close);
+    file.read_offset = GuestFunction(file.read_offset);
+    file.size = GuestFunction(file.size);
+    return file;
+}
+
+AvPlayerEventReplacement WithGuestFunctions(AvPlayerEventReplacement events) {
+    events.event_callback = GuestFunction(events.event_callback);
+    return events;
+}
+
 }
 
 std::uint32_t DetectSourceType(std::string_view path) {
@@ -80,9 +108,9 @@ std::uint32_t DetectSourceType(std::string_view path) {
 }
 
 Player::Player(const AvPlayerInitData& init, std::uint32_t bufferCount)
-    : memory(WithGuestHeapFallback(init.memory_replacement)), callback(init.event_replacement), ps4Process(IsPs4Process()), videoBuffers(bufferCount) {
+    : memory(WithGuestHeapFallback(WithGuestFunctions(init.memory_replacement))), callback(WithGuestFunctions(init.event_replacement)), ps4Process(IsPs4Process()), videoBuffers(bufferCount) {
     if (init.file_replacement.open && init.file_replacement.close && init.file_replacement.read_offset && init.file_replacement.size) {
-        file = init.file_replacement;
+        file = WithGuestFunctions(init.file_replacement);
     }
     autoStartEnabled = init.auto_start || callback.event_callback == nullptr;
     if (init.default_language) {

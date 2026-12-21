@@ -10,8 +10,15 @@
 #include <array>
 #include <mutex>
 #include <stdexcept>
+#include "rx/Bridge.hpp"
 
 namespace {
+
+#if defined(APS5_RX_GUEST)
+template <typename T> T GuestFunction(T function) { return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function)); }
+#else
+template <typename T> T GuestFunction(T function) { return function; }
+#endif
 
 constexpr int kResult809D4054 = static_cast<int>(0x809D4054u);
 constexpr std::size_t kConfigSize = 0x58;
@@ -29,6 +36,8 @@ GifParser::Allocator GifParser::GetAllocator_nid_no_patch() {
     std::memcpy(&allocator.release, g_config.data() + 0x18, sizeof(allocator.release));
     if (!allocator.allocate || !allocator.release)
         throw std::logic_error("GIF metadata: allocator has not been initialized");
+    allocator.allocate = GuestFunction(allocator.allocate);
+    allocator.release = GuestFunction(allocator.release);
     return allocator;
 }
 

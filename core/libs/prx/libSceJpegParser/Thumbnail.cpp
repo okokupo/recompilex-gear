@@ -18,8 +18,15 @@
 #include <span>
 #include <stdexcept>
 #include <vector>
+#include "rx/Bridge.hpp"
 
 namespace {
+
+#if defined(APS5_RX_GUEST)
+template <typename T> T GuestFunction(T function) { return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function)); }
+#else
+template <typename T> T GuestFunction(T function) { return function; }
+#endif
 
 constexpr int kParserError = static_cast<int>(0x809D4014u);
 constexpr int kNoThumbnail = static_cast<int>(0x809D4038u);
@@ -244,6 +251,9 @@ int APS5_VABI libSceJpegParserUnknown_v3aOHSEXfjo_nid_no_patch(const void* confi
         CopyIn(&callbacks, config, sizeof(callbacks));
         if (!callbacks.allocate || !callbacks.release)
             throw std::invalid_argument("JPEG parser: missing allocator callback");
+        callbacks.allocate = GuestFunction(callbacks.allocate);
+        callbacks.zero = GuestFunction(callbacks.zero);
+        callbacks.release = GuestFunction(callbacks.release);
         g_parser.config = callbacks;
         g_parser.initializing = true;
     }

@@ -19,8 +19,15 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include "rx/Bridge.hpp"
 
 namespace {
+
+#if defined(APS5_RX_GUEST)
+template <typename T> T GuestFunction(T function) { return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function)); }
+#else
+template <typename T> T GuestFunction(T function) { return function; }
+#endif
 
 constexpr int kResult809D4019 = static_cast<int>(0x809D4019u);
 constexpr int kResult809D401E = static_cast<int>(0x809D401Eu);
@@ -85,7 +92,7 @@ Function ReadVirtual(const void* object, std::size_t slot) {
     Function function = nullptr;
     if (table == 0 || !CopyIn(&function, reinterpret_cast<const void*>(table + slot), sizeof(function)) || function == nullptr)
         throw std::invalid_argument("MBQfjtzRyh0: unreadable Metadata virtual table");
-    return function;
+    return GuestFunction(function);
 }
 
 std::string ReadGuestString(const void* object) {
@@ -400,14 +407,12 @@ int APS5_VABI _ZN23sceMetadataReaderWriter9pngParser17pngParserFinalizeEv() {
 }
 
 int APS5_VABI libScePngParserUnknown_vJpgNFIBlCk_nid_no_patch(const void* config) {
-    if (config == nullptr)
-        throw std::invalid_argument("vJpgNFIBlCk: unreadable configuration");
+    if (config == nullptr) return kResult809D4054;
     std::array<std::byte, kConfigSize> copy{};
     const int savedErrno = errno;
     const bool copied = GuestCopyIn_nid_no_patch(copy.data(), config, copy.size());
     errno = savedErrno;
-    if (!copied)
-        throw std::invalid_argument("vJpgNFIBlCk: unreadable configuration");
+    if (!copied) return kResult809D4054;
     const std::lock_guard<std::mutex> lock(g_configMutex);
     g_config = copy;
     g_configCopy = copy;
@@ -464,5 +469,7 @@ PngWriter::Allocator PngWriter::GetAllocator_nid_no_patch() {
     std::memcpy(&allocator.allocate, g_config.data(), sizeof(allocator.allocate));
     std::memcpy(&allocator.release, g_config.data() + 0x18, sizeof(allocator.release));
     if (!allocator.allocate || !allocator.release) throw std::logic_error("PNG writer: missing configured allocator");
+    allocator.allocate = GuestFunction(allocator.allocate);
+    allocator.release = GuestFunction(allocator.release);
     return allocator;
 }
