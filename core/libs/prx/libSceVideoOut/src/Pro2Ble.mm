@@ -112,6 +112,8 @@ struct VirtualPad {
             APS5_LOG_ERR("[pro2] could not attach the virtual game controller: %s", SDL_GetError());
             return false;
         }
+        PRO2_LOG("the virtual game controller is device %d (%s): SDL %s it as a game controller", attached, SDL_JoystickNameForIndex(attached) ?: "?",
+            SDL_IsGameController(attached) == SDL_TRUE ? "takes" : "does not take");
         instanceId = SDL_JoystickGetDeviceInstanceID(attached);
         if (instanceId < 0 || DeviceIndexFor(instanceId) < 0) {
             APS5_LOG_ERR("[pro2] the attached virtual game controller cannot be found again: %s", SDL_GetError());
