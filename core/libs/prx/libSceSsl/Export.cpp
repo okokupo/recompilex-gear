@@ -647,9 +647,15 @@ struct Input {
 };
 
 Input CopyInput(const SceSsl::Data& data) {
-    if (!data.ptr || !data.size) throw std::invalid_argument("Empty SSL certificate/key data");
+    if (!data.ptr || !data.size) {
+        APS5_LOG_ERR("SSL: empty certificate or key data (ptr %p, size %zu)", data.ptr, data.size);
+        return {};
+    }
     auto bytes = Allocate(Add(data.size, 1));
-    if (!CopyGuestInBytes(bytes.get(), data.ptr, data.size)) throw std::invalid_argument("Invalid SSL certificate/key pointer");
+    if (!CopyGuestInBytes(bytes.get(), data.ptr, data.size)) {
+        APS5_LOG_ERR("SSL: certificate or key pointer %p of size %zu is not readable", data.ptr, data.size);
+        return {};
+    }
     auto size = data.size;
     std::size_t first = 0;
     while (first < size && (bytes.get()[first] == ' ' || bytes.get()[first] == '\r' || bytes.get()[first] == '\n' || bytes.get()[first] == '\t')) ++first;
@@ -670,6 +676,7 @@ Input CopyInput(const SceSsl::Data& data) {
 std::shared_ptr<CertificateChain> ParseCertificate(const SceSsl::Data& data) {
     auto chain = std::make_shared<CertificateChain>();
     const auto input = CopyInput(data);
+    if (!input.bytes) return nullptr;
     CheckBackend(mbedtls_x509_crt_parse(&chain->root, input.bytes.get(), input.size), "Invalid SSL certificate chain");
     return chain;
 }
@@ -802,6 +809,7 @@ int APS5_VABI sceSslLoadCert(int sslCtxId, int caCertNum, SceSsl::Data** caList,
         SceSsl::Data entryData{};
         if (!CopyGuestIn(entryData, entryPtr)) throw std::invalid_argument("Invalid SSL certificate descriptor");
         auto chain = ParseCertificate(entryData);
+        if (!chain) return ErrorInvalidValue;
         for (auto* entry = &chain->root; entry; entry = entry->next) {
             auto handle = std::make_unique<CertificateHandle>(CertificateHandle{chain, entry});
             chain->handles.push_back(handle.get());
@@ -817,8 +825,10 @@ int APS5_VABI sceSslLoadCert(int sslCtxId, int caCertNum, SceSsl::Data** caList,
         SceSsl::Data localCert{};
         if (!CopyGuestIn(localCert, cert)) return ErrorInvalidValue;
         if (!localCert.ptr) return static_cast<int>(0x80951771);
+        auto chain = ParseCertificate(localCert);
+        if (!chain) return ErrorInvalidValue;
         context.identity = std::make_shared<Identity>();
-        context.identity->chain = ParseCertificate(localCert);
+        context.identity->chain = std::move(chain);
     }
     if (privateKey) {
         SceSsl::Data localKey{};
@@ -1101,7 +1111,7 @@ int APS5_VABI sceSslConnect(int sslConnectionId) {
 
 int APS5_VABI sceSslRead(int sslConnectionId, void* buf, size_t len, int flags) {
     if (static_cast<unsigned int>(flags) > 3) return ErrorInvalidValue;
-    if (!buf && len) throw std::invalid_argument("sceSslRead: null buffer");
+    if (!buf && len) return ErrorInvalidArg;
     std::shared_ptr<Session> session;
     if (const int code = Establish(__func__, sslConnectionId, session)) {
         if (session) {
@@ -1160,7 +1170,7 @@ int SslRead_nid_no_patch(int sslConnectionId, void* buffer, std::size_t length, 
 
 int APS5_VABI sceSslWrite(int sslConnectionId, void* buf, size_t len, int flags) {
     if (flags != 0) return ErrorInvalidValue;
-    if (!buf && len) throw std::invalid_argument("sceSslWrite: null buffer");
+    if (!buf && len) return ErrorInvalidArg;
     std::shared_ptr<Session> session;
     if (const int code = Establish(__func__, sslConnectionId, session)) {
         if (session) {
@@ -1220,7 +1230,7 @@ int APS5_VABI sceSslGetSerialNumber(int sslCtxId, void* sslCert, unsigned char* 
         if (sboLen && !CopyGuestOut(sboLen, crt->serial.len)) return ErrorInvalidValue;
         return 0;
     }
-    if (!sboLen) throw std::invalid_argument("sceSslGetSerialNumber: output buffer requires a length pointer");
+    if (!sboLen) return ErrorInvalidArg;
     std::size_t requestedLen = 0;
     if (!CopyGuestIn(requestedLen, sboLen)) return ErrorInvalidValue;
     const auto copyLength = std::min(requestedLen, crt->serial.len);

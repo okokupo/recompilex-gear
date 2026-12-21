@@ -45,7 +45,7 @@ extern "C" {
 
 int APS5_VABI sceNetCtlApInit() {
     std::lock_guard lock(g_lock);
-    if (g_initialized) throw std::runtime_error("sceNetCtlApInit: a second initialization is not implemented");
+    if (g_initialized) APS5_LOG_ERR("sceNetCtlApInit: already initialized (state %d), keeping the existing state", static_cast<int>(g_initialized));
     g_initialized = true;
     return 0;
 }
