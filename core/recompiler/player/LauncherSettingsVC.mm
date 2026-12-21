@@ -69,11 +69,11 @@ rx::launcher::env::Plan Compose(const Loaded& files, std::string_view stored, st
     return rx::launcher::env::Compose({stored, files.globalText, files.gameText, files.sameFile, fallback});
 }
 
-NSArray<NSString*>* ChoiceTitles(SettingId id, bool* custom) {
-    const rx::launcher::KeyInfo& info = rx::launcher::Info(id);
+NSArray<NSString*>* ChoiceTitles(SettingId setting, bool* custom) {
+    const rx::launcher::KeyInfo& info = rx::launcher::Info(setting);
     *custom = false;
     NSMutableArray<NSString*>* titles = [NSMutableArray array];
-    switch (id) {
+    switch (setting) {
         case SettingId::Language:
             for (const rx::launcher::Choice& choice : info.choices)
                 if (choice.value == "auto" || choice.value == "0" || choice.value == "1" || choice.value == "21" || choice.value == "30") [titles addObject:Text(choice.label)];
@@ -97,9 +97,9 @@ NSArray<NSString*>* ChoiceTitles(SettingId id, bool* custom) {
     return titles;
 }
 
-NSString* ValueText(SettingId id, const std::string& value) {
-    const rx::launcher::KeyInfo& info = rx::launcher::Info(id);
-    switch (id) {
+NSString* ValueText(SettingId setting, const std::string& value) {
+    const rx::launcher::KeyInfo& info = rx::launcher::Info(setting);
+    switch (setting) {
         case SettingId::Language:
         case SettingId::Upscale:
         case SettingId::Aspect:
@@ -108,7 +108,7 @@ NSString* ValueText(SettingId id, const std::string& value) {
             return Text(value);
         case SettingId::PresentMode: {
             bool custom = false;
-            NSArray<NSString*>* titles = ChoiceTitles(id, &custom);
+            NSArray<NSString*>* titles = ChoiceTitles(setting, &custom);
             const auto index = static_cast<NSUInteger>(std::find_if(info.choices.begin(), info.choices.end(), [&](const rx::launcher::Choice& choice) { return choice.value == value; }) - info.choices.begin());
             return index < titles.count ? titles[index] : Text(value);
         }
@@ -223,6 +223,9 @@ void RXLApplyLauncherEnvironment(NSString* titleId, NSString* root) {
     rx::launcher::env::Plan _plan;
     rx::launcher::Table _table;
     std::vector<std::vector<SettingId>> _sections;
+    NSTimer* _promptTimer;
+    SettingId _promptSetting;
+    NSString* _promptMessage;
     bool _dirty;
 }
 @end
@@ -316,9 +319,9 @@ void RXLApplyLauncherEnvironment(NSString* titleId, NSString* root) {
 
 - (void)start {
     [self save];
-    __weak RXLauncherSettingsViewController* weakSelf = self;
+    void (^launch)(void) = self.launch;
     [self dismissViewControllerAnimated:NO completion:^{
-        if (weakSelf.launch) weakSelf.launch();
+        if (launch) launch();
     }];
 }
 
@@ -335,51 +338,58 @@ void RXLApplyLauncherEnvironment(NSString* titleId, NSString* root) {
     [self presentViewController:alert animated:YES completion:nil];
 }
 
-- (NSString*)promptTitle:(SettingId)id {
-    switch (id) {
+- (NSString*)promptTitle:(SettingId)setting {
+    switch (setting) {
         case SettingId::Language: return @"输入语言编号（0–30）";
         case SettingId::Rumble: return @"输入震动强度（0–100）";
         default: return @"输入帧率上限（每秒帧数，0 为不限）";
     }
 }
 
-- (void)applyNumber:(SettingId)id text:(NSString*)text {
-    const rx::launcher::SetResult result = rx::launcher::Model(_store).set(kGame, id, Bytes(text));
+- (void)applyNumber:(SettingId)setting text:(NSString*)text {
+    const rx::launcher::SetResult result = rx::launcher::Model(_store).set(kGame, setting, Bytes(text));
     if (!result.ok) {
-        [self promptNumber:id message:Text(result.error)];
+        _promptSetting = setting;
+        _promptMessage = Text(result.error);
+        _promptTimer = [NSTimer timerWithTimeInterval:0.5 target:self selector:@selector(promptAgain:) userInfo:nil repeats:NO];
+        [[NSRunLoop mainRunLoop] addTimer:_promptTimer forMode:NSRunLoopCommonModes];
         return;
     }
     if (result.changed) [self markDirty];
     [self rebuild];
 }
 
-- (void)promptNumber:(SettingId)id message:(NSString*)message {
-    const std::string current = _table.entries[static_cast<std::size_t>(id)].value;
+- (void)promptAgain:(NSTimer*)timer {
+    [self promptNumber:_promptSetting message:_promptMessage];
+}
+
+- (void)promptNumber:(SettingId)setting message:(NSString*)message {
+    const std::string current = _table.entries[static_cast<std::size_t>(setting)].value;
     __block UITextField* input = nil;
     __weak RXLauncherSettingsViewController* weakSelf = self;
-    UIAlertController* alert = [UIAlertController alertControllerWithTitle:[self promptTitle:id] message:message preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:[self promptTitle:setting] message:message preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField* field) {
-        field.keyboardType = id == SettingId::FpsLimit ? UIKeyboardTypeDecimalPad : UIKeyboardTypeNumberPad;
-        field.text = id == SettingId::Language && current == "auto" ? @"" : Text(current);
+        field.keyboardType = setting == SettingId::FpsLimit ? UIKeyboardTypeDecimalPad : UIKeyboardTypeNumberPad;
+        field.text = setting == SettingId::Language && current == "auto" ? @"" : Text(current);
         field.clearButtonMode = UITextFieldViewModeWhileEditing;
         input = field;
     }];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) { [weakSelf applyNumber:id text:input.text]; }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) { [weakSelf applyNumber:setting text:input.text]; }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 
-- (void)choose:(SettingId)id index:(NSInteger)index {
+- (void)choose:(SettingId)setting index:(NSInteger)index {
     bool custom = false;
-    NSArray<NSString*>* titles = ChoiceTitles(id, &custom);
+    NSArray<NSString*>* titles = ChoiceTitles(setting, &custom);
     if (index < 0 || static_cast<NSUInteger>(index) >= titles.count) return;
     if (custom && static_cast<NSUInteger>(index) == titles.count - 1) {
-        [self promptNumber:id message:nil];
+        [self promptNumber:setting message:nil];
         return;
     }
-    const rx::launcher::KeyInfo& info = rx::launcher::Info(id);
+    const rx::launcher::KeyInfo& info = rx::launcher::Info(setting);
     std::string_view value;
-    switch (id) {
+    switch (setting) {
         case SettingId::Language: {
             static constexpr std::string_view named[]{"auto", "0", "1", "21", "30"};
             value = index < 5 ? named[static_cast<std::size_t>(index)] : info.def;
@@ -393,18 +403,18 @@ void RXLApplyLauncherEnvironment(NSString* titleId, NSString* root) {
             value = info.choices[static_cast<std::size_t>(index)].value;
             break;
     }
-    const rx::launcher::SetResult result = rx::launcher::Model(_store).set(kGame, id, value);
+    const rx::launcher::SetResult result = rx::launcher::Model(_store).set(kGame, setting, value);
     if (result.changed) [self markDirty];
     [self rebuild];
 }
 
-- (void)showChoices:(SettingId)id {
+- (void)showChoices:(SettingId)setting {
     bool custom = false;
-    NSArray<NSString*>* titles = ChoiceTitles(id, &custom);
-    const std::string& value = _table.entries[static_cast<std::size_t>(id)].value;
+    NSArray<NSString*>* titles = ChoiceTitles(setting, &custom);
+    const std::string& value = _table.entries[static_cast<std::size_t>(setting)].value;
     NSInteger current = NSNotFound;
-    const rx::launcher::KeyInfo& info = rx::launcher::Info(id);
-    switch (id) {
+    const rx::launcher::KeyInfo& info = rx::launcher::Info(setting);
+    switch (setting) {
         case SettingId::Language: {
             static constexpr std::string_view named[]{"auto", "0", "1", "21", "30"};
             const auto found = std::find(std::begin(named), std::end(named), value);
@@ -428,7 +438,7 @@ void RXLApplyLauncherEnvironment(NSString* titleId, NSString* root) {
     list.rowTitle = Text(info.label);
     list.titles = titles;
     list.current = current;
-    list.pick = ^(NSInteger index) { [weakSelf choose:id index:index]; };
+    list.pick = ^(NSInteger index) { [weakSelf choose:setting index:index]; };
     [self.navigationController pushViewController:list animated:YES];
 }
 
@@ -441,7 +451,7 @@ void RXLApplyLauncherEnvironment(NSString* titleId, NSString* root) {
             [details addObject:Text(problem.reason)];
         }
         for (const rx::launcher::envfile::Notice& notice : result.warnings) {
-            [titles addObject:[NSString stringWithFormat:@"%@ 第 %lu 行（%@）：警告", file, static_cast<unsigned long>(notice.line), Text(notice.name)]];
+            [titles addObject:[NSString stringWithFormat:@"警告：%@ 第 %lu 行（%@）", file, static_cast<unsigned long>(notice.line), Text(notice.name)]];
             [details addObject:Text(notice.reason)];
         }
     };
@@ -465,7 +475,7 @@ void RXLApplyLauncherEnvironment(NSString* titleId, NSString* root) {
     UIView* view = slider;
     while (view != nil && ![view isKindOfClass:[UITableViewCell class]]) view = view.superview;
     UITableViewCell* cell = (UITableViewCell*)view;
-    UIListContentConfiguration* content = (UIListContentConfiguration*)[cell.contentConfiguration copy];
+    UIListContentConfiguration* content = [(UIListContentConfiguration*)cell.contentConfiguration copy];
     content.secondaryText = [NSString stringWithUTF8String:text];
     cell.contentConfiguration = content;
 }
@@ -513,49 +523,52 @@ void RXLApplyLauncherEnvironment(NSString* titleId, NSString* root) {
 
 - (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
     UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:@"row" forIndexPath:indexPath];
-    const SettingId id = _sections[static_cast<std::size_t>(indexPath.section)][static_cast<std::size_t>(indexPath.row)];
+    const SettingId setting = _sections[static_cast<std::size_t>(indexPath.section)][static_cast<std::size_t>(indexPath.row)];
     cell.accessoryView = nil;
     cell.accessoryType = UITableViewCellAccessoryNone;
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     UIListContentConfiguration* content = [UIListContentConfiguration valueCellConfiguration];
     content.textProperties.color = UIColor.whiteColor;
     content.secondaryTextProperties.color = UIColor.systemGrayColor;
-    if (id == kProblems) {
+    if (setting == kProblems) {
         const std::size_t invalid = rx::launcher::env::InvalidLineCount(_plan);
         content.text = invalid > 0 ? [NSString stringWithFormat:@"env.txt 有 %lu 行无法使用", static_cast<unsigned long>(invalid)]
                                    : [NSString stringWithFormat:@"env.txt 有 %lu 条警告", static_cast<unsigned long>(rx::launcher::env::WarningCount(_plan))];
         content.textProperties.color = UIColor.systemRedColor;
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    } else if (id == kEnvHelp) {
+    } else if (setting == kEnvHelp) {
         content.text = @"也可以在「文件」app 的 RecompileX 文件夹里新建 env.txt，每行一个设置；文件里的值优先于这里的选择。";
         content.textProperties.color = UIColor.systemGrayColor;
         content.textProperties.font = [UIFont systemFontOfSize:13];
         content.textProperties.numberOfLines = 0;
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    } else if (id == kReset) {
+    } else if (setting == kReset) {
         content.text = @"恢复默认";
         content.textProperties.color = UIColor.systemRedColor;
     } else {
-        const rx::launcher::KeyInfo& info = rx::launcher::Info(id);
-        const bool locked = rx::launcher::env::FileLocks(_plan, id);
+        const rx::launcher::KeyInfo& info = rx::launcher::Info(setting);
+        const bool locked = rx::launcher::env::FileLocks(_plan, setting);
         content.text = Text(info.label);
-        content.secondaryText = locked ? @"（由 env.txt 设置）" : [self valueText:id];
+        content.secondaryText = locked ? @"（由 env.txt 设置）" : [self valueText:setting];
         if (locked) {
             content.textProperties.color = UIColor.systemGrayColor;
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        } else if (id == SettingId::FsrSharpness) {
+        } else if (setting == SettingId::FsrSharpness) {
             UISlider* slider = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 220, 31)];
             slider.minimumValue = 0;
             slider.maximumValue = 2;
             slider.continuous = YES;
             [slider addTarget:self action:@selector(sharpnessChanged:) forControlEvents:UIControlEventValueChanged];
-            slider.value = static_cast<float>(std::atof(_table.entries[static_cast<std::size_t>(id)].value.c_str()));
+            slider.value = static_cast<float>(std::atof(_table.entries[static_cast<std::size_t>(setting)].value.c_str()));
             const bool editable = _table.entries[static_cast<std::size_t>(SettingId::Upscale)].value == "fsr";
             slider.enabled = editable;
-            if (!editable) content.secondaryText = @"先选择 FSR 1";
+            if (!editable) {
+                content.secondaryText = @"先选择 FSR 1";
+                content.textProperties.color = UIColor.systemGrayColor;
+            }
             cell.accessoryView = slider;
-        } else if (id == SettingId::ShaderCacheDir) {
-            const std::string& value = _table.entries[static_cast<std::size_t>(id)].value;
+        } else if (setting == SettingId::ShaderCacheDir) {
+            const std::string& value = _table.entries[static_cast<std::size_t>(setting)].value;
             UITextField* field = [[UITextField alloc] initWithFrame:CGRectMake(0, 0, 300, 32)];
             field.text = value.empty() ? @"" : Text(value);
             NSString* full = Text(_fallback);
@@ -566,7 +579,6 @@ void RXLApplyLauncherEnvironment(NSString* titleId, NSString* root) {
             field.returnKeyType = UIReturnKeyDone;
             field.font = [UIFont systemFontOfSize:15];
             field.adjustsFontSizeToFitWidth = YES;
-            field.enabled = YES;
             [field addTarget:self action:@selector(cacheDirChanged:) forControlEvents:UIControlEventEditingChanged];
             UIButton* reset = [UIButton buttonWithType:UIButtonTypeSystem];
             [reset setTitle:@"使用默认位置" forState:UIControlStateNormal];
@@ -585,29 +597,29 @@ void RXLApplyLauncherEnvironment(NSString* titleId, NSString* root) {
 
 - (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    const SettingId id = _sections[static_cast<std::size_t>(indexPath.section)][static_cast<std::size_t>(indexPath.row)];
-    if (id == kProblems) {
+    const SettingId setting = _sections[static_cast<std::size_t>(indexPath.section)][static_cast<std::size_t>(indexPath.row)];
+    if (setting == kProblems) {
         [self showProblems];
         return;
     }
-    if (id == kReset) {
+    if (setting == kReset) {
         [self confirmReset];
         return;
     }
-    if (id == kEnvHelp || static_cast<std::size_t>(id) >= kSettingCount) return;
-    if (rx::launcher::env::FileLocks(_plan, id)) return;
-    switch (id) {
+    if (setting == kEnvHelp || static_cast<std::size_t>(setting) >= kSettingCount) return;
+    if (rx::launcher::env::FileLocks(_plan, setting)) return;
+    switch (setting) {
         case SettingId::FsrSharpness:
         case SettingId::ShaderCacheDir:
             return;
         default:
-            [self showChoices:id];
+            [self showChoices:setting];
             return;
     }
 }
 
-- (NSString*)valueText:(SettingId)id {
-    return ValueText(id, _table.entries[static_cast<std::size_t>(id)].value);
+- (NSString*)valueText:(SettingId)setting {
+    return ValueText(setting, _table.entries[static_cast<std::size_t>(setting)].value);
 }
 
 @end
