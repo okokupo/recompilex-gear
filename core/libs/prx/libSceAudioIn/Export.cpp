@@ -362,7 +362,10 @@ int APS5_VABI sceAudioInInput(int handle, void* dest) {
         return 0;
     }
     const std::size_t bytes = static_cast<std::size_t>(port->samples) * port->frameBytes;
-    if (bytes > MAX_CAPTURE_BYTES) throw std::logic_error("AudioIn capture block exceeds supported format");
+    if (bytes > MAX_CAPTURE_BYTES) {
+        APS5_LOG_ERR("AudioIn: sceAudioInInput refused a %zu-byte capture block; at most %zu bytes are supported", bytes, MAX_CAPTURE_BYTES);
+        return AUDIO_IN_ERROR_INVALID_SIZE;
+    }
     port->busy = true;
     followDefaultInput(*port, lock);
     const SDL_AudioDeviceID device = port->device;

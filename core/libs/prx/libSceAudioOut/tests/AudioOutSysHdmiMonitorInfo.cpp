@@ -24,18 +24,6 @@ constexpr std::size_t guardSize = 16;
 constexpr std::uint8_t untouched = 0xA5;
 constexpr int invalidPointer = static_cast<int>(0x80260004);
 
-bool Throws(int type, std::uint32_t size, const std::string& expected) {
-    std::array<std::uint8_t, infoSize> info{};
-    try {
-        sceAudioOutSysGetHdmiMonitorInfo(type, info.data(), size);
-    } catch (const std::runtime_error& error) {
-        if (std::string(error.what()) == expected) return true;
-        std::fprintf(stderr, "threw: %s\n", error.what());
-        return false;
-    }
-    return false;
-}
-
 }
 
 int main() {
@@ -63,7 +51,6 @@ int main() {
         for (const auto value : buffer) Require(value == untouched, "failure preserves output");
     }
     for (const int type : {0, 2, -1, 17}) Require(sceAudioOutSysGetHdmiMonitorInfo(type, buffer.data(), infoSize) == static_cast<int>(0x8026000C), "unsupported type");
-    Require(Throws(0x10, infoSize,
-        "sceAudioOutSysGetHdmiMonitorInfo: monitor type 16 not supported"), "unimplemented device query");
+    Require(sceAudioOutSysGetHdmiMonitorInfo(0x10, buffer.data(), infoSize) == static_cast<int>(0x8026000C), "an unimplemented device query is refused");
     return 0;
 }
