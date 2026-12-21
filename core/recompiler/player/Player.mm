@@ -82,8 +82,6 @@ NSString* DocumentsPath() {
     return NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
 }
 
-// The input mapping of the running game (docs/user/INPUT_MAPPING.md). The shared file is the one ANYPS5_INPUT_CONFIG names;
-// the game looks for the per-title profiles beside it. A game without a title ID has no profile, so its settings go there.
 NSString* InputProfilePath(NSString* titleId) {
     NSString* name = titleId.length ? [NSString stringWithFormat:@"anyps5-input.%@.ini", titleId] : @"anyps5-input.ini";
     return [DocumentsPath() stringByAppendingPathComponent:name];
@@ -102,8 +100,6 @@ NSString* InputText(std::string_view text) {
     return [[NSString alloc] initWithBytes:text.data() length:text.size() encoding:NSUTF8StringEncoding];
 }
 
-// Writes a temporary file beside `path` and renames it over `path`, so the game never reads half a file. Returns nil, or the
-// reason `path` is unchanged.
 NSString* WriteFileAtomically(NSString* path, std::string_view text) {
     NSString* temporary = [path stringByAppendingString:@".tmp"];
     const char* temporaryName = temporary.fileSystemRepresentation;
@@ -126,8 +122,6 @@ NSString* WriteFileAtomically(NSString* path, std::string_view text) {
     return reason == 0 ? nil : [NSString stringWithFormat:@"无法写入 %@：%s", path.lastPathComponent, std::strerror(reason)];
 }
 
-// iPad shows an action sheet as a popover that needs an anchor, as confirmRemove: does below; an alert has no popover and
-// ignores this.
 void AnchorPopover(UIAlertController* alert, UIView* view) {
     alert.popoverPresentationController.sourceView = view;
     alert.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(view.bounds), CGRectGetMidY(view.bounds), 1, 1);
@@ -137,11 +131,8 @@ NSString* ButtonLabel(std::size_t index) {
     return InputText(rx::player::ControllerButtonLabels[index]);
 }
 
-// The right-hand text of a Button Settings row: the target and where it comes from.
 NSString* TargetText(const rx::player::InputProfile& profile, const rx::player::InputProfile& shared, std::size_t index) {
     const auto effective = profile.Effective(rx::player::ControllerButtons[index], shared);
-    // The menu's name for the target, in three cases: a PlayStation button by its symbol, None as 无, and a name the game
-    // rejects with its spelling. Display only, as PadButtonLabels: a file still gets NoneTarget and PadButtons entries.
     const auto row = rx::player::TargetIndex(effective.target);
     const auto label = row < rx::player::PadButtonLabels.size() ? rx::player::PadButtonLabels[row]
                                                                : effective.target == rx::player::NoneTarget ? std::string_view{"无"} : effective.target;
@@ -827,8 +818,6 @@ BOOL AttachWindow(UIWindow* window) {
 
 @end
 
-// Button Settings, the second level: the PlayStation button a controller button sends, None to switch it off, or Restore
-// default to drop its line from the profile.
 @interface RxButtonTargetController : UITableViewController
 @property(nonatomic, copy) NSString* profilePath;
 @property(nonatomic, assign) NSInteger buttonIndex;
@@ -908,7 +897,6 @@ BOOL AttachWindow(UIWindow* window) {
 
 @end
 
-// The right-hand text of the Stick deadzones row: each stick's deadzone, or why the file's is not one.
 NSString* DeadzoneSummary(const rx::player::InputProfile& profile) {
     NSString* text = @"";
     for (std::size_t stick = 0; stick < rx::player::StickDeadzoneNames.size(); ++stick) {
@@ -924,7 +912,6 @@ NSString* DeadzoneSummary(const rx::player::InputProfile& profile) {
     return text;
 }
 
-// The right-hand text of the Chords row on the Button Settings page.
 NSString* ChordStatus(const rx::player::InputProfile& profile) {
     std::size_t counted = 0;
     bool invalid = false;
@@ -939,7 +926,6 @@ NSString* ChordStatus(const rx::player::InputProfile& profile) {
     return [NSString stringWithFormat:@"已设置 %lu 组", static_cast<unsigned long>(counted)];
 }
 
-// The right-hand text of a Chords row: the buttons to hold together, in the menu's symbols.
 NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t action) {
     const auto chord = profile.Chord(action);
     if (!chord.present) return @"未设置";
@@ -953,7 +939,6 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
     return text;
 }
 
-// Stick deadzones: one section per stick, one row per level. 0 is the built-in deadzone and takes the line out of the file.
 @interface RxStickDeadzoneController : UITableViewController
 @property(nonatomic, copy) NSString* profilePath;
 @property(nonatomic, copy) NSString* sharedPath;
@@ -1041,7 +1026,6 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
 
 @end
 
-// Chords, the second level: the controller buttons to hold together for one action. Every tap saves.
 @interface RxChordEditController : UITableViewController
 @property(nonatomic, copy) NSString* profilePath;
 @property(nonatomic, assign) NSInteger action;
@@ -1127,7 +1111,6 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
 
 @end
 
-// Chords, the first level: one row per emulator action with the buttons that trigger it, and Restore default.
 @interface RxChordListController : UITableViewController
 @property(nonatomic, copy) NSString* profilePath;
 @property(nonatomic, copy) NSString* fileDescription;
@@ -1215,7 +1198,6 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
 
 @end
 
-// Button Settings, the first level: one row per controller button with the PlayStation button it sends now.
 @interface RxButtonListController : UITableViewController
 @property(nonatomic, copy) NSString* profilePath;
 @property(nonatomic, copy) NSString* sharedPath;
@@ -1657,7 +1639,6 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
     [self presentInMenu:menu];
 }
 
-// Shows `controller` from the menu window; a menu that is still closing is dismissed first.
 - (void)presentInMenu:(UIViewController*)controller {
     UIViewController* root = self.menuWindow.rootViewController;
     void (^present)(void) = ^{ [root presentViewController:controller animated:YES completion:nil]; };
@@ -1702,9 +1683,6 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
     _exit(0);
 }
 
-// The game reads anyps5-input.ini and the per-title profiles from ANYPS5_INPUT_CONFIG and reloads them when they change
-// (docs/user/INPUT_MAPPING.md). It stops when the named file is missing, so the file is created first. This has to run
-// before the game starts: PadInput reads ANYPS5_INPUT_WATCH when it is constructed.
 - (void)prepareInputMapping {
     NSString* path = InputProfilePath(nil);
     NSFileManager* files = [NSFileManager defaultManager];
