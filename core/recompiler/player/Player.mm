@@ -119,6 +119,7 @@ NSString* WriteFileAtomically(NSString* path, std::string_view text) {
             break;
         }
     }
+    if (reason == 0 && fsync(descriptor) != 0) reason = errno;
     if (close(descriptor) != 0 && reason == 0) reason = errno;
     if (reason == 0 && rename(temporaryName, path.fileSystemRepresentation) != 0) reason = errno;
     if (reason != 0) unlink(temporaryName);
