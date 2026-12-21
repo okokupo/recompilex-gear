@@ -1238,29 +1238,29 @@ int CreateGraphicsService(const FontMemory* memory, const FontGraphicsServicePar
     if (!IsUsableMemory(memory) || param == nullptr || param->tag != BackendTag || service == nullptr)
         return Fail(FONT_GRAPHICS_ERROR_INVALID_PARAMETER);
     if (param->level < BackendLevel) return Fail(FONT_GRAPHICS_ERROR_UNINITIALIZED);
-    auto* const data = static_cast<FontGraphicsServiceData*>(memory->iface->alloc(memory->mspace_handle, sizeof(FontGraphicsServiceData)));
+    auto* const data = static_cast<FontGraphicsServiceData*>(BridgeInterface(memory->iface)->alloc(memory->mspace_handle, sizeof(FontGraphicsServiceData)));
     if (data == nullptr) return Fail(FONT_GRAPHICS_ERROR_ALLOCATION_FAILED);
     std::memset(data, 0, sizeof(*data));
     int error;
     try {
         error = AttachInstance(param);
     } catch (...) {
-        memory->iface->dealloc(memory->mspace_handle, data);
+        BridgeInterface(memory->iface)->dealloc(memory->mspace_handle, data);
         throw;
     }
     if (error != SCE_FONT_OK) {
-        memory->iface->dealloc(memory->mspace_handle, data);
+        BridgeInterface(memory->iface)->dealloc(memory->mspace_handle, data);
         return Fail(error);
     }
     data->tag = ServiceTag;
     data->revision = param->revision;
     data->memory = *memory;
-    data->iface = *memory->iface;
+    data->iface = BridgeInterface(*memory->iface);
     data->memory.iface = &data->iface;
     data->instanceSlot = param->instanceSlot;
     if (!CopyOutGuest(service, reinterpret_cast<FontGraphicsService*>(data))) {
         if (data->instanceSlot != nullptr) DetachInstance(data->instanceSlot);
-        memory->iface->dealloc(memory->mspace_handle, data);
+        BridgeInterface(memory->iface)->dealloc(memory->mspace_handle, data);
         return Fail(FONT_GRAPHICS_ERROR_INVALID_PARAMETER);
     }
     return SCE_FONT_OK;

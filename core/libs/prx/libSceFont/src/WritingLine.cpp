@@ -108,7 +108,7 @@ void ResetOrders(WritingLine& line) {
     for (WritingOrder* order = line.head; order;) {
         WritingOrder* next = order->next;
         std::destroy_at(order);
-        line.memory->iface->dealloc(line.memory->mspace_handle, order);
+        Font::BridgeInterface(line.memory->iface)->dealloc(line.memory->mspace_handle, order);
         order = next;
     }
     line.first = nullptr;
@@ -239,6 +239,7 @@ int APS5_VABI sceFontCreateWritingLine(const FontMemory* memory, std::int32_t wr
     if (!Font::CopyInGuest(probed, memory) || !probed.iface) return SCE_FONT_ERROR_INVALID_MEMORY;
     FontMemoryInterface iface{};
     if (!Font::CopyInGuest(iface, probed.iface)) return SCE_FONT_ERROR_INVALID_MEMORY;
+    iface = Font::BridgeInterface(iface);
     FontMemory validated = probed;
     validated.iface = &iface;
     if (!IsMemoryValid(&validated)) return SCE_FONT_ERROR_INVALID_MEMORY;
@@ -285,7 +286,7 @@ int APS5_VABI sceFontDestroyWritingLine(void** pWritingLine) {
     ResetOrders(*line);
     line->kind = 0;
     std::destroy_at(line);
-    memory->iface->dealloc(memory->mspace_handle, line);
+    Font::BridgeInterface(memory->iface)->dealloc(memory->mspace_handle, line);
     return SCE_FONT_OK;
 }
 
@@ -316,7 +317,7 @@ int APS5_VABI sceFontWritingLineWritesOrder(void* writingLine, std::uint64_t wri
         if (!copied) return SCE_FONT_ERROR_INVALID_PARAMETER;
     }
     if (line->cursor) ResetOrders(*line);
-    void* allocation = line->memory->iface->alloc(line->memory->mspace_handle, sizeof(WritingOrder));
+    void* allocation = Font::BridgeInterface(line->memory->iface)->alloc(line->memory->mspace_handle, sizeof(WritingOrder));
     if (!allocation) return SCE_FONT_ERROR_ALLOCATION_FAILED;
     WritingOrder* order = std::construct_at(static_cast<WritingOrder*>(allocation));
     if (!line->last) line->first = order;

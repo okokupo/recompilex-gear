@@ -324,6 +324,7 @@ int APS5_VABI sceFontCreateString(const FontMemory* fontMemory, FontTextSource* 
     FontMemory memory{};
     FontMemoryInterface iface{};
     if (!CopyInGuest(memory, fontMemory) || memory.mem_kind != MEMORY_MAGIC || !memory.iface || !CopyInGuest(iface, memory.iface) || !iface.alloc || !iface.dealloc) return SCE_FONT_ERROR_INVALID_MEMORY;
+    iface = BridgeInterface(iface);
     FontCreateStringDetail options{};
     if (detail) {
         constexpr std::uint32_t validOrders = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 31);
@@ -399,8 +400,8 @@ int APS5_VABI sceFontDestroyString(FontString* pFontString) {
     if (!Font::CopyOutGuest(pFontString, FontString{})) return SCE_FONT_ERROR_INVALID_PARAMETER;
     const FontMemory* memory = data->memory;
     data->magic = 0;
-    if (data->characters) memory->iface->dealloc(memory->mspace_handle, data->characters);
-    memory->iface->dealloc(memory->mspace_handle, data);
+    if (data->characters) BridgeInterface(memory->iface)->dealloc(memory->mspace_handle, data->characters);
+    BridgeInterface(memory->iface)->dealloc(memory->mspace_handle, data);
     return SCE_FONT_OK;
 }
 

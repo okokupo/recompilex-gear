@@ -112,7 +112,7 @@ int APS5_VABI sceFontMemoryInit(FontMemory* memory, void* regionAddress, std::ui
     initialized.region_size = regionSize;
     initialized.region_base = regionAddress;
     initialized.mspace_handle = mspaceObject;
-    initialized.iface = iface;
+    initialized.iface = BridgeInterface(iface);
     initialized.on_destroy = destroyCallback;
     initialized.destroy_ctx = destroyObject;
     initialized.some_ctx2 = mspaceObject;
@@ -129,7 +129,7 @@ int APS5_VABI sceFontMemoryTerm(FontMemory* memory) {
         if (record.iface) {
             FontMemoryInterface iface{};
             if (!CopyInGuest(iface, record.iface)) return SCE_FONT_ERROR_INVALID_MEMORY;
-            if (iface.mspace_destroy) iface.mspace_destroy(record.some_ctx2, record.mspace_handle);
+            if (iface.mspace_destroy) GuestCallback(iface.mspace_destroy)(record.some_ctx2, record.mspace_handle);
         }
         CopyOutGuest(memory, FontMemory{});
         return SCE_FONT_OK;
@@ -154,6 +154,9 @@ int APS5_VABI sceFontCreateLibraryWithEdition(const FontMemory* memory, const vo
     decltype(driver->init) initFn = nullptr;
     decltype(driver->term) termFn = nullptr;
     if (!CopyInGuest(initFn, &driver->init) || !CopyInGuest(termFn, &driver->term)) return SCE_FONT_ERROR_INVALID_PARAMETER;
+    initFn = GuestCallback(initFn);
+    termFn = GuestCallback(termFn);
+    iface = BridgeInterface(iface);
     const auto allocFn = iface.alloc;
     const auto freeFn = iface.dealloc;
     auto* lib = static_cast<FontLibNative*>(allocFn(record.mspace_handle, sizeof(FontLibNative)));
@@ -168,7 +171,7 @@ int APS5_VABI sceFontCreateLibraryWithEdition(const FontMemory* memory, const vo
     lib->region_size = record.region_size;
     lib->region_base = record.region_base;
     lib->alloc_ctx = record.mspace_handle;
-    lib->iface = record.iface;
+    lib->iface = BridgeInterface(record.iface);
     lib->alloc_fn = iface.alloc;
     lib->dealloc_fn = iface.dealloc;
     lib->realloc_fn = iface.realloc_fn;
@@ -216,6 +219,7 @@ int APS5_VABI sceFontDestroyLibrary(FontLibrary* pLibrary) {
     if (!lib || lib->magic != LIBRARY_MAGIC) return SCE_FONT_ERROR_INVALID_LIBRARY;
     decltype(lib->sys_driver->term) termFn = nullptr;
     if (lib->sys_driver && !CopyInGuest(termFn, &lib->sys_driver->term)) return SCE_FONT_ERROR_INVALID_PARAMETER;
+    termFn = GuestCallback(termFn);
     if (termFn) termFn(lib);
     const auto freeFn = lib->iface->dealloc;
     void* allocCtx = lib->alloc_ctx;
@@ -237,6 +241,7 @@ int APS5_VABI sceFontCreateRendererWithEdition(const FontMemory* memory, const v
     FontMemoryInterface iface{};
     if (CopyInGuest(record, memory) && record.mem_kind == MEMORY_MAGIC && record.iface && CopyInGuest(iface, record.iface) && iface.alloc && iface.dealloc) {
         rc = SCE_FONT_ERROR_INVALID_PARAMETER;
+        iface = BridgeInterface(iface);
         RendererSelection selection{};
         if (createParams && pRenderer && CopyInGuest(selection, static_cast<const RendererSelection*>(createParams)) && selection.size >= sizeof(RendererNative)) {
             const auto allocFn = iface.alloc;
@@ -252,7 +257,7 @@ int APS5_VABI sceFontCreateRendererWithEdition(const FontMemory* memory, const v
                 renderer->region_size = record.region_size;
                 renderer->region_base = record.region_base;
                 renderer->alloc_ctx = record.mspace_handle;
-                renderer->mem_iface = record.iface;
+                renderer->mem_iface = BridgeInterface(record.iface);
                 renderer->alloc_fn = iface.alloc;
                 renderer->free_fn = iface.dealloc;
                 renderer->realloc_fn = iface.realloc_fn;
