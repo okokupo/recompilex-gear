@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <string_view>
 
 namespace rx::player {
@@ -13,7 +14,8 @@ struct DisplayScale {
 };
 
 inline constexpr double GuestAspect = 16.0 / 9.0;
-inline constexpr double MinimumZoom = 1.0;
+inline constexpr double DefaultZoom = 1.0;
+inline constexpr double MinimumZoom = 0.5;
 inline constexpr double MaximumZoom = 3.0;
 inline constexpr double ZoomStep = 0.1;
 
@@ -34,8 +36,8 @@ inline std::string_view DisplayModeName(DisplayMode mode) {
 }
 
 inline double ClampZoom(double zoom) {
-    if (!(zoom >= MinimumZoom)) return MinimumZoom;
-    return std::min(zoom, MaximumZoom);
+    if (std::isnan(zoom)) return DefaultZoom;
+    return std::clamp(zoom, MinimumZoom, MaximumZoom);
 }
 
 inline DisplayScale FillScale(double width, double height, double aspect = GuestAspect) {

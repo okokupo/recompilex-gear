@@ -47,14 +47,15 @@ int main() {
 
     Check(Near(ComputeDisplayScale(DisplayMode::Zoom, 1.5, width, height).x, 1.5), "zoom uses the saved level");
     Check(Near(ComputeDisplayScale(DisplayMode::Zoom, 9.0, width, height).x, MaximumZoom), "zoom stops at its maximum");
-    Check(Near(ComputeDisplayScale(DisplayMode::Zoom, 0.2, width, height).x, MinimumZoom), "zoom never shrinks below fit");
-    Check(Near(ComputeDisplayScale(DisplayMode::Zoom, std::nan(""), width, height).x, MinimumZoom), "a missing zoom level means fit");
+    Check(Near(ComputeDisplayScale(DisplayMode::Zoom, 0.2, width, height).x, MinimumZoom), "zoom never shrinks below the minimum");
+    Check(Near(ComputeDisplayScale(DisplayMode::Zoom, std::nan(""), width, height).x, DefaultZoom), "a missing zoom level means fit");
 
     Check(Near(StepZoom(DisplayMode::Fit, 1.0, width, height, 1), 1.1), "zooming in from fit adds one step");
     Check(Near(StepZoom(DisplayMode::Fill, 1.0, width, height, 1), 1.3), "zooming in from fill starts at the fill level");
     Check(Near(StepZoom(DisplayMode::Fill, 1.0, width, height, -1), 1.2), "zooming out from fill starts at the fill level");
     Check(Near(StepZoom(DisplayMode::Zoom, 1.5, width, height, -1), 1.4), "zooming out takes one step");
-    Check(Near(StepZoom(DisplayMode::Zoom, 1.0, width, height, -1), MinimumZoom), "zooming out stops at fit");
+    Check(Near(StepZoom(DisplayMode::Zoom, 1.0, width, height, -1), 0.9), "zooming out from fit takes one step");
+    Check(Near(StepZoom(DisplayMode::Zoom, MinimumZoom, width, height, -1), MinimumZoom), "zooming out stops at the minimum");
     Check(Near(StepZoom(DisplayMode::Zoom, MaximumZoom, width, height, 1), MaximumZoom), "zooming in stops at the maximum");
 
     Check(ParseDisplayMode("fill") == DisplayMode::Fill && ParseDisplayMode("stretch") == DisplayMode::Stretch && ParseDisplayMode("zoom") == DisplayMode::Zoom,
