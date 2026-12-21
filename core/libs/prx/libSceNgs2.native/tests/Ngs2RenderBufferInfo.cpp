@@ -13,13 +13,8 @@ int main() {
     const auto system = CreateSystem();
     const int savedErrno = errno;
     errno = 73;
-    bool invalidInput = false;
-    try {
-        static_cast<void>(sceNgs2SystemRender(system, invalidBufferInfo, 1));
-    } catch (const std::invalid_argument&) {
-        invalidInput = true;
-    }
-    Require(invalidInput && errno == 73);
+    const int invalidInput = sceNgs2SystemRender(system, invalidBufferInfo, 1);
+    Require(invalidInput == SCE_NGS2_ERROR_INVALID_RENDER_BUFFER && errno == 73);
     errno = savedErrno;
 
     std::vector<float> output(Grain, 123.0f);
