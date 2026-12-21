@@ -124,7 +124,7 @@ void* APS5_VABI DeliverEvents(void* argument) {
     }
 }
 
-void StartEventDelivery() {
+bool StartEventDelivery() {
 #if defined(APS5_RX_GUEST)
     static const bool deliverEventsBridged = (rx::RegisterBridge<&DeliverEvents>(), true);
     (void)deliverEventsBridged;
@@ -132,11 +132,14 @@ void StartEventDelivery() {
     auto& callbacks = Callbacks();
     auto worker = std::make_unique<EventWorker>();
     std::lock_guard lock(callbacks.mutex);
-    if (callbacks.worker != nullptr) return;
+    if (callbacks.worker != nullptr) return true;
     if (scePthreadCreate(&worker->thread, nullptr, DeliverEvents, worker.get(), "SceSaveDataEventCallback") != 0) {
-        throw std::runtime_error("sceSaveDataRegisterEventCallback: scePthreadCreate failed for the event callback thread");
+        std::fprintf(stderr, "[SAVEDATA:native] RegisterEventCallback: scePthreadCreate failed for the event callback thread\n");
+        std::fflush(stderr);
+        return false;
     }
     callbacks.worker = worker.release();
+    return true;
 }
 
 EventWorker* DetachEventDelivery() {
@@ -153,7 +156,10 @@ EventWorker* DetachEventDelivery() {
 void JoinEventDelivery(EventWorker* worker) {
     std::unique_ptr<EventWorker> owned(worker);
     Callbacks().wake.notify_all();
-    if (scePthreadJoin(owned->thread, nullptr) != 0) throw std::runtime_error("sceSaveDataTerminate: scePthreadJoin failed for the event callback thread");
+    if (scePthreadJoin(owned->thread, nullptr) != 0) {
+        std::fprintf(stderr, "[SAVEDATA:native] Terminate: scePthreadJoin failed for the event callback thread\n");
+        std::fflush(stderr);
+    }
 }
 
 bool InEventCallback() {
@@ -2658,7 +2664,7 @@ int APS5_VABI sceSaveDataRegisterEventCallback(SaveDataEventCallback callback, v
     if (callback == nullptr) {
         return SAVE_DATA_ERROR_PARAMETER;
     }
-    StartEventDelivery();
+    if (!StartEventDelivery()) return SAVE_DATA_ERROR_INTERNAL;
     std::lock_guard lock(callbacks.mutex);
     callbacks.callback = callback;
     callbacks.userdata = userdata;

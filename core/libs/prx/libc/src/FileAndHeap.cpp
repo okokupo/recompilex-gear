@@ -610,7 +610,11 @@ FileStream* APS5_VABI freopen_nid_postfix(const char* filename, const char* mode
         const auto parsed = ParseFileMode(mode);
         if (!parsed) { errno = 22; return nullptr; }
         if (IsRandomDevicePath(filename)) {
-            if (parsed->writes) throw std::runtime_error(std::string(__func__) + ": writing to " + filename + " is not implemented");
+            if (parsed->writes) {
+                APS5_LOG_ERR("freopen: writing to %s is not implemented", filename);
+                errno = EROFS;
+                return nullptr;
+            }
             const auto reservation = ReserveFileStreamReopen_nid_no_patch(stream);
             if (!reservation) { errno = 9; return nullptr; }
             ReopenCleanup cleanup(stream, *reservation);

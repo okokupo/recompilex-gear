@@ -360,16 +360,22 @@ std::int32_t APS5_VABI sceUsbStorageInit(void* attr) {
     static const bool monitorBridged = (rx::RegisterBridge<&Monitor>(), true);
     (void)monitorBridged;
 #endif
-    if (attr != nullptr) throw std::runtime_error("sceUsbStorageInit: a thread attribute is not implemented");
+    if (attr != nullptr) APS5_LOG_CHARS_ERR("sceUsbStorageInit: a thread attribute is not implemented and is ignored");
     auto& service = State();
     {
         std::lock_guard lock(service.mutex);
-        if (service.stopping) throw std::runtime_error("sceUsbStorageInit: initializing while sceUsbStorageTerm runs is not implemented");
+        if (service.stopping) {
+            APS5_LOG_CHARS_ERR("sceUsbStorageInit: rejected, sceUsbStorageTerm is still running");
+            return UsbStorage::InvalidArgument;
+        }
         if (service.initialized) return 0;
     }
     auto volumes = UsbStorage::ScanHostVolumes();
     std::lock_guard lock(service.mutex);
-    if (service.stopping) throw std::runtime_error("sceUsbStorageInit: initializing while sceUsbStorageTerm runs is not implemented");
+    if (service.stopping) {
+        APS5_LOG_CHARS_ERR("sceUsbStorageInit: rejected, sceUsbStorageTerm is still running");
+        return UsbStorage::InvalidArgument;
+    }
     if (service.initialized) return 0;
     std::vector<UsbStorageEvent> events;
     std::vector<LostMap> lost;
@@ -377,7 +383,8 @@ std::int32_t APS5_VABI sceUsbStorageInit(void* attr) {
     if (scePthreadCreate(&service.monitor, nullptr, Monitor, nullptr, "SceUsbStorageMonitor") != 0) {
         Update(service, {}, events, lost);
         service.monitor = nullptr;
-        throw std::runtime_error("sceUsbStorageInit: scePthreadCreate failed");
+        APS5_LOG_CHARS_ERR("sceUsbStorageInit: scePthreadCreate failed");
+        return UsbStorage::InvalidArgument;
     }
     service.initialized = true;
     return 0;
@@ -389,15 +396,19 @@ std::int32_t APS5_VABI sceUsbStorageTerm(void) {
     {
         std::lock_guard lock(service.mutex);
         if (!service.initialized) return 0;
-        if (service.stopping) throw std::runtime_error("sceUsbStorageTerm: a concurrent termination is not implemented");
+        if (service.stopping) {
+            APS5_LOG_CHARS_ERR("sceUsbStorageTerm: rejected, another termination is still running");
+            return UsbStorage::InvalidArgument;
+        }
         if (scePthreadEqual(scePthreadSelf(), service.monitor) != 0) {
-            throw std::runtime_error("sceUsbStorageTerm: terminating from a USB storage callback is not implemented");
+            APS5_LOG_CHARS_ERR("sceUsbStorageTerm: rejected, called from inside a USB storage callback");
+            return UsbStorage::InvalidArgument;
         }
         service.stopping = true;
         monitor = service.monitor;
     }
     service.wake.notify_all();
-    if (scePthreadJoin(monitor, nullptr) != 0) throw std::runtime_error("sceUsbStorageTerm: scePthreadJoin failed");
+    if (scePthreadJoin(monitor, nullptr) != 0) APS5_LOG_CHARS_ERR("sceUsbStorageTerm: scePthreadJoin failed, the monitor thread is left running");
     std::lock_guard lock(service.mutex);
     std::vector<UsbStorageEvent> events;
     std::vector<LostMap> lost;
