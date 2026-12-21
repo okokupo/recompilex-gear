@@ -38,8 +38,10 @@ std::string ExpectFailure(TAction action) {
 constexpr std::uint32_t OpNop = 0x10;
 constexpr std::uint32_t OpIndirectBuffer = 0x3f;
 constexpr std::uint32_t OpRewind = 0x59;
+constexpr std::uint32_t OpWaitOnCeCounter = 0x86;
 constexpr std::uint32_t Type2Filler = 0x80000000u;
 constexpr std::uint32_t Type1Header = 0x40000000u;
+constexpr int InvalidArgument = static_cast<int>(0x80d11000u);
 
 constexpr std::uint32_t Type3(std::uint32_t opcode, std::uint32_t bodyWords) {
     return 0xc0000000u | ((bodyWords - 1u) << 16u) | (opcode << 8u);
@@ -52,14 +54,25 @@ void TestPackets() {
     Require(PacketAt(draw, 0, "draw command buffer").size() == 1, "a type-2 dword is not one packet");
     const std::vector<std::uint32_t> constant{Type2Filler, Type3(OpNop, 1), 0xabcdef01u};
     const std::vector<std::uint32_t> expected{Type3(OpNop, 1), 0x12345678u, Type3(OpNop, 1), 0xabcdef01u};
-    Require(MergeEngines(draw, constant) == expected, "type-2 filler was not dropped from the draw and constant streams");
+    std::vector<std::uint32_t> merged;
+    Require(MergeEngines(draw, constant, merged) == 0 && merged == expected, "type-2 filler was not dropped from the draw and constant streams");
     const std::vector<std::uint32_t> typeOne{Type3(OpNop, 1), 0u, Type1Header, 0u};
-    const auto message = ExpectFailure([&] { MergeEngines(typeOne, {}); });
-    Require(message.find("type 1") != std::string::npos && message.find("0x40000000") != std::string::npos && message.find("dword 2 of 4") != std::string::npos, "a type-1 packet did not throw with its header and position: " + message);
+    Require(MergeEngines(typeOne, {}, merged) == InvalidArgument, "a type-1 packet did not fail the submission with the invalid-argument error");
     const std::vector<std::uint32_t> truncated{Type3(OpNop, 3), 0u};
-    Require(ExpectFailure([&] { MergeEngines(truncated, {}); }).find("truncated") != std::string::npos, "a truncated type-3 packet did not throw");
+    Require(MergeEngines(truncated, {}, merged) == InvalidArgument, "a truncated type-3 packet did not fail the submission with the invalid-argument error");
+    Require(MergeEngines({}, truncated, merged) == InvalidArgument, "a truncated type-3 packet in the constant command buffer did not fail the submission with the invalid-argument error");
+    const std::vector<std::uint32_t> waitCe{Type3(OpWaitOnCeCounter, 1), 0u};
+    Require(MergeEngines(waitCe, {}, merged) == InvalidArgument, "a WAIT_ON_CE_COUNTER that no constant command buffer satisfies did not fail the submission with the invalid-argument error");
     const std::vector<std::uint32_t> rewind{Type3(OpNop, 1), 0u, Type3(OpRewind, 1), 0u, Type3(OpNop, 1), 0u};
-    Require(ExpectFailure([&] { MergeEngines(rewind, {}); }).find("a REWIND packet in a submitted draw command buffer") != std::string::npos, "a REWIND packet in a submitted draw command buffer did not throw");
+    Require(ExpectFailure([&] { MergeEngines(rewind, {}, merged); }).find("a REWIND packet in a submitted draw command buffer") != std::string::npos, "a REWIND packet in a submitted draw command buffer did not throw");
+    const std::vector<std::uint32_t> tiny(1, Type2Filler);
+    const std::uint32_t* const tinyBuffers[1] = {tiny.data()};
+    const std::uint32_t tinyBytes[1] = {static_cast<std::uint32_t>(tiny.size() * sizeof(std::uint32_t))};
+    Require(sceGnmSubmitAndFlipCommandBuffers(1, tinyBuffers, tinyBytes, nullptr, nullptr, 1, 0, 0, 0) == InvalidArgument, "a flip submission whose last command buffer is below the flip reservation did not fail with the invalid-argument error");
+    const std::vector<std::uint32_t> noFlip(64, Type2Filler);
+    const std::uint32_t* const noFlipBuffers[1] = {noFlip.data()};
+    const std::uint32_t noFlipBytes[1] = {static_cast<std::uint32_t>(noFlip.size() * sizeof(std::uint32_t))};
+    Require(sceGnmSubmitAndFlipCommandBuffers(1, noFlipBuffers, noFlipBytes, nullptr, nullptr, 1, 0, 0, 0) == InvalidArgument, "a flip submission whose last command buffer does not end with a flip reservation did not fail with the invalid-argument error");
 }
 
 constexpr std::size_t BlockBytes = 65536;
@@ -149,7 +162,6 @@ void TestFrameBoundaryWait() {
 }
 
 void TestWorkloadSubmit() {
-    constexpr int InvalidArgument = static_cast<int>(0x80d11000u);
     GuestBlock block;
     auto& labels = block.Data();
     std::uint32_t stream = 0;
