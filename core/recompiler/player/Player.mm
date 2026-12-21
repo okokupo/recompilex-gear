@@ -601,7 +601,7 @@ BOOL AttachWindow(UIWindow* window) {
     case NSProcessInfoThermalStateNominal: return @"正常";
     case NSProcessInfoThermalStateFair: return @"温热";
     case NSProcessInfoThermalStateSerious: return @"发热";
-    case NSProcessInfoThermalStateCritical: return @"严重";
+    case NSProcessInfoThermalStateCritical: return @"过热";
     }
     return @"未知";
 }
@@ -956,8 +956,10 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
 // Stick deadzones: one section per stick, one row per level. 0 is the built-in deadzone and takes the line out of the file.
 @interface RxStickDeadzoneController : UITableViewController
 @property(nonatomic, copy) NSString* profilePath;
+@property(nonatomic, copy) NSString* sharedPath;
 @property(nonatomic, copy) NSString* fileDescription;
 @property(nonatomic, strong) NSData* profileData;
+@property(nonatomic, strong) NSData* sharedData;
 @end
 
 @implementation RxStickDeadzoneController
@@ -975,6 +977,7 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     self.profileData = [NSData dataWithContentsOfFile:self.profilePath];
+    self.sharedData = [NSData dataWithContentsOfFile:self.sharedPath];
     [self.tableView reloadData];
 }
 
@@ -1001,12 +1004,16 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
     UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:@"deadzone" forIndexPath:indexPath];
     const rx::player::InputProfile profile(DataBytes(self.profileData));
     const auto assignment = profile.StickDeadzone(stick);
-    const int current = assignment.present && assignment.valid ? assignment.percent : 0;
+    const rx::player::InputProfile shared(DataBytes(self.sharedData));
+    const auto inherited = assignment.present ? rx::player::StickDeadzoneAssignment{} : shared.StickDeadzone(stick);
+    const bool fromShared = inherited.present && inherited.valid;
+    const int current = assignment.present && assignment.valid ? assignment.percent : fromShared ? inherited.percent : 0;
     UIListContentConfiguration* content = [UIListContentConfiguration valueCellConfiguration];
     if (level == 0) content.text = @"0（默认）";
     else content.text = [NSString stringWithFormat:@"%d%%", level];
     cell.accessoryType = (!assignment.present || assignment.valid) && current == level ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
     if (assignment.present && !assignment.valid) content.secondaryText = @"文件里的这一行无效";
+    else if (fromShared && current == level) content.secondaryText = @"（共享文件）";
     cell.contentConfiguration = content;
     return cell;
 }
@@ -1293,6 +1300,7 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
         if (index == 0) {
             RxStickDeadzoneController* deadzones = [[RxStickDeadzoneController alloc] init];
             deadzones.profilePath = self.profilePath;
+            deadzones.sharedPath = self.sharedPath;
             deadzones.fileDescription = self.fileDescription;
             page = deadzones;
         } else if (index == 1) {
@@ -1476,7 +1484,7 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
     choose(@"拉伸：无黑边，画面拉伸", rx::player::DisplayMode::Stretch);
     for (const int direction : {1, -1}) {
         const double next = rx::player::StepZoom(mode, zoom, size.width, size.height, direction);
-        [sheet addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%@ (%.0f%%)", direction > 0 ? @"放大" : @"缩小", next * 100.0]
+        [sheet addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%@（%.0f%%）", direction > 0 ? @"放大" : @"缩小", next * 100.0]
             style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
             [weakSelf saveDisplayMode:rx::player::DisplayMode::Zoom zoom:next];
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -1738,7 +1746,7 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
         NSString* reason = [NSString stringWithUTF8String:dlerror() ?: "未知错误"];
         if (game.file)
             reason = [reason stringByAppendingString:@"\n\n这个游戏是以文件方式添加的，尚未签名。请在 LiveContainer 的 Tweaks 标签页点右上角的签名按钮，不要打开该游戏的开关，然后关闭 RecompileX，再从 LiveContainer 的 app 列表重新打开。"];
-        [self report:[NSString stringWithFormat:@"无法加载游戏库：%@", reason]];
+        [self report:[NSString stringWithFormat:@"无法加载游戏程序库：%@", reason]];
         return;
     }
     const auto* base = static_cast<const std::uint64_t*>(dlsym(handle, "rx_module_base"));
@@ -1746,7 +1754,7 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
     const auto start = reinterpret_cast<StartGuest>(dlsym(RTLD_DEFAULT, "Aps5StartGuest_nid_no_patch"));
     enterGuestMainStack = reinterpret_cast<EnterGuestMainStack>(dlsym(RTLD_DEFAULT, "EnterGuestMainStack_nid_no_patch"));
     if (base == nullptr || entry == nullptr || start == nullptr || enterGuestMainStack == nullptr) {
-        [self report:@"游戏库或系统库缺少启动函数。"];
+        [self report:@"游戏程序库或系统库缺少启动函数。"];
         return;
     }
     guestEntry = reinterpret_cast<GuestEntry>(*base + *entry);
