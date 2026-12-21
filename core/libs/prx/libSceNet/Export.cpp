@@ -2,6 +2,9 @@
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libSceNet/include/Net.hpp"
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
@@ -772,9 +775,16 @@ std::optional<std::uint32_t> HostInterfaceIndex(std::uint32_t interfaceId) {
     return index == 0 ? std::nullopt : std::optional<std::uint32_t>(index);
 }
 
+#if defined(APS5_RX_GUEST)
+template<typename T> T GuestFunction(T function) { return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function)); }
+#else
+template<typename T> T GuestFunction(T function) { return function; }
+#endif
+
 void* APS5_VABI RunNetThread(void* param) {
     const auto* thread = static_cast<const NetThreadParameter*>(param);
-    thread->entry(thread->arg);
+    void (APS5_VABI* const entry)(void*) = GuestFunction(thread->entry);
+    if (entry != nullptr) entry(thread->arg);
     return nullptr;
 }
 
@@ -4819,6 +4829,10 @@ int APS5_VABI sceNetSysctl(const int* name, std::uint32_t nameLength, void* oldV
 }
 
 int APS5_VABI sceNetThreadCreate(Pthread* thread, const NetThreadParameter* parameter, const char* name) {
+#if defined(APS5_RX_GUEST)
+    static const bool runNetThreadBridged = (rx::RegisterBridge<&RunNetThread>(), true);
+    (void)runNetThreadBridged;
+#endif
     if (!parameter) return fail(NET_EINVAL);
     if (thread && !GuestWritable_nid_no_patch(thread, sizeof(*thread))) return fail(NET_EFAULT);
     constexpr int DetachDetached = 1;

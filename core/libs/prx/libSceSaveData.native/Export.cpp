@@ -1,5 +1,8 @@
 #include "prx/libSceSaveData.native/include/Api.hpp"
 #include "prx/libSceSaveData/include/Api.hpp"
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
@@ -122,6 +125,10 @@ void* APS5_VABI DeliverEvents(void* argument) {
 }
 
 void StartEventDelivery() {
+#if defined(APS5_RX_GUEST)
+    static const bool deliverEventsBridged = (rx::RegisterBridge<&DeliverEvents>(), true);
+    (void)deliverEventsBridged;
+#endif
     auto& callbacks = Callbacks();
     auto worker = std::make_unique<EventWorker>();
     std::lock_guard lock(callbacks.mutex);
