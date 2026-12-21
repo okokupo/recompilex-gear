@@ -269,7 +269,10 @@ int APS5_VABI sceNpScoreDeleteRequest(int reqId) {
 int APS5_VABI sceNpScoreGetBoardInfo(int reqId, std::uint32_t boardId, void* boardInfo, void* option) {
     (void)boardId;
     if (option) return SCE_NP_COMMUNITY_ERROR_INVALID_ARGUMENT;
-    if (!boardInfo) throw std::runtime_error("sceNpScoreGetBoardInfo: the answer for a null board info depends on the title's SDK version");
+    if (!boardInfo) {
+        std::fprintf(stderr, "libSceNpScoreRanking: sceNpScoreGetBoardInfo: null board info\n");
+        return SCE_NP_COMMUNITY_ERROR_INVALID_ARGUMENT;
+    }
     return Offline(reqId);
 }
 
@@ -372,7 +375,10 @@ int APS5_VABI sceNpScoreCreateTitleCtx(const void* titleId, const void* titleSec
 int APS5_VABI sceNpScoreGetBoardInfoAsync(int reqId, std::uint32_t boardId, void* boardInfo, void* option) {
     (void)boardId;
     if (option) return SCE_NP_COMMUNITY_ERROR_INVALID_ARGUMENT;
-    if (!boardInfo) throw std::runtime_error("sceNpScoreGetBoardInfoAsync: the answer for a null board info depends on the title's SDK version");
+    if (!boardInfo) {
+        std::fprintf(stderr, "libSceNpScoreRanking: sceNpScoreGetBoardInfoAsync: null board info\n");
+        return SCE_NP_COMMUNITY_ERROR_INVALID_ARGUMENT;
+    }
     return Offline(reqId);
 }
 

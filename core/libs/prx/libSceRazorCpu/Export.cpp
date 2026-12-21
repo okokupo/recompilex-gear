@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <limits>
 #include <stdexcept>
+#include <cstdio>
 #include "SceTypes.hpp"
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/GuestArena.hpp"
@@ -246,7 +247,8 @@ int APS5_VABI sceRazorCpuInitializeInternal(void* context) {
   return SCE_RAZOR_CPU_ERROR_INVALID_ARGUMENT;
  }
  if (callback != nullptr) {
-  throw std::runtime_error("libSceRazorCpu: non-null sceRazorCpuInitializeInternal callback is not implemented");
+  std::fprintf(stderr, "libSceRazorCpu: non-null sceRazorCpuInitializeInternal callback is not implemented\n");
+  return SCE_RAZOR_CPU_ERROR_INVALID_ARGUMENT;
  }
  if (g_initialized.exchange(true, std::memory_order_acq_rel)) {
   return SCE_RAZOR_CPU_ERROR_ALREADY_INITIALIZED;

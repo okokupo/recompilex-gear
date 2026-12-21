@@ -10,6 +10,7 @@
 #include <iterator>
 #include <limits>
 #include <stdexcept>
+#include <cstdio>
 #include <string>
 
 namespace {
@@ -444,7 +445,10 @@ bool APS5_VABI _ZNK3sce2np13NpAccessToken7IsEmptyEv(const NpAccessTokenObject* s
 
 void* APS5_VABI _ZNK3sce2np8NpTicket13GetTicketDataEv(const NpTicketObject* self) {
     const auto ticket = LoadObject(self, __func__);
-    if (ticket.data == nullptr) throw std::runtime_error("NpTicket data is empty");
+    if (ticket.data == nullptr) {
+        std::fprintf(stderr, "libSceNpManager: sce::np::NpTicket::GetTicketData: the ticket data is empty\n");
+        return nullptr;
+    }
     return ticket.data;
 }
 

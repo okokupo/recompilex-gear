@@ -4,6 +4,7 @@
 #include "SceTypes.hpp"
 #include "prx/libc/include/General.hpp"
 #include <stdexcept>
+#include <cstdio>
 
 namespace {
 
@@ -25,7 +26,8 @@ int APS5_VABI sceMusicCoreIfInitializeInterface(const void* argument1, const voi
     if (argument1 == nullptr || param == nullptr) return ErrorInvalidArgument;
     std::uint64_t size = 0;
     if (!GuestCopyIn_nid_no_patch(&size, param, sizeof(size))) {
-        throw std::invalid_argument("sceMusicCoreIfInitializeInterface: unreadable parameter");
+        std::fprintf(stderr, "libSceMusicCoreInterface: sceMusicCoreIfInitializeInterface: unreadable parameter\n");
+        return ErrorInvalidArgument;
     }
     if (size != InterfaceParamSize) return ErrorInvalidArgument;
     NotImplemented_nid_no_patch(__func__);
