@@ -31,7 +31,6 @@
 #include "prx/libSceVideoOut/include/Pro2Ble.hpp"
 #include "prx/libSceVideoOut/include/Switch2Proto.hpp"
 
-// The virtual controller's layout in Switch2Proto.hpp is SDL's own button and axis order
 static_assert(SDL_CONTROLLER_BUTTON_MISC1 == 15 && SDL_CONTROLLER_BUTTON_PADDLE4 == 19, "the virtual controller declares buttons A to paddle 4");
 static_assert(SDL_CONTROLLER_AXIS_TRIGGERRIGHT == 5 && SDL_CONTROLLER_AXIS_MAX == 6, "the virtual controller declares six axes");
 static_assert(SDL_JOYSTICK_AXIS_MIN == Pad::Pro2::AxisMin && SDL_JOYSTICK_AXIS_MAX == Pad::Pro2::AxisMax, "SDL's axis range");
@@ -49,15 +48,15 @@ using Pad::Pro2::VirtualAxis;
 using Pad::Pro2::VirtualButton;
 
 constexpr std::uint64_t NsPerSecond = 1000000000ull;
-constexpr std::uint64_t AskAgainGapNs = NsPerSecond / 2;          // at most twice a second
-constexpr std::uint64_t RetryDelayNs = 3 * NsPerSecond;           // a controller that failed to connect is not tried again at every advertisement
-constexpr std::uint64_t ConnectGiveUpNs = 8 * NsPerSecond;        // 8 s after its last advertisement a pending request is given up...
-constexpr std::uint64_t ConnectTooLongNs = 10 * NsPerSecond;      // ...or after 10 s
+constexpr std::uint64_t AskAgainGapNs = NsPerSecond / 2;
+constexpr std::uint64_t RetryDelayNs = 3 * NsPerSecond;
+constexpr std::uint64_t ConnectGiveUpNs = 8 * NsPerSecond;
+constexpr std::uint64_t ConnectTooLongNs = 10 * NsPerSecond;
 constexpr std::uint64_t CommandTimeoutNs = 2 * NsPerSecond;
 constexpr std::uint64_t HandshakeTimeoutNs = 20 * NsPerSecond;
-constexpr std::uint64_t LedIntervalNs = 1 * NsPerSecond;          // the link drops after about ten seconds without a write from the host
-constexpr std::uint64_t RumbleHoldNs = 2500ull * 1000000ull;      // PadInput asks for 2 s of rumble at a time and asks again while the title rumbles
-constexpr double TickSeconds = 0.015;                             // one packet carries three 5 ms rumble slots
+constexpr std::uint64_t LedIntervalNs = 1 * NsPerSecond;
+constexpr std::uint64_t RumbleHoldNs = 2500ull * 1000000ull;
+constexpr double TickSeconds = 0.015;
 
 std::uint64_t NowNs() {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -65,18 +64,16 @@ std::uint64_t NowNs() {
 
 double Seconds(std::uint64_t ns) { return static_cast<double>(ns) / 1e9; }
 
-// The SDL virtual game controller a connected Pro Controller 2 is shown as. Attached, detached and pushed to on the transport's queue only; the rumble
-// callback comes from whichever thread PadInput calls SDL_GameControllerRumble on
 struct VirtualPad {
     static constexpr const char* Name = "Nintendo Switch 2 Pro Controller";
     std::atomic<std::uint16_t> rumbleLow{0}, rumbleHigh{0};
-    std::atomic<std::uint64_t> rumbleUntilNs{0};   // 0: the game wants no rumble
+    std::atomic<std::uint64_t> rumbleUntilNs{0};
     SDL_JoystickID instanceId = -1;
     SDL_JoystickID lastInstanceId = -1;
     SDL_Joystick* joystick = nullptr;
-    VirtualState pushed;   // what the virtual controller last received, so only changes are written
+    VirtualState pushed;
     std::uint8_t vibrationSequence = 0;
-    int silenceLeft = 0;   // the silent packets still to end a buzz with (a write without response can be lost)
+    int silenceLeft = 0;
 
     static int SDLCALL Rumble(void* userdata, Uint16 low, Uint16 high) {
         auto* pad = static_cast<VirtualPad*>(userdata);
@@ -86,8 +83,6 @@ struct VirtualPad {
         return 0;
     }
 
-    // Device indexes move as other controllers come and go (PadInput pumps SDL on another thread): the virtual controller is found again by
-    // its instance id before it is opened or detached
     static int DeviceIndexFor(SDL_JoystickID wanted) {
         if (wanted < 0) return -1;
         const int count = SDL_NumJoysticks();
@@ -121,7 +116,6 @@ struct VirtualPad {
             Detach();
             return false;
         }
-        // The transport's own reference: PadInput opens the controller too when SDL tells it the device was added, and either side may go first
         const int index = DeviceIndexFor(instanceId);
         joystick = index >= 0 ? SDL_JoystickOpen(index) : nullptr;
         if (joystick == nullptr || SDL_JoystickInstanceID(joystick) != instanceId) {
@@ -141,7 +135,7 @@ struct VirtualPad {
             joystick = nullptr;
         }
         const int index = DeviceIndexFor(instanceId);
-        if (index >= 0) SDL_JoystickDetachVirtual(index);   // SDL then tells PadInput the controller is gone, and it closes its own reference
+        if (index >= 0) SDL_JoystickDetachVirtual(index);
         lastInstanceId = instanceId;
         instanceId = -1;
         rumbleUntilNs.store(0);
@@ -164,17 +158,16 @@ struct VirtualPad {
     }
 };
 
-// Everything C++ one connection keeps; the session owns it through a pointer
 struct Link {
     Cal cal[2];
     VirtualPad pad;
     char serial[15] = {};
     std::uint64_t bornNs = 0, askedNs = 0, seenNs = 0, connectedNs = 0, pendingSinceNs = 0, lastLedNs = 0, reports = 0;
     std::uint64_t attempts = 0;
-    int player = 0;   // the player light: how many controllers were in use when this one joined
-    bool closing = false;   // given up while connecting
+    int player = 0;
+    bool closing = false;
     bool closed = false;
-    bool handshaken = false;   // in use as the virtual game controller
+    bool handshaken = false;
     bool replyNotified = false;
     Link* retiredNext = nullptr;
 };
@@ -203,7 +196,6 @@ dispatch_queue_t TransportQueue() {
     return queue;
 }
 
-// The one client. Start and stop (Pro2Ble.hpp) replace it; both live until the library does
 CBCentralManager* g_central = nil;
 Pro2Central* g_delegate = nil;
 
@@ -218,7 +210,6 @@ Pro2Central* g_delegate = nil;
 @implementation Pro2Command
 @end
 
-// The one Bluetooth client: the scan, the sessions and the timer they are checked by (its implementation is at the end of the file)
 @interface Pro2Central : NSObject <CBCentralManagerDelegate>
 - (void)start;
 - (void)stop;
@@ -226,18 +217,15 @@ Pro2Central* g_delegate = nil;
 - (void)sessionClosed:(Pro2Session*)session;
 @end
 
-// One controller that was asked for. Everything here runs on the transport's queue
 @interface Pro2Session : NSObject <CBPeripheralDelegate>
 @property (nonatomic, strong) CBPeripheral* peripheral;
 @property (nonatomic, readonly) BOOL inUse;
 - (instancetype)initWithPeripheral:(CBPeripheral*)p;
-// Its advertisement while its connection is still pending: the first request stays pending and iOS does not repeat it, so it is asked for again
 - (void)askedAgain:(CBCentralManager*)c;
 - (void)connected;
 - (void)failed:(NSError*)e;
 - (void)lost:(NSError*)e;
-- (void)tick;   // the transport's timer, every 15 ms
-// The transport stops: its virtual controller goes at once, and nothing this link still says is acted on
+- (void)tick;
 - (void)stop;
 @end
 
@@ -258,7 +246,6 @@ Pro2Central* g_delegate = nil;
 - (void)retireLink;
 @end
 
-// The controller is gone or let go: its virtual game controller with it. Runs once per session
 static void Pro2SessionClosed(Pro2Session* s) {
     [s teardown];
     [s retireLink];
@@ -270,7 +257,7 @@ static void Pro2SessionClosed(Pro2Session* s) {
     CBCharacteristic* _rsp;
     CBCharacteristic* _inp;
     CBCharacteristic* _vib;
-    NSMutableArray<Pro2Command*>* _queue;   // one command in flight: the controller has one reply channel
+    NSMutableArray<Pro2Command*>* _queue;
     BOOL _pending;
     std::uint8_t _pendingCmd;
     void (^_cb)(NSData*);
@@ -293,7 +280,7 @@ static void Pro2SessionClosed(Pro2Session* s) {
 
 - (void)dealloc {
     if (_link == nullptr) return;
-    if (_link->pad.Attached()) _link->pad.Detach();   // stop and teardown do this; only a session that somehow outlived them gets here
+    if (_link->pad.Attached()) _link->pad.Detach();
     delete _link;
     _link = nullptr;
 }
@@ -323,7 +310,6 @@ static void Pro2SessionClosed(Pro2Session* s) {
 }
 
 - (void)failed:(NSError*)e {
-    // Inside its pairing window this is not the end: its next advertisement asks again; the timer gives up when they stop
     PRO2_LOG("Pro Controller 2: connect failed (%s %ld): %s", e.domain.UTF8String ?: "?", static_cast<long>(e.code), e.localizedDescription.UTF8String ?: "unknown");
 }
 
@@ -355,7 +341,6 @@ static void Pro2SessionClosed(Pro2Session* s) {
     Pro2SessionClosed(self);
 }
 
-// ---- commands: one in flight (the controller has one reply channel) ----
 - (void)send:(std::uint8_t)cmd sub:(std::uint8_t)sub payload:(const std::uint8_t*)payload len:(std::size_t)len done:(void (^)(NSData*))done {
     Pro2Command* c = [Pro2Command new];
     c.cmd = cmd;
@@ -367,7 +352,7 @@ static void Pro2SessionClosed(Pro2Session* s) {
 }
 
 - (void)pump {
-    if (_pending || _queue.count == 0 || _wr == nil || _link->closed) return;   // a closed session writes nothing more
+    if (_pending || _queue.count == 0 || _wr == nil || _link->closed) return;
     Pro2Command* c = _queue.firstObject;
     [_queue removeObjectAtIndex:0];
     std::uint8_t frame[8 + 255];
@@ -404,7 +389,6 @@ static void Pro2SessionClosed(Pro2Session* s) {
     }];
 }
 
-// The stick's factory block (its parameters and calibration), then the user's calibration
 - (void)readCalibration:(int)slot done:(void (^)(void))done {
     __weak Pro2Session* w = self;
     const std::uint32_t user = slot ? Pad::Pro2::AddressUserStick2 : Pad::Pro2::AddressUserStick1, factory = slot ? Pad::Pro2::AddressStick2 : Pad::Pro2::AddressStick1;
@@ -424,7 +408,6 @@ static void Pro2SessionClosed(Pro2Session* s) {
     }];
 }
 
-// The controller info block says whose it is
 - (void)beginHandshake {
     __weak Pro2Session* w = self;
     [self readMemory:0x40 at:Pad::Pro2::AddressInfo done:^(NSData* info) {
@@ -450,7 +433,6 @@ static void Pro2SessionClosed(Pro2Session* s) {
     }];
 }
 
-// Features on, as the console sets them: buttons, sticks, motion, battery and magnetometer reports
 - (void)enableFeatures {
     __weak Pro2Session* w = self;
     std::uint8_t payload[4] = {Pad::Pro2::Features, 0, 0, 0};
@@ -471,7 +453,6 @@ static void Pro2SessionClosed(Pro2Session* s) {
     }];
 }
 
-// The handshake is done: the controller becomes the virtual game controller, its input reports start, and its player light marks it as in use
 - (void)attach {
     _link->player = static_cast<int>([g_delegate inUseCount]);
     if (!_link->pad.Attach()) {
@@ -485,7 +466,6 @@ static void Pro2SessionClosed(Pro2Session* s) {
     [_peripheral setNotifyValue:YES forCharacteristic:_inp];
 }
 
-// The player lights, as the console lights player 1..8; also the link's keep-alive (nxkit: the link drops after about ten seconds without a write)
 - (void)writeLeds {
     if (_wr == nil || _link->closing) return;
     std::uint8_t pattern[4] = {Pad::Pro2::LedPattern[static_cast<std::size_t>(_link->player & 7)], 0, 0, 0};
@@ -496,7 +476,6 @@ static void Pro2SessionClosed(Pro2Session* s) {
     }
 }
 
-// An input report: the virtual controller takes the buttons and both sticks
 - (void)report:(NSData*)d {
     if (!_link->handshaken) return;
     Pad::Pro2::Report r;
@@ -506,8 +485,6 @@ static void Pro2SessionClosed(Pro2Session* s) {
     _link->pad.Push(Pad::Pro2::VirtualStateOf(Pad::Pro2::ButtonsOf(r.buttons), sticks));
 }
 
-// Every 15 ms: the timeouts; while in use the player light once a second, and the rumble, one packet of three 5 ms slots while the game wants it,
-// then three of silence
 - (void)tick {
     const std::uint64_t now = NowNs();
     if (_peripheral.state != CBPeripheralStateConnected) {
@@ -547,17 +524,16 @@ static void Pro2SessionClosed(Pro2Session* s) {
         _link->pad.silenceLeft--;
         n = Pad::Pro2::SilentRumblePacket(packet, _link->pad.vibrationSequence++);
     }
-    if (![_peripheral canSendWriteWithoutResponse]) return;   // the link's queue is full: this packet is not handed over
+    if (![_peripheral canSendWriteWithoutResponse]) return;
     [_peripheral writeValue:[NSData dataWithBytes:packet length:n] forCharacteristic:_vib type:CBCharacteristicWriteWithoutResponse];
 }
 
 - (void)fail:(NSString*)why {
     PRO2_LOG("Pro Controller 2: %s", why.UTF8String);
-    [g_central cancelPeripheralConnection:_peripheral];   // the link ends on its own; the session goes now
+    [g_central cancelPeripheralConnection:_peripheral];
     Pro2SessionClosed(self);
 }
 
-// ---- CBPeripheralDelegate ----
 - (void)peripheral:(CBPeripheral*)p didDiscoverServices:(NSError*)e {
     if (_link->closed) return;
     if (e) {
@@ -628,8 +604,8 @@ static void Pro2SessionClosed(Pro2Session* s) {
 
 @implementation Pro2Central {
     NSMutableDictionary<NSUUID*, Pro2Session*>* _sessions;
-    NSMutableDictionary<NSUUID*, NSNumber*>* _tried;   // a controller whose connection failed is not tried again at every advertisement
-    NSMutableSet<NSUUID*>* _told;                       // a controller waking for another host is logged once
+    NSMutableDictionary<NSUUID*, NSNumber*>* _tried;
+    NSMutableSet<NSUUID*>* _told;
     dispatch_source_t _tick;
 }
 
@@ -648,7 +624,6 @@ static void Pro2SessionClosed(Pro2Session* s) {
     _sessions = [NSMutableDictionary new];
     _tried = [NSMutableDictionary new];
     _told = [NSMutableSet new];
-    // Creating the client is what the system answers with its Bluetooth permission prompt, once per app
     g_central = [[CBCentralManager alloc] initWithDelegate:self queue:TransportQueue() options:nil];
     PRO2_TEXT("Switch 2 Pro Controller support is on (RX_PRO2_BLE=0 turns it off): the system may ask once for the Bluetooth permission");
 }
@@ -658,7 +633,7 @@ static void Pro2SessionClosed(Pro2Session* s) {
     if (g_central == nil) return;
     [g_central stopScan];
     NSArray<Pro2Session*>* held = _sessions.allValues;
-    [_sessions removeAllObjects];   // no callback of this client reaches a session from here
+    [_sessions removeAllObjects];
     unsigned inUse = 0, connecting = 0;
     for (Pro2Session* s in held) {
         if (s.inUse) inUse++;
@@ -694,7 +669,7 @@ static void Pro2SessionClosed(Pro2Session* s) {
 
 - (void)stopTick {
     if (_tick == nil) return;
-    dispatch_source_cancel(_tick);   // on this serial queue nothing of the handler runs after this returns
+    dispatch_source_cancel(_tick);
     _tick = nil;
 }
 
@@ -707,11 +682,9 @@ static void Pro2SessionClosed(Pro2Session* s) {
     for (Pro2Session* s in _sessions.allValues) [s tick];
 }
 
-// ---- CBCentralManagerDelegate ----
 - (void)centralManagerDidUpdateState:(CBCentralManager*)c {
-    if (c != g_central) return;   // a client the transport let go of: what it still reports changes nothing
+    if (c != g_central) return;
     if (c.state == CBManagerStatePoweredOn) {
-        // A controller in pairing mode advertises for a while: every advertisement counts
         [c scanForPeripheralsWithServices:nil options:@{CBCentralManagerScanOptionAllowDuplicatesKey: @YES}];
         PRO2_TEXT("scanning for a Pro Controller 2 in pairing mode: hold its Sync button until the player lights sweep; other controllers are not affected");
     } else if (c.state == CBManagerStateUnauthorized) {
@@ -727,14 +700,13 @@ static void Pro2SessionClosed(Pro2Session* s) {
     if (d.length < 18 || Pad::Pro2::U16(static_cast<const std::uint8_t*>(d.bytes)) != Pad::Pro2::CompanyId) return;
     Pad::Pro2::Advert a;
     if (!Pad::Pro2::ParseAdvert(static_cast<const std::uint8_t*>(d.bytes) + 2, static_cast<std::size_t>(d.length - 2), &a)) return;
-    if (a.pid != Pad::Pro2::ProProductId) return;   // a Joy-Con 2 advertises the same way; it is not a Pro Controller 2
-    Pro2Session* known = _sessions[p.identifier];   // asked for already and not connected: ask again, the same session keeps the controller
+    if (a.pid != Pad::Pro2::ProProductId) return;
+    Pro2Session* known = _sessions[p.identifier];
     if (known) {
         [known askedAgain:c];
         return;
     }
     if (Pad::Pro2::UseOf(a) != Pad::Pro2::AdvertUse::Take) {
-        // Waking for some other host (a nearby Switch 2): nothing is written to it, and it is named once
         if (![_told containsObject:p.identifier]) {
             [_told addObject:p.identifier];
             PRO2_LOG("a Pro Controller 2 woke for host %02x:%02x:%02x:%02x:%02x:%02x: left alone (hold its Sync button to pair it with this device)", a.host[0], a.host[1], a.host[2],
@@ -788,7 +760,6 @@ void Pro2BleStart() {
     });
 }
 
-// PadInput's destructor calls this from the main thread, never from the transport's queue, so waiting on the queue here cannot wait on itself
 void Pro2BleStop() {
     dispatch_sync(TransportQueue(), ^{
         [g_delegate stop];
