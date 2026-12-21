@@ -635,6 +635,10 @@ static void RenderScheduled(Ngs2System& system, const std::vector<Ngs2Voice*>& v
             }
         }
     } completion{manager, submitted};
+#if defined(APS5_RX_GUEST)
+    static const bool renderJobBridged = (rx::RegisterBridge<&RunRenderJob>(), true);
+    (void)renderJobBridged;
+#endif
     std::size_t start = 0;
     while (start < jobs.size()) {
         auto end = start + 1;

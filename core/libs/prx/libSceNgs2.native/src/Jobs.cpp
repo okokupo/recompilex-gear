@@ -102,6 +102,10 @@ static int APS5_VABI InitHostJobs(const Ngs2JobSchedulerOption* option, std::uin
     scePthreadAttrSetinheritsched(&attr, 0);
     scePthreadAttrSetschedpolicy(&attr, 1);
     scePthreadAttrSetschedparam(&attr, &priority);
+#if defined(APS5_RX_GUEST)
+    static const bool hostJobWorkerBridged = (rx::RegisterBridge<&HostJobWorker>(), true);
+    (void)hostJobWorkerBridged;
+#endif
     pool->workers.reserve(option->num_workers);
     for (std::uint32_t i = 0; i < option->num_workers; ++i) {
         Pthread worker = nullptr;
