@@ -460,7 +460,7 @@ static void TestParallelJobs(bool deferredFlush, bool builtin = false, bool fail
         jobs.fail = true;
         samples.fill(-1.0f);
         bool rejected = false;
-        try { sceNgs2SystemRender(system, &output, 1); }
+        try { rejected = sceNgs2SystemRender(system, &output, 1) != SCE_NGS2_OK; }
         catch (const std::runtime_error&) { rejected = true; }
         Require(rejected && manager.batches.empty() && jobs.calls.load() == 8);
         for (auto sample : samples) Require(sample == -1.0f);

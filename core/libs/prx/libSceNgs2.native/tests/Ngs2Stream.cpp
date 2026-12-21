@@ -30,9 +30,24 @@ static uintptr_t StreamVoice(uintptr_t rack, std::uint32_t index, uintptr_t mast
     return voice;
 }
 
-static void AddBlock(uintptr_t voice, const void* data, std::uint64_t bytes, std::uint32_t samples, std::uint32_t flags) {
+template <typename TParam>
+static int ControlResult(uintptr_t voice, std::uint32_t id, TParam param) {
+    param.header = {static_cast<std::uint16_t>(sizeof(TParam)), 0, id};
+    return sceNgs2VoiceControl(voice, &param.header);
+}
+
+static int AddBlock(uintptr_t voice, const void* data, std::uint64_t bytes, std::uint32_t samples, std::uint32_t flags) {
     const Ngs2WaveformBlock block{0, bytes, 0, 0, samples, 0, 0};
-    Control(voice, SCE_NGS2_SAMPLER_VOICE_PARAM_ADD_WAVEFORM_BLOCKS, Ngs2SamplerVoiceWaveformBlocksParam{{}, data, flags, 1, &block});
+    return ControlResult(voice, SCE_NGS2_SAMPLER_VOICE_PARAM_ADD_WAVEFORM_BLOCKS, Ngs2SamplerVoiceWaveformBlocksParam{{}, data, flags, 1, &block});
+}
+
+template <typename TFunction>
+static bool Rejected(TFunction function) {
+    try {
+        return function() != SCE_NGS2_OK;
+    } catch (const std::exception&) {
+        return true;
+    }
 }
 
 template <typename TFunction>
@@ -129,7 +144,7 @@ static void TestStreamRejections() {
 
     const auto partial = StreamVoice(rack, 4, master);
     AddBlock(partial, pcm.data(), pcm.size() * 2, 20, SCE_NGS2_WAVEFORM_BLOCKS_FLAG_CONTINUE);
-    Require(Throws([&] { AddBlock(partial, pcm.data(), 3, 20, SCE_NGS2_WAVEFORM_BLOCKS_FLAG_CONTINUE | SCE_NGS2_WAVEFORM_BLOCKS_FLAG_APPEND); }));
+    Require(Rejected([&] { return AddBlock(partial, pcm.data(), 3, 20, SCE_NGS2_WAVEFORM_BLOCKS_FLAG_CONTINUE | SCE_NGS2_WAVEFORM_BLOCKS_FLAG_APPEND); }));
     Require(sceNgs2SystemDestroy(system, nullptr) == SCE_NGS2_OK);
 }
 
@@ -162,7 +177,7 @@ static void TestSilenceBlock() {
     Require(Flags(withData) == 0);
 
     const auto dataless = StreamVoice(rack, 2, master);
-    Require(Throws([&] { AddBlock(dataless, &Unused, 0, Grain, 0); }));
+    Require(Rejected([&] { return AddBlock(dataless, &Unused, 0, Grain, 0); }));
     Require(sceNgs2SystemDestroy(system, nullptr) == SCE_NGS2_OK);
 }
 
@@ -261,7 +276,7 @@ static void TestNoBlocksForClearedVoice() {
     Control(voice, SCE_NGS2_SAMPLER_VOICE_PARAM_ADD_WAVEFORM_BLOCKS, Ngs2SamplerVoiceWaveformBlocksParam{{}, &Unused, SCE_NGS2_WAVEFORM_BLOCKS_FLAG_RESET, 0, &unused});
     const float level = 1.0f;
     Control(voice, SCE_NGS2_VOICE_PARAM_MATRIX_LEVELS, Ngs2VoiceMatrixLevelsParam{{}, 0, 0, &level});
-    Require(Throws([&] { Control(voice, SCE_NGS2_VOICE_PARAM_MATRIX_LEVELS, Ngs2VoiceMatrixLevelsParam{{}, 1, 0, &level}); }));
+    Require(Rejected([&] { return ControlResult(voice, SCE_NGS2_VOICE_PARAM_MATRIX_LEVELS, Ngs2VoiceMatrixLevelsParam{{}, 1, 0, &level}); }));
     Require(Flags(voice) == 0);
     const std::vector<std::int16_t> pcm(4, 16384);
     Require(AddRc(voice, pcm, 1, 0) == FullWaveformBlocks);
@@ -337,7 +352,7 @@ static void TestF32LStream(std::uint32_t channels, std::span<const float> first,
 
     const Ngs2WaveformBlock partialBlock{0, channels * sizeof(float) - 1, 0, 0, 1, 0, 0};
     const Ngs2SamplerVoiceWaveformBlocksParam partialAppend{{}, first.data(), append | continueStream, 1, &partialBlock};
-    RequireNamed(Throws([&] { Control(voice, SCE_NGS2_SAMPLER_VOICE_PARAM_ADD_WAVEFORM_BLOCKS, partialAppend); }),
+    RequireNamed(Rejected([&] { return ControlResult(voice, SCE_NGS2_SAMPLER_VOICE_PARAM_ADD_WAVEFORM_BLOCKS, partialAppend); }),
         "F32L APPEND rejects a partial frame");
 
     add(middle, 1, append | continueStream);

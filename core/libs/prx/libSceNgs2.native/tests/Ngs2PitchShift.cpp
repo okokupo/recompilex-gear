@@ -141,7 +141,7 @@ static void TestPitchShift(std::uint32_t moduleIndex, bool checkBypassRejection 
         Control(voice, param, Ngs2CustomVoicePitchShiftParam{{}, 700, 0, 0, 0});
         bool rejected = false;
         try {
-            sceNgs2SystemRender(system, &output, 1);
+            rejected = sceNgs2SystemRender(system, &output, 1) != SCE_NGS2_OK;
         } catch (const std::runtime_error&) {
             rejected = true;
         }

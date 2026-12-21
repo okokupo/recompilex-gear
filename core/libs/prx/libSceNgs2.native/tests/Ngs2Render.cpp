@@ -137,7 +137,7 @@ static void TestPcmBlockEnd() {
     Control(sampler, SCE_NGS2_VOICE_PARAM_PORT_MATRIX, Ngs2VoicePortMatrixParam{{}, 0, -1});
     Require(sceNgs2VoiceGetPortInfo(sampler, 1, &portInfo, sizeof(portInfo)) == SCE_NGS2_OK && portInfo.dest_handle == 0);
     bool portOutOfRange = false;
-    try { sceNgs2VoiceGetPortInfo(sampler, 8, &portInfo, sizeof(portInfo)); } catch (const std::invalid_argument&) { portOutOfRange = true; }
+    try { portOutOfRange = sceNgs2VoiceGetPortInfo(sampler, 8, &portInfo, sizeof(portInfo)) != SCE_NGS2_OK; } catch (const std::invalid_argument&) { portOutOfRange = true; }
     Require(portOutOfRange);
     Ngs2VoiceChannelsInfo channelsInfo{};
     Require(sceNgs2VoiceQueryInfo(sampler, SCE_NGS2_VOICE_INFO_CHANNELS, nullptr, sizeof(channelsInfo)) == SCE_NGS2_ERROR_INVALID_OUT_ADDRESS);
@@ -145,7 +145,7 @@ static void TestPcmBlockEnd() {
     Require(sceNgs2VoiceQueryInfo(sampler, SCE_NGS2_VOICE_INFO_CHANNELS, &channelsInfo, sizeof(channelsInfo)) == SCE_NGS2_OK);
     Require(channelsInfo.num_channels == 1 && channelsInfo.reserved == 0);
     bool unknownInfo = false;
-    try { sceNgs2VoiceQueryInfo(sampler, 0x4000, &channelsInfo, sizeof(channelsInfo)); } catch (const std::runtime_error&) { unknownInfo = true; }
+    try { unknownInfo = sceNgs2VoiceQueryInfo(sampler, 0x4000, &channelsInfo, sizeof(channelsInfo)) != SCE_NGS2_OK; } catch (const std::runtime_error&) { unknownInfo = true; }
     Require(unknownInfo);
     Control(sampler, SCE_NGS2_VOICE_PARAM_CALLBACK, Ngs2VoiceCallbackParam{{}, OnBlock, 7, SCE_NGS2_VOICE_CALLBACK_FLAG_BLOCK_END, 0});
     Require(Flags(sampler) == 0);
@@ -1219,7 +1219,8 @@ static void TestMatrixLevelClamp() {
     const auto sampler = Sampler(system, silence, 0);
     const float levels[2] = {1.0f, 1.0f};
     bool empty = false;
-    try { Control(sampler, SCE_NGS2_VOICE_PARAM_MATRIX_LEVELS, Ngs2VoiceMatrixLevelsParam{{}, 0, 0, levels}); } catch (const std::invalid_argument&) { empty = true; }
+    Ngs2VoiceMatrixLevelsParam emptyLevels{{}, 0, 0, levels};
+    try { empty = sceNgs2VoiceControl(sampler, &emptyLevels.header) != SCE_NGS2_OK; } catch (const std::invalid_argument&) { empty = true; }
     Require(empty);
     Require(sceNgs2SystemDestroy(system, nullptr) == SCE_NGS2_OK);
 }
@@ -1791,7 +1792,7 @@ static void TestMasteringEffectParams() {
     }
     Require(ControlMasteringEffect(master, SCE_NGS2_MASTERING_VOICE_PARAM_LFE, 16, 0, 0xffffffffu) == SCE_NGS2_OK);
     bool threw = false;
-    try { ControlMasteringEffect(master, SCE_NGS2_MASTERING_VOICE_PARAM_LFE, 16, 1, 0xffffffffu); }
+    try { threw = ControlMasteringEffect(master, SCE_NGS2_MASTERING_VOICE_PARAM_LFE, 16, 1, 0xffffffffu) != SCE_NGS2_OK; }
     catch (const std::runtime_error&) { threw = true; }
     Require(threw);
     Require(ControlMasteringEffect(master, SCE_NGS2_MASTERING_VOICE_PARAM_LIMITER, 16, 1, 0x7fc00000) == SCE_NGS2_OK);
@@ -1883,7 +1884,7 @@ static void TestMasteringLfe() {
         std::vector<float> output(Grain * channels);
         const Ngs2RenderBufferInfo buffer{output.data(), output.size() * sizeof(float), SCE_NGS2_WAVEFORM_TYPE_PCM_F32L, channels};
         bool threw = false;
-        try { sceNgs2SystemRender(system, &buffer, 1); } catch (const std::runtime_error&) { threw = true; }
+        try { threw = sceNgs2SystemRender(system, &buffer, 1) != SCE_NGS2_OK; } catch (const std::runtime_error&) { threw = true; }
         Require(threw);
         Require(sceNgs2SystemDestroy(system, nullptr) == SCE_NGS2_OK);
     }
@@ -2563,7 +2564,7 @@ static std::vector<float> MasterFrame(std::uint32_t channels, std::uint32_t chan
     const Ngs2RenderBufferInfo info{out.data(), out.size() * sizeof(float), SCE_NGS2_WAVEFORM_TYPE_PCM_F32L, outputChannels};
     bool threw = false;
     try {
-        Require(sceNgs2SystemRender(system, &info, 1) == SCE_NGS2_OK);
+        threw = sceNgs2SystemRender(system, &info, 1) != SCE_NGS2_OK;
     } catch (const std::runtime_error&) {
         threw = true;
     }
@@ -3388,12 +3389,12 @@ static void TestRenderBigEndianThrows() {
     std::vector<int16_t> out(Grain);
     Ngs2RenderBufferInfo infoI16B{out.data(), out.size() * sizeof(int16_t), SCE_NGS2_WAVEFORM_TYPE_PCM_I16B, 1};
     bool i16bThrows = false;
-    try { sceNgs2SystemRender(system, &infoI16B, 1); } catch (const std::runtime_error&) { i16bThrows = true; }
+    try { i16bThrows = sceNgs2SystemRender(system, &infoI16B, 1) != SCE_NGS2_OK; } catch (const std::runtime_error&) { i16bThrows = true; }
     Require(i16bThrows);
     std::vector<float> outF(Grain);
     Ngs2RenderBufferInfo infoF32B{outF.data(), outF.size() * sizeof(float), SCE_NGS2_WAVEFORM_TYPE_PCM_F32B, 1};
     bool f32bThrows = false;
-    try { sceNgs2SystemRender(system, &infoF32B, 1); } catch (const std::runtime_error&) { f32bThrows = true; }
+    try { f32bThrows = sceNgs2SystemRender(system, &infoF32B, 1) != SCE_NGS2_OK; } catch (const std::runtime_error&) { f32bThrows = true; }
     Require(f32bThrows);
     Require(sceNgs2SystemDestroy(system, nullptr) == SCE_NGS2_OK);
 }

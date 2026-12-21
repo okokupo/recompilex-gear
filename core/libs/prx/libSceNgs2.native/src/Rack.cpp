@@ -424,7 +424,10 @@ int APS5_VABI sceNgs2RackGetInfo(uintptr_t rack_handle, Ngs2RackInfo* info, size
             writes.push_back({1104, extension.data() + 1104, extension.size() - 1104});
         if (info_size >= 1280) {
             const auto ports = rack->voices.front().ports.size();
-            if (info_size < 1208 + ports * sizeof(Ngs2CustomRackPortInfo)) throw std::runtime_error("NGS2: the reference custom rack info write exceeds this output size");
+            if (info_size < 1208 + ports * sizeof(Ngs2CustomRackPortInfo)) {
+                APS5_LOG_ERR("NGS2: sceNgs2RackGetInfo rejected info size %zu for a rack with %u ports", info_size, static_cast<unsigned>(ports));
+                return SCE_NGS2_ERROR_INVALID_OUT_SIZE;
+            }
             writes.push_back({0, extension.data(), 8});
             modules = rack->numModules;
             writes.push_back({8, &modules, sizeof(modules)});
@@ -457,7 +460,10 @@ int APS5_VABI sceNgs2CustomRackGetModuleInfo(uintptr_t rack_handle, uint32_t mod
     const auto* rack = Ngs2FindRack(rack_handle);
     if (rack == nullptr) return SCE_NGS2_ERROR_INVALID_RACK_HANDLE;
     if (module_index >= rack->customModules.size() || info_size < sizeof(Ngs2CustomModuleInfo)) APS5_INVALID_ARG_EX;
-    if (info_size != sizeof(Ngs2CustomModuleInfo)) throw std::runtime_error("NGS2: custom module info of " + std::to_string(info_size) + " bytes is not implemented");
+    if (info_size != sizeof(Ngs2CustomModuleInfo)) {
+        APS5_LOG_ERR("NGS2: sceNgs2CustomRackGetModuleInfo rejected info size %zu", info_size);
+        return SCE_NGS2_ERROR_INVALID_OUT_SIZE;
+    }
     const Ngs2CustomModuleInfo local = rack->customModules[module_index];
     if (!WriteGuest(info, local)) return SCE_NGS2_ERROR_INVALID_OUT_ADDRESS;
     return SCE_NGS2_OK;

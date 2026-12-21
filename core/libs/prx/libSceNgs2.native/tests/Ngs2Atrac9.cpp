@@ -401,13 +401,14 @@ static void TestParseLoops() {
 
 static bool ParseThrows(const std::vector<std::uint8_t>& file) {
     Ngs2WaveformInfo info{};
+    int result = SCE_NGS2_OK;
     try {
         sceNgs2ParseWaveformData(file.data(), file.size(), &info);
 
     } catch (const std::runtime_error&) {
         return true;
     }
-    return false;
+    return result != SCE_NGS2_OK;
 }
 
 static std::vector<std::uint8_t> ShortSampler(std::vector<std::uint8_t> file, std::uint32_t size) {

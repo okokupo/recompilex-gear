@@ -86,6 +86,11 @@ struct Ngs2ReturnCode {
     int code;
 };
 
+[[noreturn]] inline void Ngs2Reject(const std::string& message, int code) {
+    APS5_LOG_ERR("%s", message.c_str());
+    throw Ngs2ReturnCode{code};
+}
+
 struct Ngs2FilterHistory {
     float x1 = 0.0f;
     float x2 = 0.0f;
@@ -446,7 +451,7 @@ Ngs2System* Ngs2FindSystem(Ngs2Handle handle);
 
 template <typename TParam>
 const TParam& ParamAs(const Ngs2VoiceParamHeader& param) {
-    if (param.size < sizeof(TParam)) throw std::invalid_argument("NGS2: voice param " + Ngs2Hex(param.id) + " is too small");
+    if (param.size < sizeof(TParam)) Ngs2Reject("NGS2: voice param " + Ngs2Hex(param.id) + " is too small", SCE_NGS2_ERROR_INVALID_VOICE_CONTROL_SIZE);
     return reinterpret_cast<const TParam&>(param);
 }
 

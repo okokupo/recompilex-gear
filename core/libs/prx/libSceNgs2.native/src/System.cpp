@@ -540,7 +540,8 @@ int APS5_VABI sceNgs2SystemSetSampleRate(uintptr_t system_handle, uint32_t sampl
         for (const auto& voice : rack->voices) {
             for (const auto& filter : voice.filters) {
                 if (filter.enabled && sample_rate != system->option.sample_rate) {
-                    throw std::runtime_error("NGS2: changing the sample rate under an enabled sampler filter is not implemented");
+                    APS5_LOG_ERR("NGS2: sceNgs2SystemSetSampleRate rejected %u Hz under an enabled sampler filter", static_cast<unsigned>(sample_rate));
+                    return SCE_NGS2_ERROR_INVALID_SAMPLE_RATE;
                 }
             }
         }

@@ -219,13 +219,13 @@ void Ngs2RestartPitchShift(Ngs2Voice& voice) {
 }
 
 void Ngs2ProcessPitchShift(Ngs2Voice& voice, std::size_t module, std::uint32_t grain) {
-    if (voice.channels >= 32) throw std::runtime_error("NGS2: PitchShift channel masks for 32 or more channels are not implemented");
+    if (voice.channels >= 32) Ngs2Reject("NGS2: PitchShift channel masks for 32 or more channels are not implemented", SCE_NGS2_ERROR_INVALID_NUM_CHANNELS);
     auto& state = voice.customPitchShift[module];
     const auto active = ((1u << voice.channels) - 1) & ~state.bypassMask;
     if (active == 0) return;
-    if (grain == 0 || grain % 64 != 0) throw std::runtime_error("NGS2: PitchShift requires a grain divisible by 64");
+    if (grain == 0 || grain % 64 != 0) Ngs2Reject("NGS2: PitchShift requires a grain divisible by 64", SCE_NGS2_ERROR_INVALID_NUM_GRAIN_SAMPLES);
     if (!state.reset && (active & ~state.initializedChannels) != 0) {
-        throw std::runtime_error("NGS2: enabling a PitchShift channel bypassed at initialization is not implemented");
+        Ngs2Reject("NGS2: enabling a PitchShift channel bypassed at initialization is not implemented", SCE_NGS2_ERROR_INVALID_PITCH_SHIFT_OPTION);
     }
     for (std::uint32_t c = 0; c < voice.channels; ++c) {
         if ((active & (1u << c)) == 0) continue;
@@ -250,7 +250,7 @@ void Ngs2ApplyVoiceGain(Ngs2Voice& voice, std::uint32_t grain) {
     const auto transition = voice.outputTransition;
     const bool paused = voice.state == Ngs2PlayState::Paused || (voice.stateFlags & SCE_NGS2_VOICE_STATE_FLAG_PAUSED) != 0;
     if (transition == Ngs2VoiceTransition::None && !paused) return;
-    if (transition != Ngs2VoiceTransition::None && grain < 64) throw std::runtime_error("NGS2: voice transitions require at least 64 samples");
+    if (transition != Ngs2VoiceTransition::None && grain < 64) Ngs2Reject("NGS2: voice transitions require at least 64 samples", SCE_NGS2_ERROR_INVALID_NUM_GRAIN_SAMPLES);
     for (std::uint32_t c = 0; c < voice.channels; ++c) {
         auto* samples = voice.samples.data() + static_cast<std::size_t>(c) * grain;
         for (std::uint32_t i = 0; i < grain; ++i) {
