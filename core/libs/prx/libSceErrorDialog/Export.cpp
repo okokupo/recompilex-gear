@@ -23,6 +23,7 @@ constexpr int kErrAlreadyInitialized = static_cast<int>(0x80ED0002u);
 constexpr int kErrParam = static_cast<int>(0x80ED0003u);
 constexpr int kErrUnexpectedFatal = static_cast<int>(0x80ED0004u);
 constexpr int kErrInvalidState = static_cast<int>(0x80ED0005u);
+constexpr int kNpSignedOut = static_cast<int>(0x80550006u);
 
 constexpr std::size_t kParamSize = 16;
 
@@ -64,8 +65,9 @@ int APS5_VABI sceErrorDialogOpen(const void* param) {
  std::memcpy(&userId, buffer + 8, sizeof(userId));
  ModalDialogRequest request = ErrorDialog::BuildRequest(errorCode);
  request.owner = ModalDialogOwnerErrorDialog;
- g_presented = ModalDialogOpen_nid_postfix(request);
- APS5_HIT("ERRORDIALOG", "open: error_code=0x%08X user_id=%d -> %s", errorCode, userId, g_presented ? "shown" : "auto answer");
+ const bool signedOut = errorCode == kNpSignedOut;
+ g_presented = !signedOut && ModalDialogOpen_nid_postfix(request);
+ APS5_HIT("ERRORDIALOG", "open: error_code=0x%08X user_id=%d -> %s", errorCode, userId, g_presented ? "shown" : signedOut ? "auto answer np signed out" : "auto answer");
  g_status = kStatusRunning;
  return kErrOk;
 }

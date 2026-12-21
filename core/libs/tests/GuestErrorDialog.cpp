@@ -130,6 +130,22 @@ void ShownDialog() {
     ModalDialogSetPresenter_nid_postfix(false);
 }
 
+void SignedOutAutoAnswer() {
+    ModalDialogSetPresenter_nid_postfix(true);
+    ErrorDialogParam param{16, static_cast<std::int32_t>(0x80550006), 0, 0};
+    Require(sceErrorDialogInitialize() == 0);
+    Require(sceErrorDialogOpen(&param) == 0 && Session() == ModalDialogState::Idle && !ModalDialogCapturesInput_nid_postfix());
+    Require(sceErrorDialogGetStatus() == kStatusRunning);
+    Require(sceErrorDialogUpdateStatus() == kStatusFinished);
+    Require(sceErrorDialogTerminate() == 0);
+
+    ErrorDialogParam nearby{16, static_cast<std::int32_t>(0x80550003), 0, 0};
+    Require(sceErrorDialogInitialize() == 0);
+    Require(sceErrorDialogOpen(&nearby) == 0 && Session() == ModalDialogState::Showing);
+    Require(sceErrorDialogClose() == 0 && sceErrorDialogTerminate() == 0);
+    ModalDialogSetPresenter_nid_postfix(false);
+}
+
 }
 
 int main() {
@@ -191,6 +207,7 @@ int main() {
     CloseAndFallback();
     WithoutFlips();
     OtherLibraryDialog();
+    SignedOutAutoAnswer();
     GuestArena::GuestArenaSetHostReadHook_nid_no_patch(nullptr);
     GuestArena::GuestArenaSetHostWriteHook_nid_no_patch(nullptr);
 }
