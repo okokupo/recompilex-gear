@@ -663,16 +663,22 @@ void APS5_VABI sceUsbdFillIsoTransfer(UsbdTransfer* transfer, void* deviceHandle
 }
 
 void APS5_VABI sceUsbdFillControlSetup(std::uint8_t* buffer, std::uint8_t requestType, std::uint8_t request, std::uint16_t value, std::uint16_t index, std::uint16_t length) {
-    if (buffer == nullptr) throw std::runtime_error(std::string(__func__) + ": null buffer");
+    if (buffer == nullptr) {
+        APS5_LOG_CHARS_ERR("sceUsbdFillControlSetup: rejected a null buffer");
+        return;
+    }
     const std::uint8_t setup[CONTROL_SETUP_SIZE] = {requestType, request, static_cast<std::uint8_t>(value), static_cast<std::uint8_t>(value >> 8),
         static_cast<std::uint8_t>(index), static_cast<std::uint8_t>(index >> 8), static_cast<std::uint8_t>(length), static_cast<std::uint8_t>(length >> 8)};
-    if (!GuestCopyOut_nid_no_patch(buffer, setup, sizeof(setup))) throw std::runtime_error(std::string(__func__) + ": unwritable buffer");
+    if (!GuestCopyOut_nid_no_patch(buffer, setup, sizeof(setup))) APS5_LOG_CHARS_ERR("sceUsbdFillControlSetup: rejected an unwritable buffer");
 }
 
 void APS5_VABI sceUsbdFillControlTransfer(UsbdTransfer* transfer, void* deviceHandle, std::uint8_t* buffer, UsbdTransferCallback callback, void* userData, std::uint32_t timeout) {
     RequireAllocatedTransfer(transfer, __func__);
     std::uint8_t dataLength[2] = {};
-    if (buffer != nullptr && !GuestCopyIn_nid_no_patch(dataLength, buffer + 6, sizeof(dataLength))) throw std::runtime_error(std::string(__func__) + ": unreadable setup");
+    if (buffer != nullptr && !GuestCopyIn_nid_no_patch(dataLength, buffer + 6, sizeof(dataLength))) {
+        APS5_LOG_CHARS_ERR("sceUsbdFillControlTransfer: rejected an unreadable setup");
+        return;
+    }
     transfer->deviceHandle = deviceHandle;
     transfer->endpoint = 0;
     transfer->type = TRANSFER_TYPE_CONTROL;
@@ -720,7 +726,10 @@ std::uint8_t* APS5_VABI sceUsbdGetIsoPacketBuffer(UsbdTransfer* transfer, std::u
 
 std::int32_t APS5_VABI sceUsbdBulkTransfer(void* deviceHandle, std::uint8_t endpoint, std::uint8_t* data, std::int32_t length, std::int32_t* transferred, std::uint32_t timeout) {
     if (deviceHandle == nullptr || (length != 0 && data == nullptr)) return SCE_USBD_ERROR_INVALID_ARG;
-    if (transferred == nullptr) throw std::runtime_error(std::string(__func__) + ": null transferred output");
+    if (transferred == nullptr) {
+        APS5_LOG_CHARS_ERR("sceUsbdBulkTransfer: rejected a null transferred output");
+        return SCE_USBD_ERROR_INVALID_ARG;
+    }
     std::int32_t moved = 0;
     if (!GuestCopyOut_nid_no_patch(transferred, &moved, sizeof(moved))) return SCE_USBD_ERROR_INVALID_ARG;
     if (!GuestTransferDataUsable(endpoint, data, length)) return SCE_USBD_ERROR_INVALID_ARG;
@@ -731,7 +740,10 @@ std::int32_t APS5_VABI sceUsbdBulkTransfer(void* deviceHandle, std::uint8_t endp
 
 std::int32_t APS5_VABI sceUsbdInterruptTransfer(void* deviceHandle, std::uint8_t endpoint, std::uint8_t* data, std::int32_t length, std::int32_t* transferred, std::uint32_t timeout) {
     if (deviceHandle == nullptr || (length != 0 && data == nullptr)) return SCE_USBD_ERROR_INVALID_ARG;
-    if (transferred == nullptr) throw std::runtime_error(std::string(__func__) + ": null transferred output");
+    if (transferred == nullptr) {
+        APS5_LOG_CHARS_ERR("sceUsbdInterruptTransfer: rejected a null transferred output");
+        return SCE_USBD_ERROR_INVALID_ARG;
+    }
     std::int32_t moved = 0;
     if (!GuestCopyOut_nid_no_patch(transferred, &moved, sizeof(moved))) return SCE_USBD_ERROR_INVALID_ARG;
     if (!GuestTransferDataUsable(endpoint, data, length)) return SCE_USBD_ERROR_INVALID_ARG;

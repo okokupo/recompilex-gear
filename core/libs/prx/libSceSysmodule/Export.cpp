@@ -70,22 +70,24 @@ KernelModule (*gLibcForLibkernelLoader)(const char*) = nullptr;
 const char* (*gLibcForLibkernelSandbox)() = nullptr;
 int (*gLibcForLibkernelPs4)() = nullptr;
 
-void writeLibcHandle(int* handle, int value) {
+bool writeLibcHandle(int* handle, int value) {
     const int savedErrno = errno;
     const bool copied = GuestCopyOut_nid_no_patch(handle, &value, sizeof(value));
     errno = savedErrno;
-    if (!copied) throw std::runtime_error("sceSysmoduleMapLibcForLibkernel: invalid handle pointer");
+    return copied;
 }
 
 int loadLibcForLibkernel(const char* path, int* handle, KernelModule (*loader)(const char*)) {
     const KernelModule loaded = loader != nullptr ? loader(path) : sceKernelLoadStartModule(path, 0, nullptr, 0, nullptr, nullptr);
     if (loaded < 0) return loaded;
-    if (loaded == 0) throw std::runtime_error("sceSysmoduleMapLibcForLibkernel: loader returned a null handle");
-    try {
-        writeLibcHandle(handle, loaded);
-    } catch (...) {
+    if (loaded == 0) {
+        APS5_LOG_CHARS_ERR("sceSysmoduleMapLibcForLibkernel: loader returned a null handle");
+        return SCE_SYSMODULE_ERROR_INVALID_VALUE;
+    }
+    if (!writeLibcHandle(handle, loaded)) {
         sceKernelStopUnloadModule(loaded, 0, nullptr, 0, nullptr, nullptr);
-        throw;
+        APS5_LOG_CHARS_ERR("sceSysmoduleMapLibcForLibkernel: invalid handle pointer");
+        return SCE_SYSMODULE_ERROR_INVALID_VALUE;
     }
     return 0;
 }
@@ -242,31 +244,37 @@ extern "C" {
 int APS5_VABI sceSysmoduleGetModuleInfoForUnwind(std::uint64_t addr, int flags, ModuleInfoForUnwind* info) {
     (void)flags;
     if (!info) {
-        throw std::runtime_error("sceSysmoduleGetModuleInfoForUnwind: null info");
+        APS5_LOG_CHARS_ERR("sceSysmoduleGetModuleInfoForUnwind: rejected a null info pointer");
+        return SCE_SYSMODULE_ERROR_INVALID_VALUE;
     }
     ModuleInfoForUnwind localInfo{};
     if (!fillModuleInfoForUnwind(addr, &localInfo)) {
-        throw std::runtime_error("sceSysmoduleGetModuleInfoForUnwind: address not found");
+        APS5_LOG_ERR("sceSysmoduleGetModuleInfoForUnwind: no module at 0x%llx", static_cast<unsigned long long>(addr));
+        return SCE_SYSMODULE_ERROR_INVALID_VALUE;
     }
     const int savedErrno = errno;
     const bool copied = GuestCopyOut_nid_no_patch(info, &localInfo, sizeof(localInfo));
     errno = savedErrno;
     if (!copied) {
-        throw std::runtime_error("sceSysmoduleGetModuleInfoForUnwind: invalid info pointer");
+        APS5_LOG_CHARS_ERR("sceSysmoduleGetModuleInfoForUnwind: the info pointer is not writable");
+        return SCE_SYSMODULE_ERROR_INVALID_VALUE;
     }
     return 0;
 }
 
 int APS5_VABI sceSysmoduleGetModuleHandleInternal(std::uint32_t id, std::int32_t* handle) {
     if ((id & 0x7fffffffu) == 0) {
-        throw std::runtime_error("sceSysmoduleGetModuleHandleInternal: invalid id 0");
+        APS5_LOG_CHARS_ERR("sceSysmoduleGetModuleHandleInternal: rejected id 0");
+        return SCE_SYSMODULE_ERROR_INVALID_VALUE;
     }
     if (!handle) {
-        throw std::runtime_error("sceSysmoduleGetModuleHandleInternal: null handle");
+        APS5_LOG_CHARS_ERR("sceSysmoduleGetModuleHandleInternal: rejected a null handle pointer");
+        return SCE_SYSMODULE_ERROR_INVALID_VALUE;
     }
     const char* name = findModuleName(id);
     if (!name) {
-        throw std::runtime_error(std::string("sceSysmoduleGetModuleHandleInternal: unknown id ") + std::to_string(id));
+        APS5_LOG_ERR("sceSysmoduleGetModuleHandleInternal: unknown id 0x%x", id);
+        return SCE_SYSMODULE_ERROR_INVALID_VALUE;
     }
     std::lock_guard<std::mutex> lock(gMutex);
     const auto loaded = gLoadCount.find(id);
@@ -279,13 +287,15 @@ int APS5_VABI sceSysmoduleGetModuleHandleInternal(std::uint32_t id, std::int32_t
         const bool copied = GuestCopyOut_nid_no_patch(handle, &existing->second, sizeof(existing->second));
         errno = savedErrno;
         if (!copied) {
-            throw std::runtime_error("sceSysmoduleGetModuleHandleInternal: invalid handle pointer");
+            APS5_LOG_CHARS_ERR("sceSysmoduleGetModuleHandleInternal: the handle pointer is not writable");
+            return SCE_SYSMODULE_ERROR_INVALID_VALUE;
         }
         return 0;
     }
     void* module = openHostModule(name);
     if (!module) {
-        throw std::runtime_error(std::string("sceSysmoduleGetModuleHandleInternal: failed to open ") + name);
+        APS5_LOG_ERR("sceSysmoduleGetModuleHandleInternal: failed to open %s", name);
+        return SCE_SYSMODULE_ERROR_INVALID_VALUE;
     }
     const auto value = static_cast<KernelModule>(reinterpret_cast<std::intptr_t>(module));
     const int savedErrno = errno;
@@ -293,7 +303,8 @@ int APS5_VABI sceSysmoduleGetModuleHandleInternal(std::uint32_t id, std::int32_t
     errno = savedErrno;
     if (!copied) {
         dlclose_nid_postfix(module);
-        throw std::runtime_error("sceSysmoduleGetModuleHandleInternal: invalid handle pointer");
+        APS5_LOG_CHARS_ERR("sceSysmoduleGetModuleHandleInternal: the handle pointer is not writable");
+        return SCE_SYSMODULE_ERROR_INVALID_VALUE;
     }
     gHandles.emplace(id, value);
     return 0;
@@ -336,7 +347,8 @@ int APS5_VABI sceSysmoduleLoadModuleInternalWithArg(std::uint32_t id, int argc, 
         return SCE_SYSMODULE_ERROR_INVALID_VALUE;
     }
     if (!findModuleName(id)) {
-        throw std::runtime_error(std::string("sceSysmoduleLoadModuleInternalWithArg: unknown id ") + std::to_string(id));
+        APS5_LOG_ERR("sceSysmoduleLoadModuleInternalWithArg: unknown id 0x%x", id);
+        return SCE_SYSMODULE_ERROR_INVALID_VALUE;
     }
     if (ret) {
         const int val = 0;
@@ -344,7 +356,8 @@ int APS5_VABI sceSysmoduleLoadModuleInternalWithArg(std::uint32_t id, int argc, 
         const bool copied = GuestCopyOut_nid_no_patch(ret, &val, sizeof(val));
         errno = savedErrno;
         if (!copied) {
-            throw std::runtime_error("sceSysmoduleLoadModuleInternalWithArg: invalid ret pointer");
+            APS5_LOG_CHARS_ERR("sceSysmoduleLoadModuleInternalWithArg: the ret pointer is not writable");
+            return SCE_SYSMODULE_ERROR_INVALID_VALUE;
         }
     }
     std::lock_guard<std::mutex> lock(gMutex);
@@ -377,7 +390,8 @@ int APS5_VABI sceSysmoduleLoadModuleInternal(std::uint32_t id) {
         if (isMeasuredRejectedInternalId(id)) {
             return SCE_SYSMODULE_ERROR_INVALID_VALUE;
         }
-        throw std::runtime_error(std::string("sceSysmoduleLoadModuleInternal: unknown id ") + std::to_string(id));
+        APS5_LOG_ERR("sceSysmoduleLoadModuleInternal: unknown id 0x%x", id);
+        return SCE_SYSMODULE_ERROR_INVALID_VALUE;
     }
     std::lock_guard<std::mutex> lock(gMutex);
     gLoadCount[id]++;
@@ -392,7 +406,8 @@ int APS5_VABI sceSysmoduleUnloadModuleInternal(std::uint32_t id) {
         if (isMeasuredRejectedInternalId(id)) {
             return SCE_SYSMODULE_ERROR_INVALID_VALUE;
         }
-        throw std::runtime_error(std::string("sceSysmoduleUnloadModuleInternal: unknown id ") + std::to_string(id));
+        APS5_LOG_ERR("sceSysmoduleUnloadModuleInternal: unknown id 0x%x", id);
+        return SCE_SYSMODULE_ERROR_INVALID_VALUE;
     }
     std::lock_guard<std::mutex> lock(gMutex);
     auto it = gLoadCount.find(id);
@@ -411,7 +426,8 @@ int APS5_VABI sceSysmoduleUnloadModuleInternalWithArg(std::uint32_t id, int argc
         return SCE_SYSMODULE_ERROR_INVALID_VALUE;
     }
     if (!findModuleName(id)) {
-        throw std::runtime_error(std::string("sceSysmoduleUnloadModuleInternalWithArg: unknown id ") + std::to_string(id));
+        APS5_LOG_ERR("sceSysmoduleUnloadModuleInternalWithArg: unknown id 0x%x", id);
+        return SCE_SYSMODULE_ERROR_INVALID_VALUE;
     }
     std::lock_guard<std::mutex> lock(gMutex);
     auto it = gLoadCount.find(id);
@@ -424,7 +440,8 @@ int APS5_VABI sceSysmoduleUnloadModuleInternalWithArg(std::uint32_t id, int argc
         const bool copied = GuestCopyOut_nid_no_patch(ret, &val, sizeof(val));
         errno = savedErrno;
         if (!copied) {
-            throw std::runtime_error("sceSysmoduleUnloadModuleInternalWithArg: invalid ret pointer");
+            APS5_LOG_CHARS_ERR("sceSysmoduleUnloadModuleInternalWithArg: the ret pointer is not writable");
+            return SCE_SYSMODULE_ERROR_INVALID_VALUE;
         }
     }
     it->second--;
@@ -442,7 +459,8 @@ int APS5_VABI sceSysmoduleIsLoadedInternal(std::uint32_t id) {
         if (isMeasuredRejectedInternalId(id) || id == 0x00ffffffu) {
             return SCE_SYSMODULE_ERROR_INVALID_VALUE;
         }
-        throw std::runtime_error(std::string("sceSysmoduleIsLoadedInternal: unknown id ") + std::to_string(id));
+        APS5_LOG_ERR("sceSysmoduleIsLoadedInternal: unknown id 0x%x", id);
+        return SCE_SYSMODULE_ERROR_INVALID_VALUE;
     }
     std::lock_guard<std::mutex> lock(gMutex);
     const auto it = gLoadCount.find(id);
@@ -521,7 +539,8 @@ int APS5_VABI sceSysmoduleMapLibcForLibkernel(int* handle) {
     }
     errno = savedErrno;
     if (!writable) {
-        throw std::runtime_error("sceSysmoduleMapLibcForLibkernel: invalid handle pointer");
+        APS5_LOG_CHARS_ERR("sceSysmoduleMapLibcForLibkernel: the handle pointer is not writable");
+        return SCE_SYSMODULE_ERROR_INVALID_VALUE;
     }
     bool preloaded;
     KernelModule (*loader)(const char*);
@@ -536,7 +555,7 @@ int APS5_VABI sceSysmoduleMapLibcForLibkernel(int* handle) {
     }
     const bool ps4 = (ps4Source != nullptr ? ps4Source() : sceKernelIsPs4Process()) == 1;
     if (!ps4 && !preloaded) {
-        writeLibcHandle(handle, -1);
+        if (!writeLibcHandle(handle, -1)) return SCE_SYSMODULE_ERROR_INVALID_VALUE;
         return 0x5d;
     }
     int result = loadLibcForLibkernel("/app0/sce_module/libc.prx", handle, loader);
@@ -549,7 +568,7 @@ int APS5_VABI sceSysmoduleMapLibcForLibkernel(int* handle) {
         if (result == 0) return 0;
     }
     result = loadLibcForLibkernel("/system/common/lib/libc.sprx", handle, loader);
-    if (result != 0 && !ps4) writeLibcHandle(handle, -1);
+    if (result != 0 && !ps4 && !writeLibcHandle(handle, -1)) return SCE_SYSMODULE_ERROR_INVALID_VALUE;
     return result;
 }
 

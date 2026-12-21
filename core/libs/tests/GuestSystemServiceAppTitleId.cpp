@@ -66,24 +66,24 @@ void CheckRunningTitleLookups(const char* titleId, int runningAppId) {
     Require(errno == 71);
 }
 
-bool GetAppTitleIdThrows(int appId, GuardedBuffer& buffer) {
-    return Throws([&] { static_cast<void>(sceSystemServiceGetAppTitleId(appId, buffer.bytes)); }) && buffer.Untouched();
+bool GetAppTitleIdRejects(int appId, GuardedBuffer& buffer) {
+    return sceSystemServiceGetAppTitleId(appId, buffer.bytes) == SYSTEM_SERVICE_ERROR_PARAMETER && buffer.Untouched();
 }
 
-bool LncGetAppTitleIdThrows(std::uint32_t appId, GuardedBuffer& buffer) {
-    return Throws([&] { static_cast<void>(sceLncUtilGetAppTitleId(static_cast<std::int32_t>(appId), buffer.bytes)); }) && buffer.Untouched();
+bool LncGetAppTitleIdRejects(std::uint32_t appId, GuardedBuffer& buffer) {
+    return sceLncUtilGetAppTitleId(static_cast<std::int32_t>(appId), buffer.bytes) == SYSTEM_SERVICE_ERROR_PARAMETER && buffer.Untouched();
 }
 
 void CheckOtherApplications(int runningAppId) {
     const int otherAppIds[] = {runningAppId + 1, runningAppId - 1, 0, -1, std::numeric_limits<int>::min(), std::numeric_limits<int>::max()};
     for (const int appId : otherAppIds) {
         GuardedBuffer buffer;
-        Require(GetAppTitleIdThrows(appId, buffer));
-        Require(LncGetAppTitleIdThrows(static_cast<std::uint32_t>(appId), buffer));
+        Require(GetAppTitleIdRejects(appId, buffer));
+        Require(LncGetAppTitleIdRejects(static_cast<std::uint32_t>(appId), buffer));
     }
     GuardedBuffer buffer;
-    Require(LncGetAppTitleIdThrows(static_cast<std::uint32_t>(runningAppId) | 0x80000000u, buffer));
-    Require(LncGetAppTitleIdThrows(std::numeric_limits<std::uint32_t>::max(), buffer));
+    Require(LncGetAppTitleIdRejects(static_cast<std::uint32_t>(runningAppId) | 0x80000000u, buffer));
+    Require(LncGetAppTitleIdRejects(std::numeric_limits<std::uint32_t>::max(), buffer));
 }
 
 void CheckNullBuffers(int runningAppId) {
@@ -157,8 +157,8 @@ void CheckLongTitle(int runningAppId) {
     Require(GetAppIdThrows("PPSA00000"));
     Require(GetAppIdRejects("PPSA0000000"));
     GuardedBuffer buffer;
-    Require(GetAppTitleIdThrows(runningAppId, buffer));
-    Require(LncGetAppTitleIdThrows(static_cast<std::uint32_t>(runningAppId), buffer));
+    Require(GetAppTitleIdRejects(runningAppId, buffer));
+    Require(LncGetAppTitleIdRejects(static_cast<std::uint32_t>(runningAppId), buffer));
     GuardedBuffer mainBuffer;
     Require(Throws([&] { static_cast<void>(sceSystemServiceGetMainAppTitleId(mainBuffer.bytes)); }) && mainBuffer.Untouched());
 }
@@ -168,8 +168,8 @@ void CheckMissingMetadata(int runningAppId) {
     Require(GetAppIdRejects(nullptr));
     Require(IsAppLaunchedRejects(nullptr));
     GuardedBuffer buffer;
-    Require(GetAppTitleIdThrows(runningAppId, buffer));
-    Require(LncGetAppTitleIdThrows(static_cast<std::uint32_t>(runningAppId), buffer));
+    Require(GetAppTitleIdRejects(runningAppId, buffer));
+    Require(LncGetAppTitleIdRejects(static_cast<std::uint32_t>(runningAppId), buffer));
     GuardedBuffer mainBuffer;
     Require(Throws([&] { static_cast<void>(sceSystemServiceGetMainAppTitleId(mainBuffer.bytes)); }) && mainBuffer.Untouched());
 }

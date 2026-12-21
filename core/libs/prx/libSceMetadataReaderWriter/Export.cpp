@@ -43,12 +43,16 @@ std::size_t ParserInterfaceObjectBytes(const void* object) {
     }
 }
 
-void CopyParserInterface(void* self, const void* source) {
-    if (self == nullptr || source == nullptr) throw std::invalid_argument("sceMetadataReaderWriter::ParserInterface: null object");
+bool CopyParserInterface(void* self, const void* source) {
+    if (self == nullptr || source == nullptr) {
+        APS5_LOG_CHARS_ERR("sceMetadataReaderWriter::ParserInterface: rejected a null object");
+        return false;
+    }
     const std::size_t bytes = std::min({ParserInterfaceBytes, ParserInterfaceObjectBytes(self), ParserInterfaceObjectBytes(source)});
     std::byte copy[ParserInterfaceBytes] {};
     ReadGuestBytes(copy, source, bytes, "sceMetadataReaderWriter::ParserInterface: unreadable source");
     WriteGuestBytes(self, copy, bytes, "sceMetadataReaderWriter::ParserInterface: unwritable destination");
+    return true;
 }
 
 } // namespace
@@ -124,7 +128,10 @@ int APS5_VABI _ZN23sceMetadataReaderWriter23registerParserInterfaceEjRKNS_15Pars
 }
 
 void* APS5_VABI _ZN23sceMetadataReaderWriter5ValueaSERS0_(void* self, const void* source) {
-    if (self == nullptr || source == nullptr) throw std::invalid_argument("sceMetadataReaderWriter::Value::operator=: null value");
+    if (self == nullptr || source == nullptr) {
+        APS5_LOG_CHARS_ERR("sceMetadataReaderWriter::Value::operator=: rejected a null value");
+        return self;
+    }
     auto* destination = static_cast<std::byte*>(self);
     const auto* origin = static_cast<const std::byte*>(source);
     std::uint32_t type = 0;
@@ -242,11 +249,17 @@ int APS5_VABI _ZN23sceMetadataReaderWriter8finalizeEv() {
 }
 
 int APS5_VABI _ZNK23sceMetadataReaderWriter8Metadata13getFieldCountEv(const void* self) {
-    if (self == nullptr) throw std::invalid_argument("sceMetadataReaderWriter::Metadata::getFieldCount: null object");
+    if (self == nullptr) {
+        APS5_LOG_CHARS_ERR("sceMetadataReaderWriter::Metadata::getFieldCount: rejected a null object");
+        return 0;
+    }
     std::uint64_t fields = 0;
     ReadGuestBytes(&fields, static_cast<const std::byte*>(self) + MetadataFieldsOffset, sizeof(fields), "sceMetadataReaderWriter::Metadata::getFieldCount: unreadable field container");
     if (fields == 0) return 0;
-    if (fields > UINTPTR_MAX - MetadataFieldCountOffset) throw std::invalid_argument("sceMetadataReaderWriter::Metadata::getFieldCount: field container address overflows");
+    if (fields > UINTPTR_MAX - MetadataFieldCountOffset) {
+        APS5_LOG_ERR("sceMetadataReaderWriter::Metadata::getFieldCount: field container address 0x%llx overflows", static_cast<unsigned long long>(fields));
+        return 0;
+    }
     std::uint32_t count = 0;
     ReadGuestBytes(&count, reinterpret_cast<const std::byte*>(fields) + MetadataFieldCountOffset, sizeof(count), "sceMetadataReaderWriter::Metadata::getFieldCount: unreadable field count");
     return static_cast<int>(count);

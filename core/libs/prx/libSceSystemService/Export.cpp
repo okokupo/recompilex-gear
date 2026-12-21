@@ -211,15 +211,25 @@ std::string RunningTitleId() {
     return std::string(titleId.value);
 }
 
-void CopyRunningTitleId(const std::string& caller, bool running, char* destination) {
-    if (!running) throw std::runtime_error(caller + ": application other than the running title");
-    if (destination == nullptr) throw std::runtime_error(caller + ": null title ID buffer");
+bool CopyRunningTitleId(const std::string& caller, bool running, char* destination) {
+    if (!running) {
+        APS5_LOG_ERR("%s: rejected an application other than the running title", caller.c_str());
+        return false;
+    }
+    if (destination == nullptr) {
+        APS5_LOG_ERR("%s: rejected a null title ID buffer", caller.c_str());
+        return false;
+    }
     const std::string titleId = RunningTitleId();
     if (titleId.size() >= TitleIdBufferSize) throw std::runtime_error(caller + ": title ID that does not fit 10 bytes");
     const int savedErrno = errno;
     const bool copied = GuestCopyOut_nid_no_patch(destination, titleId.c_str(), titleId.size() + 1);
     errno = savedErrno;
-    if (!copied) throw std::runtime_error(caller + ": unwritable title ID buffer");
+    if (!copied) {
+        APS5_LOG_ERR("%s: rejected an unwritable title ID buffer", caller.c_str());
+        return false;
+    }
+    return true;
 }
 
 bool ReadTitleId(const char* titleId, std::string* value) {
@@ -751,12 +761,12 @@ int APS5_VABI sceSystemServiceGetAppId(const char* titleId) {
 
 int APS5_VABI sceSystemServiceGetMainAppTitleId(char* titleId) {
  if (titleId == nullptr) return SYSTEM_SERVICE_ERROR_PARAMETER;
- CopyRunningTitleId("sceSystemServiceGetMainAppTitleId", true, titleId);
+ if (!CopyRunningTitleId("sceSystemServiceGetMainAppTitleId", true, titleId)) return SYSTEM_SERVICE_ERROR_PARAMETER;
  return SYSTEM_SERVICE_OK;
 }
 
 int APS5_VABI sceSystemServiceGetAppTitleId(int appId, char* titleId) {
- CopyRunningTitleId("sceSystemServiceGetAppTitleId", appId == SYSTEM_SERVICE_RUNNING_APP_ID, titleId);
+ if (!CopyRunningTitleId("sceSystemServiceGetAppTitleId", appId == SYSTEM_SERVICE_RUNNING_APP_ID, titleId)) return SYSTEM_SERVICE_ERROR_PARAMETER;
  return SYSTEM_SERVICE_OK;
 }
 
@@ -834,10 +844,12 @@ int APS5_VABI sceLncUtilLoadExec(const char* path, const char* const* argv) {
 
 int APS5_VABI sceSystemServiceKillApp(int appId, int how, int reason, int coreDump) {
  if (appId != SYSTEM_SERVICE_RUNNING_APP_ID) {
-  throw std::runtime_error("sceSystemServiceKillApp: application other than the running title");
+  APS5_LOG_ERR("sceSystemServiceKillApp: rejected app id %d, only the running title may be killed", appId);
+  return SYSTEM_SERVICE_ERROR_PARAMETER;
  }
  if (how != -1 || reason != 0 || coreDump != 0) {
-  throw std::runtime_error("sceSystemServiceKillApp: arguments other than -1, 0 and 0");
+  APS5_LOG_ERR("sceSystemServiceKillApp: rejected arguments %d, %d, %d, only -1, 0, 0 is supported", how, reason, coreDump);
+  return SYSTEM_SERVICE_ERROR_PARAMETER;
  }
  LibcExit_nid_no_patch(0);
 }

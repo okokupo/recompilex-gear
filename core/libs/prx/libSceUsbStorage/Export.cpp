@@ -2,6 +2,9 @@
 #include <cerrno>
 #include "prx/libSceUsbStorage/include/InventoryExports.hpp"
 #include "prx/libSceSystemService/include/SystemService.hpp"
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -353,6 +356,10 @@ int APS5_VABI sceUsbStorageCheckSystemDefaultMountPoint() {
 
 
 std::int32_t APS5_VABI sceUsbStorageInit(void* attr) {
+#if defined(APS5_RX_GUEST)
+    static const bool monitorBridged = (rx::RegisterBridge<&Monitor>(), true);
+    (void)monitorBridged;
+#endif
     if (attr != nullptr) throw std::runtime_error("sceUsbStorageInit: a thread attribute is not implemented");
     auto& service = State();
     {
@@ -414,9 +421,13 @@ std::int32_t APS5_VABI sceUsbStorageRegisterCallback(std::int32_t eventType, Usb
     }
     auto& service = State();
     std::lock_guard lock(service.mutex);
-    if (!service.initialized) throw std::runtime_error("sceUsbStorageRegisterCallback: registering before sceUsbStorageInit is not implemented");
+    if (!service.initialized) {
+        APS5_LOG_CHARS_ERR("sceUsbStorageRegisterCallback: rejected, sceUsbStorageInit has not run");
+        return UsbStorage::InvalidArgument;
+    }
     if (Registered(service, eventType, callback) != service.registrations.end()) {
-        throw std::runtime_error("sceUsbStorageRegisterCallback: registering a registered callback again is not implemented");
+        APS5_LOG_ERR("sceUsbStorageRegisterCallback: rejected, the callback is already registered for event %d", eventType);
+        return UsbStorage::InvalidArgument;
     }
     service.registrations.push_back({eventType, callback, arg});
     return 0;

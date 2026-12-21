@@ -2,6 +2,9 @@
 #include "prx/libkernel/Pthread/include/Cancel.hpp"
 #include "prx/libkernel/include/Api.hpp"
 #include "prx/libSceUlt/include/Api.hpp"
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -727,7 +730,8 @@ int APS5_VABI sceUltWaitingQueueResourcePoolDestroy(void* pool) {
 std::uint64_t APS5_VABI sceUltQueueDataResourcePoolGetWorkAreaSize(std::uint32_t numData, std::uint64_t dataSize, std::uint32_t numQueueObject) {
     const auto nodeArea = 32ull * (numQueueObject + 2u * numData + 3u);
     if (dataSize != 0 && numData > (UINT64_MAX - nodeArea) / dataSize) {
-        throw std::out_of_range("ULT queue work area size overflow");
+        APS5_LOG_ERR("sceUltQueueDataResourcePoolGetWorkAreaSize: numData %u, dataSize %llu, numQueueObject %u overflow the work area size", numData, static_cast<unsigned long long>(dataSize), numQueueObject);
+        return UINT64_MAX;
     }
     return static_cast<std::uint64_t>(numData) * dataSize + nodeArea;
 }
@@ -1001,6 +1005,10 @@ int APS5_VABI sceUltUlthreadCreate(void* ulthread, const char* name, UltUlthread
     state->_object = ulthread;
     state->_runtime = runtime;
     if (!CopyUltName(state->_name, name)) return ULT_ERROR_NULL;
+#if defined(APS5_RX_GUEST)
+    static const bool ulthreadRunnerBridged = (rx::RegisterBridge<&ulthreadRunner>(), true);
+    (void)ulthreadRunnerBridged;
+#endif
     std::lock_guard lock(gMutex);
     if (!gRuntimes.contains(runtime) || gUlthreads.contains(ulthread)) return ULT_ERROR_STATE;
     const std::string threadName = state->_name;

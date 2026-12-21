@@ -254,14 +254,20 @@ int APS5_VABI sceRegMgrGetStr(std::int64_t optionId, char* outString, int string
     return gStore.getStr(optionId, outString, stringLength);
 }
 int APS5_VABI sceRegMgrSetBin(std::uint32_t optionId, const void* data, std::size_t size) {
-    if (size == 0) throw std::runtime_error("sceRegMgrSetBin: a zero-length write is unmeasured");
+    if (size == 0) {
+        APS5_LOG_CHARS_ERR("sceRegMgrSetBin: rejected a zero-length write");
+        return SCE_REG_MGR_ERROR_INVALID_PARAM;
+    }
     return gStore.setBin(optionId, data, size);
 }
 int APS5_VABI sceRegMgrSetInt(int32_t optionId, int32_t inInt) {
     return gStore.setInt(static_cast<std::uint32_t>(optionId), inInt);
 }
 int APS5_VABI sceRegMgrSetStr(int32_t optionId, const char* inStirng, std::size_t stringLength) {
-    if (stringLength == 0) throw std::runtime_error("sceRegMgrSetStr: a zero-length write is unmeasured");
+    if (stringLength == 0) {
+        APS5_LOG_CHARS_ERR("sceRegMgrSetStr: rejected a zero-length write");
+        return SCE_REG_MGR_ERROR_INVALID_PARAM;
+    }
     return gStore.setStr(static_cast<std::uint32_t>(optionId), inStirng, stringLength);
 }
 std::int32_t APS5_VABI sceRegMgrNonSysGetInt(std::int64_t key, std::int32_t type, std::int32_t* data) {

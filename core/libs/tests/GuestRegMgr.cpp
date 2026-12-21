@@ -199,10 +199,8 @@ static void CheckZeroLengthCalls() {
     Require(bytes[0] == 0x77);
     Require(sceRegMgrGetStr(0x2052, text, 0) == static_cast<int>(0x80820002));
     Require(sceRegMgrGetBin(0x2052, bytes, 0) == static_cast<int>(0x80820002));
-    Require(ThrowsWithMessage("sceRegMgrSetStr: a zero-length write is unmeasured",
-        [&] { sceRegMgrSetStr(0x2050, "gone", 0); }));
-    Require(ThrowsWithMessage("sceRegMgrSetBin: a zero-length write is unmeasured",
-        [&] { sceRegMgrSetBin(0x2051, payload, 0); }));
+    Require(sceRegMgrSetStr(0x2050, "gone", 0) == static_cast<int>(0x80820001u));
+    Require(sceRegMgrSetBin(0x2051, payload, 0) == static_cast<int>(0x80820001u));
     Require(sceRegMgrGetStr(0x2050, text, sizeof(text)) == 0 && std::strcmp(text, "keep") == 0);
     Require(sceRegMgrGetBin(0x2051, bytes, sizeof(bytes)) == 0 && bytes[0] == 0x11 && bytes[1] == 0x22);
 }
