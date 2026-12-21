@@ -154,11 +154,11 @@ private:
     bool first_ = true;
 };
 
-// The emulator actions a `PAD:` chord can trigger (isEmulatorAction, InputMapping.cpp:110-121) that the player lists. The
-// other two, ToggleFullscreen and Screenshot, are left out: Screenshot saves beside the executable (Screenshot.cpp:30-38)
+// The emulator actions a `PAD:` chord can trigger (isEmulatorAction, InputMapping.cpp:110-122) that the player lists. The
+// other two, ToggleFullscreen and Screenshot, are left out: Screenshot saves beside the executable (Screenshot.cpp:30-40)
 // unless ANYPS5_SCREENSHOTS names a folder, which the player does not set, and a full-screen toggle has nothing to switch on
 // a device whose window fills the screen.
-// findAction (InputMapping.cpp:84-91) compares these names without regard to case; a file gets this spelling.
+// findAction (InputMapping.cpp:85-91) compares these names without regard to case; a file gets this spelling.
 inline constexpr std::array<std::string_view, 6> ChordActionNames{
     "TogglePerformanceOverlay", "ShowPadStatus", "VolumeUp", "VolumeDown", "ToggleMute", "ReloadInputMapping",
 };
@@ -177,7 +177,7 @@ inline constexpr ChordMask PadButtonBit(std::size_t index) {
     return static_cast<ChordMask>(1) << index;
 }
 
-// parseDeadzonePercent (InputMapping.cpp:292-300) accepts a whole number from 0 to Pad::MaxStickDeadzonePercent and makes the
+// parseDeadzonePercent (InputMapping.cpp:294-302) accepts a whole number from 0 to Pad::MaxStickDeadzonePercent and makes the
 // game reject the file for anything else. Pad::MaxStickDeadzonePercent is 90 (InputMapping.hpp:26).
 inline constexpr int MaxStickDeadzonePercent = 90;
 
@@ -215,8 +215,8 @@ inline int DeadzonePercent(std::string_view value) {
     return parsed;
 }
 
-// True when `value` is a `PAD:` source as parseSource (InputMapping.cpp:178-181) splits it: the text before the first colon,
-// trimmed, spells PAD in any case. parsePadChord (InputMapping.cpp:145-159) then reads what follows the colon.
+// True when `value` is a `PAD:` source as parseSource (InputMapping.cpp:178-182) splits it: the text before the first colon,
+// trimmed, spells PAD in any case. parsePadChord (InputMapping.cpp:145-157) then reads what follows the colon.
 inline bool IsPadSource(std::string_view value) {
     const auto colon = value.find(':');
     return colon != std::string_view::npos && AsciiEqualIgnoreCase(Trim(value.substr(0, colon)), "PAD");
@@ -277,7 +277,7 @@ struct StickDeadzoneAssignment {
 };
 
 // What a file says about the chord of one action: what the last `PAD:` line the file has for it names. The game keeps every
-// such line (InputMapping.cpp:462-466); an edit replaces them all with one.
+// such line (InputMapping.cpp:462-471); an edit replaces them all with one.
 struct ChordAssignment {
     bool present = false;  // the file has a `PAD:` line for the action
     ChordValue value;      // what its last such line names
