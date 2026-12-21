@@ -27,6 +27,7 @@ namespace {
 using Byte = std::uint8_t;
 using Bytes = std::span<const Byte>;
 constexpr int kInvalidFile = static_cast<int>(0x809d4038u);
+constexpr int kResult809D4054 = static_cast<int>(0x809D4054u);
 constexpr std::size_t kWorkSize = 4u << 20;
 constexpr char kTempPath[] = "/user/av_contents/content_tmp/D9C31768-CC44-4E0A-B369-78E2B97F0A8E.png";
 std::mutex g_writer;
@@ -209,7 +210,8 @@ struct Rtc {
 
 extern "C" int APS5_VABI libScePngParserWriteMetadata_nid_no_patch(const void* path, void* metadata) {
     const Rtc rtc;
-    const auto allocator = PngWriter::GetAllocator_nid_no_patch();
+    PngWriter::Allocator allocator{};
+    if (!PngWriter::GetAllocator_nid_no_patch(allocator)) return kResult809D4054;
     const auto name = PathText(path);
     std::uintptr_t table{};
     CopyIn(&table, metadata, sizeof(table));
