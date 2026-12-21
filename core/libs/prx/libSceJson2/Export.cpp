@@ -1447,7 +1447,7 @@ void AssignNode(Node& destination, const Node& source, const Node* sourceKey) {
 void RecoverSpecial(const Node& source, const Handlers& handlers, int function, double number, Value& result, bool* error) {
     Value returned{};
     try {
-        handlers.specialFloat(&returned, function, number, source.parent, handlers.specialFloatContext, error);
+        GuestFunction(handlers.specialFloat)(&returned, function, number, source.parent, handlers.specialFloatContext, error);
         AssignNode(result, returned);
     } catch (...) {
         Destroy(returned);
@@ -1714,7 +1714,7 @@ const Node& Typed(const Value* self, ValueType requested, bool* usedDefault = nu
     if (!ModernValues() && self->type == TypeNull) {
         const auto* auxiliary = RootOf(*self).auxiliary;
         if (auxiliary && auxiliary->nullAccess)
-            return Typed(&auxiliary->nullAccess(requested, self->parent, auxiliary->nullAccessContext), requested, usedDefault);
+            return Typed(&GuestFunction(auxiliary->nullAccess)(requested, self->parent, auxiliary->nullAccessContext), requested, usedDefault);
     }
     CallbackScope scope;
     if (!scope.entered) return fallback();
@@ -1731,22 +1731,22 @@ const Node& Typed(const Value* self, ValueType requested, bool* usedDefault = nu
     if (!initialized) return fallback();
     if (!ModernValues()) {
         const auto record = LegacyHandlerOf(RootOf(*self));
-        if (record.callback) return Typed(&record.callback(requested, self, self->parent, record.context), requested, usedDefault);
+        if (record.callback) return Typed(&GuestFunction(record.callback)(requested, self, self->parent, record.context), requested, usedDefault);
         return fallback();
     }
     if (self->type == TypeNull) {
         const auto* auxiliary = RootOf(*self).auxiliary;
         if (auxiliary && auxiliary->nullAccess)
-            return Typed(&auxiliary->nullAccess(requested, self->parent, auxiliary->nullAccessContext), requested, usedDefault);
+            return Typed(&GuestFunction(auxiliary->nullAccess)(requested, self->parent, auxiliary->nullAccessContext), requested, usedDefault);
     }
     const auto* auxiliary = RootOf(*self).auxiliary;
     if (ModernValues() && auxiliary && auxiliary->typeMismatch && auxiliary->typeMismatch->callback)
-        return Typed(&auxiliary->typeMismatch->callback(requested, self, self->parent, auxiliary->typeMismatch->context), requested, usedDefault);
+        return Typed(&GuestFunction(auxiliary->typeMismatch->callback)(requested, self, self->parent, auxiliary->typeMismatch->context), requested, usedDefault);
     if (self->type == TypeNull && callback)
-        return Typed(&callback(requested, self->parent, context), requested, usedDefault);
+        return Typed(&GuestFunction(callback)(requested, self->parent, context), requested, usedDefault);
     const auto handlers = HandlersOf(*self);
     if (handlers.typeMismatch)
-        return Typed(&handlers.typeMismatch(requested, self, self->parent, handlers.typeMismatchContext), requested, usedDefault);
+        return Typed(&GuestFunction(handlers.typeMismatch)(requested, self, self->parent, handlers.typeMismatchContext), requested, usedDefault);
     return fallback();
 }
 
@@ -1763,7 +1763,7 @@ const Value& MissingElement(const Value* self, int error, const String* key, con
         const auto handlers = HandlersOf(*self);
         if (scope.entered && handlers.elementAccessFailure &&
                 (!auxiliary || self != auxiliary->fallback) && self != &Defaults(TypeNull))
-            handlers.elementAccessFailure(error, key, index, self->parent, self, handlers.elementAccessFailureContext);
+            GuestFunction(handlers.elementAccessFailure)(error, key, index, self->parent, self, handlers.elementAccessFailureContext);
         return auxiliary && auxiliary->fallback ? *auxiliary->fallback : Defaults(TypeNull);
     }
     return Defaults(TypeNull);
@@ -3944,7 +3944,7 @@ bool APS5_VABI _ZNK3sce4Json5ValuecvbEv(const Value* self) {
         CallbackScope scope;
         const auto handlers = HandlersOf(n);
         if (scope.entered && handlers.typeMismatch) {
-            const Value& replacement = handlers.typeMismatch(TypeBoolean, self, loaded.parent, handlers.typeMismatchContext);
+            const Value& replacement = GuestFunction(handlers.typeMismatch)(TypeBoolean, self, loaded.parent, handlers.typeMismatchContext);
             return Typed(&replacement, TypeBoolean).boolean;
         }
     }
