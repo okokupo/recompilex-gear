@@ -298,6 +298,8 @@ int APS5_VABI sceNgs2RackCreateWithAllocator(uintptr_t system_handle, uint32_t r
     if (allocator == nullptr) return SCE_NGS2_ERROR_INVALID_BUFFER_ALLOCATOR;
     Ngs2BufferAllocator localAllocator{};
     if (!ReadGuest(allocator, localAllocator) || localAllocator.alloc_handler == nullptr) return SCE_NGS2_ERROR_INVALID_BUFFER_ALLOCATOR;
+    localAllocator.alloc_handler = Ngs2GuestFunction(localAllocator.alloc_handler);
+    localAllocator.free_handler = Ngs2GuestFunction(localAllocator.free_handler);
     if (handle == nullptr) return SCE_NGS2_ERROR_INVALID_OUT_ADDRESS;
     RackOptions options{};
     const int checked = CheckedRackOption(rack_id, option, options);

@@ -19,6 +19,9 @@
 #include "prx/libc/include/General.hpp"
 #include "prx/libSceNgs2.native/include/Ngs2Types.hpp"
 #include "PitchShift.hpp"
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
 
 static constexpr std::uint32_t NGS2_MAX_CHANNELS = 8;
 static constexpr std::uint32_t NGS2_MAX_RACK_CHANNELS = SCE_NGS2_CUSTOM_SUBMIXER_MAX_CHANNELS;
@@ -529,6 +532,12 @@ int Ngs2GeomResetListenerParam(Ngs2GeomListenerParam* out_listener_param);
 int Ngs2GeomCalcListener(const Ngs2GeomListenerParam* param, Ngs2GeomListenerWork* outWork, std::uint32_t flags);
 int Ngs2GeomApply(const Ngs2GeomListenerWork* listener, const Ngs2GeomSourceParam* source, Ngs2GeomAttribute* outAttrib, std::uint32_t flags);
 int Ngs2GeomResetSourceParam(Ngs2GeomSourceParam* out_source_param);
+
+#if defined(APS5_RX_GUEST)
+template <typename T> T Ngs2GuestFunction(T function) { return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function)); }
+#else
+template <typename T> T Ngs2GuestFunction(T function) { return function; }
+#endif
 
 inline bool ReadGuestBytes(void* local, const void* guest, std::size_t bytes) {
     const int savedErrno = errno;
