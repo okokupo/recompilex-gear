@@ -1935,6 +1935,8 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
     self.menuWindow.hidden = NO;
     UINavigationController* navigation = [[UINavigationController alloc] initWithRootViewController:list];
     navigation.modalPresentationStyle = UIModalPresentationFormSheet;
+    navigation.presentationController.delegate = self;
+    navigation.modalInPresentation = YES;
     [self presentInMenu:navigation];
 }
 
