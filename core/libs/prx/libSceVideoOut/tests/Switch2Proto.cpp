@@ -51,7 +51,6 @@ Report ReportWith(std::uint32_t rawButtons, std::uint16_t lx, std::uint16_t ly, 
     return r;
 }
 
-// PadInput's reading of a trigger axis: 0..32767 clamped, scaled to 0..255
 int TriggerValue(std::int16_t axis) {
     const int value = axis < 0 ? 0 : static_cast<int>(axis);
     return (value * 255 + 16383) / 32767;
@@ -61,7 +60,6 @@ void RecordedReports() {
     std::uint8_t b[128];
     std::size_t n;
     Report r;
-    // The first report of a left Joy-Con 2 (stick at rest; nothing pressed): the same 63-byte report a Pro Controller 2 sends
     n = Unhex("b3240000000000e0ff0f14d882fff77f000000000000000000edff12ffd6fda70d0015080000000000012ee30200fdff000000000000000000000000000000", b);
     Require(n == 63 && ParseReport(b, n, &r), "a recorded 63-byte report parses");
     Require(r.buttons == 0xE0000000u, "the top three button bits are always set");
@@ -72,11 +70,9 @@ void RecordedReports() {
     Require(ParseReport(b, 0x3C, &r) && ParseReport(b, 0x50, &r), "0x3C and 0x50 bytes are the accepted ends");
     Require(!ParseReport(b, 0, &r) && !ParseReport(b, 1, &r) && !ParseReport(b, 0x51, &r), "0, 1 and 0x51 bytes are not reports");
     Require(!ParseReport(b, 63, nullptr), "no report to fill");
-    // With the d-pad's Down pressed (a left Joy-Con 2)
     n = Unhex("48520000000001e0ff0f13e882fff77f000000000000000000b1ff5bfef1fda70d00110800000000000116a9b300fdff8d005d0aef0bf0ffefffe7ff000000", b);
     Require(ParseReport(b, n, &r) && Has(ButtonsOf(r.buttons), Button::Down) && !Has(ButtonsOf(r.buttons), Button::Up), "the d-pad's Down reads as Down");
     Require(r.clockMs == 0x5248u, "the second report's clock");
-    // With A pressed: the sticks in their slots
     n = Unhex("722e0000080000e0ff0ffff77ff2a77d000000000000000000a000160002ff880d002608000000000001af628a00fdff000000000000000000000000000000", b);
     Require(ParseReport(b, n, &r) && r.buttons == (0xE0000000u | RawA) && r.rx == 2034 && r.ry == 2010 && r.lx == 2047 && r.ly == 2047, "a recorded report with A");
     Require(ButtonsOf(r.buttons) == Button::East, "the controller's A is the east button");
@@ -124,7 +120,6 @@ void AllZeroAndButtons() {
         Require(TriggerValue(v.axes[static_cast<std::size_t>(VirtualAxis::LeftTrigger)]) == (bit.raw == RawZL ? 255 : 0) &&
             TriggerValue(v.axes[static_cast<std::size_t>(VirtualAxis::RightTrigger)]) == (bit.raw == RawZR ? 255 : 0), "the triggers follow ZL and ZR only");
     }
-    // The bits not covered are the Joy-Con 2 rail buttons (SR/SL) and the three nxkit leaves undefined
     constexpr std::uint32_t rails = 0x10u | 0x20u | 0x100000u | 0x200000u, undefined = 0x1C008000u;
     Require((covered | rails | undefined) == 0xFFFFFFFFu, "every raw bit that is not a Joy-Con rail button is covered");
     const Report c = ReportWith(RawC | 0xE0000000u, 2048, 2048, 2048, 2048);
@@ -135,7 +130,6 @@ void AllZeroAndButtons() {
     for (std::uint8_t button : cv.buttons) pressed += button;
     Require(pressed == 0, "the C button reaches no virtual button");
 
-    // Several buttons at once
     const Report many = ReportWith(0xE0000000u | RawA | RawB | RawZR | RawL | RawUp | RawGL, 2048, 2048, 2048, 2048);
     const Button manyButtons = ButtonsOf(many.buttons);
     Require(Has(manyButtons, Button::South) && Has(manyButtons, Button::East) && Has(manyButtons, Button::ZR) && Has(manyButtons, Button::L) &&
@@ -153,7 +147,7 @@ void AllZeroAndButtons() {
 }
 
 void StickAxes() {
-    const Cal* cal = nullptr;   // the typical centre and travel: 2048, 1200 each way
+    const Cal* cal = nullptr;
     constexpr std::uint16_t center = 2048, up = center + 1200, down = center - 1200;
     const auto state = [&](std::uint16_t lx, std::uint16_t ly, std::uint16_t rx, std::uint16_t ry) {
         const Report r = ReportWith(0xE0000000u, lx, ly, rx, ry);
@@ -177,13 +171,10 @@ void StickAxes() {
     Require(corner.axes[lx] == AxisMax && corner.axes[ly] == -AxisMax && corner.axes[rx] == -AxisMax && corner.axes[ry] == -AxisMax, "a corner reaches full travel on both axes");
     const VirtualState past = state(4095, 4095, 0, 0);
     Require(past.axes[lx] == AxisMax && past.axes[ly] == -AxisMax && past.axes[rx] == -AxisMax && past.axes[ry] == AxisMax, "past the travel clamps to the range");
-    // The 12-bit boundary values: 0 and 4095 never leave -32768..32767
     const VirtualState edges = state(0, 4095, 4095, 0);
     for (std::int16_t axis : edges.axes) Require(axis >= AxisMin && axis <= AxisMax, "every axis stays in Sint16 range");
-    // The rest offset of a real stick (60 counts) reads 0: the round dead zone
     const VirtualState off = state(center + 60, center - 60, center + 41, center);
     Require(off.axes[lx] == 0 && off.axes[ly] == 0 && off.axes[rx] == 0 && off.axes[ry] == 0, "a stick resting 41 to 60 counts off its centre reads 0");
-    // Just past the 10 % dead zone (120 counts) the output starts near 0 and keeps the angle
     const VirtualState edge = state(center + 121, center, center + 200, center + 60);
     Require(edge.axes[lx] > 0 && edge.axes[lx] < 100, "the output grows from 0 at the dead zone's edge");
     Require(edge.axes[rx] > 0 && edge.axes[ry] < 0 && Near(static_cast<float>(-edge.axes[ry]) / static_cast<float>(edge.axes[rx]), 0.3f, 0.002f),
@@ -194,21 +185,17 @@ void Advertisements() {
     std::uint8_t b[64];
     std::size_t n;
     Advert a;
-    // As captured from a right Joy-Con 2 in pairing mode (Sync held): payload after the company id
     n = Unhex("0100037e0566200001000000000000000f00000000000000", b);
     Require(ParseAdvert(b, n, &a) && a.vid == VendorId && a.pid == 0x2066 && a.pairing, "a recorded pairing advertisement parses");
-    // The same with the Pro Controller 2's product id
     n = Unhex("0100037e0569200001000000000000000f00000000000000", b);
     Require(ParseAdvert(b, n, &a) && a.pid == ProProductId && a.pairing, "a Pro Controller 2 pairing advertisement parses");
     Require(UseOf(a) == AdvertUse::Take, "a controller in pairing mode is taken");
     Require(a.host[0] == 0 && a.host[5] == 0, "pairing mode names no host");
-    // A wake toward a host (the six bytes from offset 10): not pairing mode, left alone
     n = Unhex("0100037e0569200001002f20b1f389c80f00000000000000", b);
     Require(ParseAdvert(b, n, &a) && !a.pairing && a.host[0] == 0x2f && a.host[5] == 0xc8, "a wake advertisement names its host");
     Require(UseOf(a) == AdvertUse::Ignore, "a controller waking for some host is left alone");
     n = Unhex("0100037e0567200001000000000000000f00000000000000", b);
     Require(ParseAdvert(b, n, &a) && a.pid == 0x2067, "a left Joy-Con 2's advertisement parses (the transport then skips it)");
-    // Not a Switch 2 controller: a wrong vendor id, a short block, no block
     n = Unhex("0100037e0566200001000000000000000f00000000000000", b);
     b[3] = 0x7f;
     Require(!ParseAdvert(b, n, &a), "a wrong vendor id is not a Switch 2 controller");
@@ -218,9 +205,7 @@ void Advertisements() {
     n = Unhex("0100037e0578200001000000000000000f00000000000000", b);
     Require(!ParseAdvert(b, n, &a), "a product id that is not a Switch 2 controller's is refused");
     Require(ParseAdvert(b, 16, &a) == false, "16 bytes is the least a block needs, and this one is a Switch 2 only with a known product id");
-    // The company id sits before the block
     Require(U16(b + 3) == VendorId && CompanyId == 0x0553, "the vendor id sits at 3 in the block after the company id");
-    // A block of exactly 16 bytes with the Pro's ids parses
     n = Unhex("0100037e0569200001000000000000000", b);
     Require(n == 16 && ParseAdvert(b, n, &a) && a.pid == ProProductId, "a 16-byte block parses");
 }
@@ -249,7 +234,6 @@ void CommandsAndReplies() {
     rep[1] = 2;
     Require(IsReply(rep, sizeof rep, 0x0c), "a status reply counts");
     Require(!IsReply(nullptr, 8, 0x0c), "no reply data is no reply");
-    // The feature and LED commands, as nxkit frames them
     const std::uint8_t feat[4] = {Features, 0, 0, 0};
     Require(Features == 0xA7, "the feature mask is the console's");
     Require(Command(f, sizeof f, CommandFeature, SubFeatureSet, feat, 4) == 12 && f[0] == 0x0C && f[3] == 0x02 && f[5] == 4 && f[8] == 0xA7, "the feature set frame");
@@ -261,7 +245,6 @@ void CommandsAndReplies() {
 }
 
 void Identity() {
-    // The info block of a right Joy-Con 2 (after the reply's 16 header bytes): serial at 2, ids at 18 and 20; here with the Pro Controller 2's id
     std::uint8_t b[64];
     std::size_t n = Unhex("0100484357353130303432333437323400007e0569200108023232", b);
     std::uint16_t vid = 0, pid = 0;
@@ -281,7 +264,6 @@ void Calibration() {
     std::size_t n;
     Cal c;
     float x, y;
-    // The right Joy-Con 2's factory calibration (first slot): centre 2095, 1999; travel 1175, 1225 up and 1181, 1129 down
     n = Unhex("2ff87c97944c9d9446ffff", b);
     Require(!BlankCal(b, n) && ParseCal(b, n, &c) && c.cx == 2095 && c.cy == 1999 && c.maxx == 1175 && c.maxy == 1225 && c.minx == 1181 && c.miny == 1129, "a recorded calibration parses");
     ApplyCal(&c, 3270, 1999, &x, &y);
@@ -299,7 +281,6 @@ void Calibration() {
     Require(BlankCal(b, 2) && BlankCal(nullptr, 9), "no block, or under 3 bytes: no calibration");
     ApplyCal(&blank, 2048 + 1200, 2048, &x, &y);
     Require(x == 1.f, "an uncalibrated stick uses the typical travel");
-    // The dead zone (nxkit issue #2245)
     const Cal r{2048, 2048, 1200, 1200, 1200, 1200, 1, 0};
     ApplyCal(&r, 2048 + 41, 2048, &x, &y);
     Require(x == 0.f && y == 0.f, "41 counts read 0");
@@ -315,7 +296,6 @@ void Calibration() {
     Require(x == -1.f && y == 1.f, "a corner still reaches full x and y");
     ApplyCal(&r, 2048, 2048, 0.f, &x, &y);
     Require(x == 0.f && y == 0.f, "no dead zone at the centre");
-    // Stick parameters: a Pro Controller 2's first factory block: dead zone 160 counts, 10.3 % of its travel, its own
     n = Unhex("01add99a555665a0000aa0000ae2200ee2200e9aadd99aadd90aa5500aa5502ff6622ff6620affff" "b36783" "2e665e" "3a065f", b);
     Require(n == StickBlock && ParametersDeadZone(b, n) == 160.f, "the Pro Controller 2's stick parameters give a 160-count dead zone");
     Require(CalFromFlash(b, n, nullptr, 0, &c) == 1 && c.cx == 1971 && c.cy == 2102 && c.maxx == 1582 && c.maxy == 1510 && c.minx == 1594 && c.miny == 1520 && c.dead == 160.f,
@@ -325,23 +305,19 @@ void Calibration() {
     Require(x == 0.f, "150 counts: inside its 160");
     ApplyCal(&c, 1971 + 170, 2102, &x, &y);
     Require(x > 0.f, "170 counts: past it");
-    // A user calibration (magic skipped) replaces the centre and travel and keeps the dead zone; a blank one leaves the factory's
     std::uint8_t u[16];
     std::size_t un = Unhex("2ff87c97944c9d9446ffff", u);
     Require(CalFromFlash(b, n, u, un, &c) == 2 && c.cx == 2095 && c.maxx == 1175 && c.dead == 160.f, "the user's calibration wins and the dead zone stays");
     un = Unhex("ffffffffffffffffffffff", u);
     Require(CalFromFlash(b, n, u, un, &c) == 1 && c.cx == 1971 && c.dead == 160.f, "a blank user calibration leaves the factory's");
-    // No block, a block without its calibration, or a value no dead zone could be: the default share
     Require(CalFromFlash(nullptr, 0, nullptr, 0, &c) == 0 && c.dead == 0 && !c.valid && DeadZoneShareOf(&c) == DeadZoneShare, "nothing read: the typical stick and the default share");
     Require(CalFromFlash(b, StickParameters, nullptr, 0, &c) == 0 && c.dead == 160.f && !c.valid, "parameters without the calibration: the dead zone only");
     Require(ParametersDeadZone(nullptr, 0) == 0.f && ParametersDeadZone(b, StickParameters - 1) == 0.f, "no parameters, no dead zone");
     std::memset(b, 0xFF, 64);
     Require(ParametersDeadZone(b, 64) == 0.f, "a blank parameter block gives no dead zone");
     Require(Near(DefaultDeadZone(nullptr), DeadZoneShare, 1e-7f), "the default dead zone is 10 %");
-    // A dead zone outside 3 %..25 % of the travel is not trusted
     const Cal odd{2048, 2048, 1200, 1200, 1200, 1200, 1, 600.f};
     Require(OwnDeadZoneShare(&odd) == 0.f && DeadZoneShareOf(&odd) == DeadZoneShare, "a 50 % dead zone falls back to the default share");
-    // The dead zone helpers on their own
     float ox = 9.f, oy = 9.f;
     ApplyRoundDeadZone(0.5f, 0.25f, 0.f, &ox, &oy);
     Require(ox == 0.5f && oy == 0.25f, "no dead zone passes the axes through");
@@ -353,7 +329,6 @@ void Calibration() {
     Require(Near(ox, 0.4f / 0.9f, 1e-6f) && oy == 0.f, "outside the dead zone the travel is rescaled to start at 0");
     ApplyRoundDeadZone(0.05f, -0.05f, 0.1f, &ox, &oy);
     Require(ox == 0.f && oy == 0.f, "inside the round dead zone reads 0");
-    // SticksOf with a real calibration: the right stick's centre
     Report rep;
     rep.rx = 1971; rep.ry = 2102;
     const Cal left = DefaultCal(), right{1971, 2102, 1582, 1510, 1594, 1520, 1, 160.f};
@@ -391,7 +366,6 @@ void Rumble() {
     Require(wild.lowAmp == 1023 && wild.lowHz == FrequencyCode(9000) && wild.highAmp == 0 && wild.highHz == 0, "out of range amplitudes clamp as the console codes them");
     const Haptic nan = HapticFrom(std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::quiet_NaN(), 0.25f, std::numeric_limits<float>::infinity());
     Require(nan.lowAmp == 0 && nan.lowHz == 0 && nan.highAmp == 256 && nan.highHz == 1023, "NaN and infinity as nxkit's test has them");
-    // Packing: 40 bits little endian, low band first
     std::uint8_t packed[5];
     PackHaptic(Haptic{0x155, 0x2AA, 0x3CC, 0x3DD}, packed);
     const std::uint64_t want = 0x155ull | 0x2AAull << 10 | 0x3CCull << 20 | 0x3DDull << 30;
@@ -400,7 +374,6 @@ void Rumble() {
     Require(got == want, "a sample packs its four 10-bit fields little endian");
     PackHaptic(Haptic{0x7FF, 0x7FF, 0x7FF, 0x7FF}, packed);
     Require(packed[0] == 0xFF && packed[1] == 0xFF && packed[2] == 0xFF && packed[3] == 0xFF && packed[4] == 0xFF, "each field is masked to 10 bits: 40 bits in all");
-    // A packet of three samples per actuator: 33 bytes, the block header 0x40 | 3 << 4 | sequence
     std::uint8_t pk[33];
     const Haptic strong = HapticFrom(1, 160, 1, 320), soft = HapticFrom(0.25f, 160, 0, 320);
     const Haptic three[3] = {strong, soft, strong};
@@ -412,14 +385,12 @@ void Rumble() {
     PackHaptic(strong, packed);
     Require(std::memcmp(pk + 12, packed, 5) == 0 && std::memcmp(pk + 18, packed, 5) == 0, "the third and the second actuator's first");
     Require(RumblePacket3(pk, three, three, 0x1F) == 33 && pk[1] == 0x7F, "the sequence is 4 bits");
-    // The console's cap
     float lo = 0.8f, hi = 0.7f;
     CapRumble(&lo, &hi);
     Require(Near(lo + hi, 0.98f, 1e-5f) && Near(lo / hi, 0.8f / 0.7f, 1e-4f), "over 1: scaled to 0.98 together");
     lo = 0.5f; hi = 0.1f;
     CapRumble(&lo, &hi);
     Require(Near(lo, 0.49f, 1e-6f) && Near(hi, 0.098f, 1e-6f), "under 1: each scaled by 0.98");
-    // The packets the transport sends
     Require(RumblePacket(pk, 1.f, 0.5f, 3) == 33 && pk[1] == 0x73 && pk[17] == 0x73, "a rumble packet names its sequence in both blocks");
     lo = 1.f; hi = 0.5f;
     CapRumble(&lo, &hi);
@@ -427,7 +398,6 @@ void Rumble() {
     PackHaptic(expected, packed);
     Require(std::memcmp(pk + 2, packed, 5) == 0 && std::memcmp(pk + 18, packed, 5) == 0 && std::memcmp(pk + 28, packed, 5) == 0, "both grips play the low and high band under the cap");
     Require(SilentRumblePacket(pk, 7) == 33 && pk[1] == 0x77 && pk[2] == 0 && pk[6] == 0 && pk[18] == 0 && pk[22] == 0 && pk[32] == 0, "a silent packet is all zero samples");
-    // A packet that ends a buzz is quiet
     const Haptic silent{};
     Require(!HapticOn(silent), "a zeroed sample is quiet");
 }
@@ -443,7 +413,6 @@ void VirtualLayout() {
     unsigned pressed = 0;
     for (std::uint8_t button : rest.buttons) pressed += button;
     Require(pressed == 0, "no button pressed at rest");
-    // The virtual state never leaves Sint16 whatever the sticks
     const Sticks extreme{{AxisMax, AxisMin}, {AxisMin, AxisMax}};
     const VirtualState v = VirtualStateOf(Button::None, extreme);
     Require(v.axes[static_cast<std::size_t>(VirtualAxis::LeftY)] == AxisMax && v.axes[static_cast<std::size_t>(VirtualAxis::RightY)] == -AxisMax,
