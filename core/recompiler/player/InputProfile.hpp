@@ -111,6 +111,8 @@ public:
             raw.remove_suffix(1);
             ending = newline == std::string_view::npos ? "\r" : "\r\n";
         }
+        if (raw.find('\0') != std::string_view::npos) nul_ = true;
+        if (raw.find('\r') != std::string_view::npos) lone_carriage_return_ = true;
         line.prefix = {};
         line.text = raw;
         if (first_ && raw.starts_with("\xEF\xBB\xBF")) {
@@ -122,9 +124,14 @@ public:
         return true;
     }
 
+    bool HasNul() const { return nul_; }
+    bool HasLoneCarriageReturn() const { return lone_carriage_return_; }
+
 private:
     std::string_view remaining_;
     bool first_ = true;
+    bool nul_ = false;
+    bool lone_carriage_return_ = false;
 };
 
 inline constexpr std::array<std::string_view, 6> ChordActionNames{
@@ -262,6 +269,10 @@ public:
     explicit InputProfile(std::string_view text) : text_(text) { Read(); }
 
     const std::string& text() const { return text_; }
+
+    std::string_view SaveBlockedReason() const {
+        return unsafe_to_rewrite_ ? std::string_view{"配置文件里有无法识别的字符，请在电脑上用文本编辑器另存后再试。"} : std::string_view{};
+    }
 
     ControllerButtonAssignment Assignment(std::string_view controllerButton) const {
         const auto index = ControllerButtonIndex(CanonicalControllerButton(controllerButton));
@@ -410,6 +421,7 @@ private:
             }
             ReadSetting(line.text);
         }
+        unsafe_to_rewrite_ = reader.HasNul() || reader.HasLoneCarriageReturn();
     }
 
     void ReadSetting(std::string_view line) {
@@ -434,6 +446,7 @@ private:
     }
 
     std::string text_;
+    bool unsafe_to_rewrite_ = false;
     std::array<ControllerButtonAssignment, ControllerButtons.size()> assignments_{};
     std::array<StickDeadzoneAssignment, StickDeadzoneNames.size()> deadzones_{};
     std::array<ChordAssignment, ChordActionNames.size()> chords_{};

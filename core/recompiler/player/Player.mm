@@ -130,6 +130,13 @@ void AnchorPopover(UIAlertController* alert, UIView* view) {
     alert.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(view.bounds), CGRectGetMidY(view.bounds), 1, 1);
 }
 
+void ShowUnsavedAlert(UIViewController* presenter, NSString* message) {
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"未保存" message:message preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
+    AnchorPopover(alert, presenter.view);
+    [presenter presentViewController:alert animated:YES completion:nil];
+}
+
 NSString* ButtonLabel(std::size_t index) {
     return InputText(rx::player::ControllerButtonLabels[index]);
 }
@@ -891,6 +898,12 @@ BOOL AttachWindow(UIWindow* window) {
     const auto target = restore ? std::string_view{} : row == rx::player::NoneTargetIndex ? rx::player::NoneTarget : rx::player::PadButtons[row];
     const auto button = rx::player::ControllerButtons[index];
     const rx::player::InputProfile profile(ReadFileBytes(self.profilePath));
+    const auto blocked = profile.SaveBlockedReason();
+    if (!blocked.empty()) {
+        Report([NSString stringWithFormat:@"button settings: save blocked (%@)", InputText(blocked)]);
+        ShowUnsavedAlert(self, [NSString stringWithFormat:@"无法保存按键设置：%@", InputText(blocked)]);
+        return;
+    }
     NSString* failure = WriteFileAtomically(self.profilePath, profile.WithAssignment(button, target));
     if (failure != nil) {
         Report([NSString stringWithFormat:@"button settings: %@", failure]);
@@ -1019,6 +1032,12 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
     if (stick >= rx::player::StickDeadzoneNames.size() || level >= rx::player::StickDeadzoneLevels.size()) return;
     const int percent = rx::player::StickDeadzoneLevels[level];
     const rx::player::InputProfile profile(ReadFileBytes(self.profilePath));
+    const auto blocked = profile.SaveBlockedReason();
+    if (!blocked.empty()) {
+        Report([NSString stringWithFormat:@"stick deadzone: save blocked (%@)", InputText(blocked)]);
+        ShowUnsavedAlert(self, [NSString stringWithFormat:@"无法保存摇杆死区：%@", InputText(blocked)]);
+        return;
+    }
     NSString* failure = WriteFileAtomically(self.profilePath, profile.WithStickDeadzone(stick, percent));
     if (failure != nil) {
         Report([NSString stringWithFormat:@"stick deadzone: %@", failure]);
@@ -1104,6 +1123,13 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
         self.selected = 0;
     }
     const rx::player::InputProfile profile(ReadFileBytes(self.profilePath));
+    const auto blocked = profile.SaveBlockedReason();
+    if (!blocked.empty()) {
+        self.selected = profile.Chord(action).value.bits;
+        Report([NSString stringWithFormat:@"pad chord: save blocked (%@)", InputText(blocked)]);
+        ShowUnsavedAlert(self, [NSString stringWithFormat:@"无法保存组合键：%@", InputText(blocked)]);
+        return;
+    }
     NSString* failure = WriteFileAtomically(self.profilePath, profile.WithChord(action, static_cast<rx::player::ChordMask>(self.selected)));
     if (failure != nil) {
         self.selected = profile.Chord(action).value.bits;
@@ -1191,6 +1217,12 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
         return;
     }
     const rx::player::InputProfile profile(ReadFileBytes(self.profilePath));
+    const auto blocked = profile.SaveBlockedReason();
+    if (!blocked.empty()) {
+        Report([NSString stringWithFormat:@"pad chords: save blocked (%@)", InputText(blocked)]);
+        ShowUnsavedAlert(self, [NSString stringWithFormat:@"无法恢复默认：%@", InputText(blocked)]);
+        return;
+    }
     NSString* failure = WriteFileAtomically(self.profilePath, profile.WithoutChords());
     if (failure != nil) {
         Report([NSString stringWithFormat:@"pad chords: %@", failure]);
