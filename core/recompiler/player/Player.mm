@@ -1470,6 +1470,7 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
     if (self.menuWindow) [windows addObject:self.menuWindow];
     if (self.diagnostics.window) [windows addObject:self.diagnostics.window];
     if (self.gearMenu.window) [windows addObject:self.gearMenu.window];
+    if (self.adjustWindow) [windows addObject:self.adjustWindow];
     return windows;
 }
 
@@ -1608,11 +1609,86 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
             });
         }]];
     }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"调整画面" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
+        [weakSelf closeMenu];
+        [weakSelf beginViewportAdjust];
+    }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"完成" style:UIAlertActionStyleCancel handler:^(UIAlertAction*) {
         [weakSelf closeMenu];
     }]];
     self.menuWindow.hidden = NO;
     [self.menuWindow.rootViewController presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)beginViewportAdjust {
+    if (self.game == nil || self.adjusting) return;
+    self.previewMode = [self displayMode];
+    self.previewZoom = [self displayZoom];
+    self.previewOffset = [self displayOffset];
+    self.pinching = NO;
+    RxViewportAdjustController* controller = [[RxViewportAdjustController alloc] init];
+    __weak RxPlayerDelegate* weakSelf = self;
+    controller.dragged = ^(double dx, double dy) { [weakSelf dragPreviewX:dx y:dy]; };
+    controller.zoomed = ^(double factor) { [weakSelf scalePreview:factor]; };
+    controller.zoomEnded = ^{ [weakSelf snapPreview]; };
+    controller.finished = ^{ [weakSelf finishViewportAdjust]; };
+    controller.reset = ^{ [weakSelf resetViewportPreview]; };
+    self.adjustController = controller;
+    UIWindowScene* scene = [self gameWindow].windowScene ?: ActiveWindowScene();
+    UIWindow* window = scene ? [[UIWindow alloc] initWithWindowScene:scene] : [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    window.windowLevel = UIWindowLevelNormal + 2;
+    window.rootViewController = controller;
+    window.tintColor = AccentColor();
+    self.adjustWindow = window;
+    self.adjusting = YES;
+    [self applyDisplay];
+    window.hidden = NO;
+    Report(@"viewport adjust opened");
+}
+
+- (void)dragPreviewX:(double)dx y:(double)dy {
+    const auto layout = ViewportLayoutFor(self.previewMode, self.previewZoom, self.previewOffset, self.displayParent.bounds.size);
+    self.previewOffset = rx::player::NormalizeOffset({layout.shift.x + dx, layout.shift.y + dy}, layout.slack);
+    [self applyDisplay];
+}
+
+- (void)scalePreview:(double)factor {
+    if (!self.pinching) {
+        const CGSize size = self.displayParent.bounds.size;
+        const auto scale = rx::player::ComputeDisplayScale(self.previewMode, self.previewZoom, size.width, size.height);
+        self.pinchBase = rx::player::ClampZoom(self.previewMode == rx::player::DisplayMode::Zoom ? self.previewZoom : std::max(scale.x, scale.y));
+        self.pinching = YES;
+    }
+    self.previewMode = rx::player::DisplayMode::Zoom;
+    self.previewZoom = rx::player::ClampZoom(self.pinchBase * factor);
+    [self applyDisplay];
+}
+
+- (void)snapPreview {
+    self.pinching = NO;
+    self.previewZoom = rx::player::SnapZoom(self.previewZoom);
+    [self applyDisplay];
+}
+
+- (void)resetViewportPreview {
+    self.pinching = NO;
+    self.previewMode = rx::player::DisplayMode::Fit;
+    self.previewZoom = rx::player::DefaultZoom;
+    self.previewOffset = {};
+    [self applyDisplay];
+}
+
+- (void)finishViewportAdjust {
+    if (!self.adjusting) return;
+    const auto mode = self.previewMode;
+    const double zoom = rx::player::SnapZoom(self.previewZoom);
+    const auto offset = self.previewOffset;
+    self.adjusting = NO;
+    self.adjustWindow.hidden = YES;
+    self.adjustWindow = nil;
+    self.adjustController = nil;
+    [self saveDisplayMode:mode zoom:zoom offset:offset];
+    Report([NSString stringWithFormat:@"viewport adjust finished: %@, offset %.2f %.2f", DisplayTitle(mode, zoom), offset.x, offset.y]);
 }
 
 - (void)showStarting:(RxGame*)game {
@@ -1661,7 +1737,7 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
 }
 
 - (void)watchWindow:(UIWindow*)window {
-    if (window == self.menuWindow || window == self.diagnostics.window || window == self.gearMenu.window ||
+    if (window == self.menuWindow || window == self.diagnostics.window || window == self.gearMenu.window || window == self.adjustWindow ||
         [self.watchedWindows containsObject:window]) return;
     [self.watchedWindows addObject:window];
     UITapGestureRecognizer* tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(showMenu:)];
@@ -1678,7 +1754,7 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
 }
 
 - (void)showMenu:(UITapGestureRecognizer*)tap {
-    if (tap.state != UIGestureRecognizerStateEnded || (self.menuWindow != nil && !self.menuWindow.hidden)) return;
+    if (tap.state != UIGestureRecognizerStateEnded || self.adjusting || (self.menuWindow != nil && !self.menuWindow.hidden)) return;
     UIWindowScene* scene = tap.view.window.windowScene ?: self.window.windowScene;
     self.menuWindow = [self menuWindowInScene:scene];
     self.menuWindow.hidden = NO;
@@ -1742,7 +1818,7 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
 }
 
 - (void)openGearMenu {
-    if (self.game == nil || self.gearMenu.window == nil || (self.menuWindow != nil && !self.menuWindow.hidden)) return;
+    if (self.game == nil || self.adjusting || self.gearMenu.window == nil || (self.menuWindow != nil && !self.menuWindow.hidden)) return;
     [self.gearMenu wake];
     self.menuWindow = [self menuWindowInScene:self.gearMenu.window.windowScene ?: self.window.windowScene];
     self.menuWindow.hidden = NO;
