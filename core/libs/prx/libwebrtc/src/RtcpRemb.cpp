@@ -71,6 +71,16 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
+template <typename T> T GuestFunction(T function) {
+#if defined(APS5_RX_GUEST)
+    return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function));
+#else
+    return function;
+#endif
+}
 #include <stdexcept>
 
 namespace {
@@ -111,7 +121,7 @@ std::size_t APS5_VABI RembBlockLength_nid_no_patch(const WebRtcRtcpRemb* remb) {
 
 std::size_t BlockLength(const WebRtcRtcpRemb* remb) {
     using Function = std::size_t (APS5_VABI*)(const WebRtcRtcpRemb*);
-    return reinterpret_cast<Function>(static_cast<void* const*>(const_cast<void*>(remb->vtable))[BlockLengthSlot])(remb);
+    return GuestFunction(reinterpret_cast<Function>(static_cast<void* const*>(const_cast<void*>(remb->vtable))[BlockLengthSlot]))(remb);
 }
 
 bool APS5_VABI RembCreate_nid_no_patch(const WebRtcRtcpRemb* remb, std::uint8_t* packet, std::size_t* index, std::size_t maxLength, void* function, PacketReady call) {

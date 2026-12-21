@@ -62,6 +62,16 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
+template <typename T> T GuestFunction(T function) {
+#if defined(APS5_RX_GUEST)
+    return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function));
+#else
+    return function;
+#endif
+}
 #include <cstdlib>
 #include <limits>
 #include <stdexcept>
@@ -196,7 +206,7 @@ const void* ResolveSlot(const void* object, std::size_t slot) {
 template<typename TResult>
 TResult Call(const void* object, std::size_t slot) {
     const void* entry = ResolveSlot(object, slot);
-    return reinterpret_cast<TResult (APS5_VABI*)(const void*)>(const_cast<void*>(entry))(object);
+    return GuestFunction(reinterpret_cast<TResult (APS5_VABI*)(const void*)>(const_cast<void*>(entry)))(object);
 }
 
 bool AddSignedOffset(std::uintptr_t base, std::int64_t delta, std::uintptr_t& out) {
@@ -248,7 +258,7 @@ struct Reference {
         if (!object) return;
         try {
             const void* entry = ResolveSlot(object, ReleaseSlot);
-            reinterpret_cast<std::int32_t (APS5_VABI*)(const void*)>(const_cast<void*>(entry))(object);
+            GuestFunction(reinterpret_cast<std::int32_t (APS5_VABI*)(const void*)>(const_cast<void*>(entry)))(object);
         } catch (...) {
         }
     }
@@ -273,7 +283,7 @@ void** APS5_VABI _ZN6webrtc16VideoFrameBuffer12CropAndScaleEiiiiii_nid_postfix(
     if (cropWidth <= 0 || cropWidth > MaximumCropDimension || rows == 0 || rows > MaximumCropDimension)
         throw std::invalid_argument("VideoFrameBuffer::CropAndScale requires a crop size the scaler accepts");
     Reference source;
-    reinterpret_cast<ToI420>(const_cast<void*>(toI420Entry))(&source.object, buffer);
+    GuestFunction(reinterpret_cast<ToI420>(const_cast<void*>(toI420Entry)))(&source.object, buffer);
     if (!source.object) throw std::invalid_argument("VideoFrameBuffer::CropAndScale requires a buffer that converts to I420");
     const std::int64_t sourceWidth = Call<std::int32_t>(source.object, WidthSlot);
     const std::int64_t sourceHeight = Call<std::int32_t>(source.object, HeightSlot);
