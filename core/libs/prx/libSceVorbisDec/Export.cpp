@@ -1,6 +1,7 @@
 #include "prx/libSceVorbisDec/include/Api.hpp"
 #include "prx/libSceVorbisDec/include/GuestVorbisFile.hpp"
 #include "prx/libc/include/General.hpp"
+#include "rx/Bridge.hpp"
 
 #include <vorbis/vorbisfile.h>
 
@@ -16,6 +17,12 @@
 #include <vector>
 
 using namespace VorbisDec;
+
+#if defined(APS5_RX_GUEST)
+template <typename T> T GuestFunction(T function) { return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function)); }
+#else
+template <typename T> T GuestFunction(T function) { return function; }
+#endif
 
 extern "C" {
 int anyps5_ov_test_open64(OggVorbis_File* vf, ogg_int64_t (*tell64)(void*));
@@ -143,6 +150,10 @@ int APS5_VABI sceVorbisDecOpenCallbacks(void* datasource, void* vf, const char* 
     auto handle = std::make_unique<Handle>();
     handle->datasource = datasource;
     handle->callbacks = callbacks;
+    handle->callbacks.read_func = GuestFunction(handle->callbacks.read_func);
+    handle->callbacks.seek_func = GuestFunction(handle->callbacks.seek_func);
+    handle->callbacks.close_func = GuestFunction(handle->callbacks.close_func);
+    handle->callbacks.tell_func = GuestFunction(handle->callbacks.tell_func);
     const ov_callbacks host{
         callbacks.read_func ? ReadSource : nullptr,
         callbacks.seek_func ? SeekSource : nullptr,

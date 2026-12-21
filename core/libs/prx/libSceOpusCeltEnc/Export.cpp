@@ -77,7 +77,7 @@ int encoderError(std::uint32_t offset) {
 
 std::uint32_t guestStateWord(const void* state, std::size_t offset) {
     std::uint32_t word = 0;
-    if (!GuestCopyIn_nid_no_patch(&word, static_cast<const std::uint8_t*>(state) + offset, sizeof word)) throw std::runtime_error("OpusCeltEnc: unreadable state");
+    if (!GuestCopyIn_nid_no_patch(&word, static_cast<const std::uint8_t*>(state) + offset, sizeof word)) return 0;
     return word;
 }
 
@@ -109,7 +109,7 @@ int multistreamCreateError(const void* state, int sampleRate, int streams, int c
     const std::uint32_t channels = streamCount + coupledCount;
     if (channels > maximumStreams) return encoderError(codes.channelsErrorOffset);
     std::array<std::uint8_t, maximumStreams> entries{};
-    if (!GuestCopyIn_nid_no_patch(entries.data(), mapping, channels)) throw std::runtime_error("OpusCeltEnc: unreadable channel mapping");
+    if (!GuestCopyIn_nid_no_patch(entries.data(), mapping, channels)) return encoderError(mappingErrorOffset);
     for (std::uint32_t channel = 0; channel < channels; ++channel)
         if (std::count(entries.begin(), entries.begin() + channels, channel) != 1) return encoderError(mappingErrorOffset);
     if (application != OPUS_APPLICATION_RESTRICTED_LOWDELAY) return encoderError(codes.applicationErrorOffset);
@@ -192,8 +192,8 @@ int APS5_VABI sceOpusCeltEncGetAjmContext(const OpusCeltEncoder* state, std::uin
     if (state == nullptr) return encoderError(codes.nullErrorOffset);
     if (context == nullptr) return 0;
     std::uint32_t value = 0;
-    if (!GuestCopyIn_nid_no_patch(&value, reinterpret_cast<const std::uint8_t*>(state) + 0xD4, sizeof(value))) throw std::runtime_error("OpusCeltEnc: unreadable AJM context");
-    if (!GuestCopyOut_nid_no_patch(context, &value, sizeof(value))) throw std::runtime_error("OpusCeltEnc: unwritable AJM context");
+    if (!GuestCopyIn_nid_no_patch(&value, reinterpret_cast<const std::uint8_t*>(state) + 0xD4, sizeof(value))) return encoderError(codes.destroyStateErrorOffset);
+    if (!GuestCopyOut_nid_no_patch(context, &value, sizeof(value))) return encoderError(codes.nullErrorOffset);
     return 0;
 }
 

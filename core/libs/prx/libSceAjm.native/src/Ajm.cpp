@@ -829,7 +829,9 @@ SidebandFormat CurrentFormat(const Instance& instance) {
         return {instance.aacChannels, ChannelMask(instance.aacChannels), instance.aacSampleRate, PcmEncoding(instance), instance.aacBitrate, 0};
     case CODEC_PCM: return {instance.pcmChannels, ChannelMask(instance.pcmChannels), instance.pcmSampleRate, PcmEncoding(instance), 0, 0};
     case CODEC_SRC: return {instance.srcChannels, ChannelMask(instance.srcChannels), instance.srcOutputRate, PcmEncoding(instance), 0, 0};
-    default: throw std::runtime_error("AJM: the format of codec " + std::to_string(instance.codec) + " is not implemented");
+    default:
+        AJM_TRACE("[ajm] format of codec %u is not implemented\n", static_cast<unsigned>(instance.codec));
+        return SidebandFormat{};
     }
 }
 
@@ -1148,7 +1150,11 @@ void RunMp3(Instance& instance, const JobHeader& job, const AjmBuffer* inputs, c
     const JobInput input(job, inputs);
     PcmOutputs pcmOutputs(outputs, job.outputCount);
     const auto encoding = PcmEncoding(instance);
-    if (encoding > 2) throw std::runtime_error("AJM MP3: PCM encoding " + std::to_string(encoding) + " is not implemented");
+    if (encoding > 2) {
+        AJM_TRACE("[ajm] instance %u mp3 run with PCM encoding %u is not implemented\n", job.instance, static_cast<unsigned>(encoding));
+        WriteResult(job.sideband, job.sidebandSize, AJM_RESULT_INVALID_PARAMETER);
+        return;
+    }
     const std::size_t sampleBytes = encoding == 0 ? sizeof(std::int16_t) : sizeof(std::int32_t);
     std::unique_ptr<AVPacket, void (*)(AVPacket*)> packet(av_packet_alloc(), [](AVPacket* p) { av_packet_free(&p); });
     std::unique_ptr<AVFrame, void (*)(AVFrame*)> decoded(av_frame_alloc(), [](AVFrame* f) { av_frame_free(&f); });
@@ -1394,7 +1400,11 @@ void OpenOpusFromPacket(Instance& instance, const std::uint8_t* data, std::size_
 void RunPcm(Instance& instance, const JobHeader& job, const AjmBuffer* inputs, const AjmBuffer* outputs) {
     if (job.flags & ~SIDEBAND_STREAM) NotImplemented_nid_no_patch("AJM codec 23 run with flags other than SIDEBAND_STREAM");
     const auto encoding = PcmEncoding(instance);
-    if (encoding > 2) throw std::runtime_error("AJM codec 23: PCM encoding " + std::to_string(encoding) + " is not implemented");
+    if (encoding > 2) {
+        AJM_TRACE("[ajm] instance %u codec 23 run with PCM encoding %u is not implemented\n", job.instance, static_cast<unsigned>(encoding));
+        WriteResult(job.sideband, job.sidebandSize, AJM_RESULT_INVALID_PARAMETER);
+        return;
+    }
     if (instance.resampler.change != 0.0f) NotImplemented_nid_no_patch("AJM codec 23 run with a resample ratio change per sample");
     if (instance.gapless.totalSamples != 0 || instance.gapless.skipSamples != 0) NotImplemented_nid_no_patch("AJM codec 23 run with gapless decode counts");
     if (instance.pcmResampled) NotImplemented_nid_no_patch("AJM codec 23 run after a resampled run without an initialize or context clear in between");
@@ -1435,7 +1445,11 @@ void RunOpus(Instance& instance, const JobHeader& job, const AjmBuffer* inputs, 
     const JobInput input(job, inputs);
     PcmOutputs pcmOutputs(outputs, job.outputCount);
     const auto encoding = PcmEncoding(instance);
-    if (encoding > 2) throw std::runtime_error("AJM Opus: PCM encoding " + std::to_string(encoding) + " is not implemented");
+    if (encoding > 2) {
+        AJM_TRACE("[ajm] instance %u opus run with PCM encoding %u is not implemented\n", job.instance, static_cast<unsigned>(encoding));
+        WriteResult(job.sideband, job.sidebandSize, AJM_RESULT_INVALID_PARAMETER);
+        return;
+    }
     const std::size_t sampleBytes = encoding == 0 ? sizeof(std::int16_t) : sizeof(std::int32_t);
     std::unique_ptr<AVPacket, void (*)(AVPacket*)> packet(av_packet_alloc(), [](AVPacket* p) { av_packet_free(&p); });
     std::unique_ptr<AVFrame, void (*)(AVFrame*)> decoded(av_frame_alloc(), [](AVFrame* f) { av_frame_free(&f); });
@@ -1602,7 +1616,7 @@ std::int32_t InitializeAac(Instance& instance, const std::uint8_t* parameters, s
     if (config != M4AAC_CONFIG_ADTS && config != M4AAC_CONFIG_RAW) return AJM_RESULT_INVALID_PARAMETER;
     if (config == M4AAC_CONFIG_RAW && frequencyIndex >= 12) return AJM_RESULT_INVALID_PARAMETER;
     const std::uint32_t rawChannels = AacRawChannels(instance);
-    if (config == M4AAC_CONFIG_RAW && (rawChannels < 1 || rawChannels > 6)) throw std::runtime_error("AJM M4AAC: raw initialization of an instance created for " + std::to_string(rawChannels) + " channels is not implemented (only 1 through 6)");
+    if (config == M4AAC_CONFIG_RAW && (rawChannels < 1 || rawChannels > 6)) return AJM_RESULT_INVALID_PARAMETER;
     instance.aacConfig = config;
     instance.aacFrequencyIndex = frequencyIndex;
     OpenAac(instance);
@@ -1658,25 +1672,36 @@ bool AacLayoutImplemented(const AVChannelLayout& layout) {
     return av_channel_layout_compare(&layout, &mono) == 0 || av_channel_layout_compare(&layout, &stereo) == 0 || av_channel_layout_compare(&layout, &three) == 0 || av_channel_layout_compare(&layout, &four) == 0 || av_channel_layout_compare(&layout, &five) == 0 || av_channel_layout_compare(&layout, &surround) == 0;
 }
 
-std::size_t AdtsFrameBytes(const Instance& instance, const std::uint8_t* data) {
+bool AdtsFrameBytes(const Instance& instance, const std::uint8_t* data, std::size_t& frameBytes) {
     AdtsHeader header{};
-    if (!ParseAdtsHeader(data, header)) throw std::runtime_error("AJM M4AAC: the input at the consumed offset is not an ADTS frame header (resynchronization is not implemented)");
-    if (header.profile != 1) throw std::runtime_error("AJM M4AAC: ADTS profile " + std::to_string(header.profile) + " is not implemented (only AAC LC)");
-    if (header.rawBlocks != 0) throw std::runtime_error("AJM M4AAC: ADTS frames with more than one raw data block are not implemented");
-    if (header.frequencyIndex >= 12) throw std::runtime_error("AJM M4AAC: ADTS sampling frequency index " + std::to_string(header.frequencyIndex) + " is not implemented");
-    if (header.channelConfig < 1 || header.channelConfig > 6) throw std::runtime_error("AJM M4AAC: ADTS channel configuration " + std::to_string(header.channelConfig) + " is not implemented (only 1 through 6)");
+    if (!ParseAdtsHeader(data, header) || header.profile != 1 || header.rawBlocks != 0 || header.frequencyIndex >= 12 || header.channelConfig < 1 || header.channelConfig > 6) {
+        AJM_TRACE("[ajm] m4aac adts header at the consumed offset is not an implemented AAC LC frame\n");
+        return false;
+    }
     const std::uint32_t limit = InstanceChannels(instance);
-    if (limit != 0 && header.channelConfig > limit) throw std::runtime_error("AJM M4AAC: an ADTS stream of " + std::to_string(header.channelConfig) + " channels on an instance created for " + std::to_string(limit) + " is not implemented");
-    return header.frameBytes;
+    if (limit != 0 && header.channelConfig > limit) {
+        AJM_TRACE("[ajm] m4aac adts stream of %u channels on an instance created for %u channels is not implemented\n", static_cast<unsigned>(header.channelConfig), static_cast<unsigned>(limit));
+        return false;
+    }
+    frameBytes = header.frameBytes;
+    return true;
 }
 
 void RunAac(Instance& instance, const JobHeader& job, const AjmBuffer* inputs, const AjmBuffer* outputs) {
     const bool raw = instance.aacConfig == M4AAC_CONFIG_RAW;
-    if (raw && (job.flags & RUN_MULTIPLE_FRAMES)) throw std::runtime_error("AJM M4AAC: RUN_MULTIPLE_FRAMES on raw input is not implemented (a raw access unit carries no length)");
+    if (raw && (job.flags & RUN_MULTIPLE_FRAMES)) {
+        AJM_TRACE("[ajm] instance %u m4aac run with RUN_MULTIPLE_FRAMES on raw input is not implemented\n", job.instance);
+        WriteResult(job.sideband, job.sidebandSize, AJM_RESULT_INVALID_PARAMETER);
+        return;
+    }
     const JobInput input(job, inputs);
     PcmOutputs pcmOutputs(outputs, job.outputCount);
     const auto encoding = PcmEncoding(instance);
-    if (encoding > 2) throw std::runtime_error("AJM M4AAC: PCM encoding " + std::to_string(encoding) + " is not implemented");
+    if (encoding > 2) {
+        AJM_TRACE("[ajm] instance %u m4aac run with PCM encoding %u is not implemented\n", job.instance, static_cast<unsigned>(encoding));
+        WriteResult(job.sideband, job.sidebandSize, AJM_RESULT_INVALID_PARAMETER);
+        return;
+    }
     if (job.flags & SIDEBAND_FORMAT) {
         static_cast<void>(CurrentFormat(instance));
         if (raw && !input.empty() && (AacRawChannels(instance) == 3 || AacRawChannels(instance) == 5)) NotImplemented_nid_no_patch("AJM M4AAC format with an unknown three- or five-channel speaker mask");
@@ -1709,7 +1734,11 @@ void RunAac(Instance& instance, const JobHeader& job, const AjmBuffer* inputs, c
         }
         std::array<std::uint8_t, ADTS_HEADER_BYTES> header{};
         if (!raw) input.Copy(consumed, header.data(), header.size());
-        const std::size_t frameBytes = raw ? available : AdtsFrameBytes(instance, header.data());
+        std::size_t frameBytes = available;
+        if (!raw && !AdtsFrameBytes(instance, header.data(), frameBytes)) {
+            result |= AJM_RESULT_INVALID_DATA | AJM_RESULT_FATAL;
+            break;
+        }
         if (available < frameBytes) {
             result |= AJM_RESULT_PARTIAL_INPUT;
             break;
@@ -1726,11 +1755,12 @@ void RunAac(Instance& instance, const JobHeader& job, const AjmBuffer* inputs, c
         int status = avcodec_send_packet(instance.aac, packet.get());
         std::size_t received = 0;
         while (status >= 0 && (status = avcodec_receive_frame(instance.aac, decoded.get())) == 0) {
-            if (++received > 1) throw std::runtime_error("AJM M4AAC: one input frame decoded to more than one output frame (raw input holding several access units is not implemented)");
-            const auto format = static_cast<AVSampleFormat>(decoded->format);
-            if (format != AV_SAMPLE_FMT_FLTP) throw std::runtime_error("AJM M4AAC: FFmpeg sample format " + std::to_string(decoded->format) + " is not converted");
-            if (!AacLayoutImplemented(decoded->ch_layout)) throw std::runtime_error("AJM M4AAC: decoded channel layout is not implemented");
+            ++received;
             const bool heaac = instance.aac->profile == AV_PROFILE_AAC_HE || instance.aac->profile == AV_PROFILE_AAC_HE_V2;
+            if (received > 1 || decoded->format != AV_SAMPLE_FMT_FLTP || !AacLayoutImplemented(decoded->ch_layout) || (heaac && (instance.flags & M4AAC_ENABLE_SBR_DECODE) == 0)) {
+                result |= AJM_RESULT_INVALID_DATA;
+                break;
+            }
             if (heaac && (instance.flags & M4AAC_ENABLE_SBR_DECODE) == 0) throw std::runtime_error("AJM M4AAC: an HE-AAC (SBR or PS) stream on an instance without ENABLE_SBR_DECODE is not implemented");
             const auto channels = static_cast<std::size_t>(decoded->ch_layout.nb_channels);
             const auto samples = static_cast<std::size_t>(decoded->nb_samples);
@@ -2049,7 +2079,8 @@ void Execute(const JobHeader& job, const AjmBuffer* inputs, const AjmBuffer* out
             AJM_TRACE("[ajm] instance %u run before initialize\n", job.instance);
             WriteResult(job.sideband, job.sidebandSize, AJM_RESULT_NOT_INITIALIZED);
         } else if (instance->codec != CODEC_AT9 && instance->codec != CODEC_MP3 && instance->codec != CODEC_M4AAC && instance->codec != CODEC_SRC && instance->codec != CODEC_PCM && instance->codec != CODEC_OPUS) {
-            throw std::runtime_error("AJM: decoding codec " + std::to_string(instance->codec) + " is not implemented");
+            AJM_TRACE("[ajm] instance %u run of codec %u is not implemented\n", job.instance, static_cast<unsigned>(instance->codec));
+            WriteResult(job.sideband, job.sidebandSize, AJM_RESULT_INVALID_PARAMETER);
         } else if ((job.flags & RUN_GET_CODEC_INFO) && (job.flags & RUN_MULTIPLE_FRAMES)) {
             NotImplemented_nid_no_patch("AJM run job with both RUN_GET_CODEC_INFO and RUN_MULTIPLE_FRAMES (sideband order)");
         } else if ((job.flags & RUN_GET_CODEC_INFO) && instance->codec != CODEC_AT9 && instance->codec != CODEC_M4AAC) {

@@ -115,28 +115,34 @@ Context* toContext(void* handle, Context* copied = nullptr) {
     return context;
 }
 
-std::uint16_t toColorSpace(Decoder::Png::ColorType colorType) {
+bool toColorSpace(Decoder::Png::ColorType colorType, std::uint16_t& colorSpace) {
     switch (colorType) {
     case Decoder::Png::ColorType::Grayscale:
-        return COLOR_SPACE_GRAYSCALE;
+        colorSpace = COLOR_SPACE_GRAYSCALE;
+        return true;
     case Decoder::Png::ColorType::Rgb:
-        return COLOR_SPACE_RGB;
+        colorSpace = COLOR_SPACE_RGB;
+        return true;
     case Decoder::Png::ColorType::Palette:
-        return COLOR_SPACE_CLUT;
+        colorSpace = COLOR_SPACE_CLUT;
+        return true;
     case Decoder::Png::ColorType::GrayscaleAlpha:
-        return COLOR_SPACE_GRAYSCALE_ALPHA;
+        colorSpace = COLOR_SPACE_GRAYSCALE_ALPHA;
+        return true;
     case Decoder::Png::ColorType::Rgba:
-        return COLOR_SPACE_RGBA;
+        colorSpace = COLOR_SPACE_RGBA;
+        return true;
     }
-    throw std::runtime_error("libScePngDec: unknown PNG color type");
+    return false;
 }
 
-void fillImageInfo(const Decoder::Png::Header& header, PngDecImageInfo* info) {
+bool fillImageInfo(const Decoder::Png::Header& header, PngDecImageInfo* info) {
+    if (!toColorSpace(header.colorType, info->color_space)) return false;
     info->image_width = header.width;
     info->image_height = header.height;
-    info->color_space = toColorSpace(header.colorType);
     info->bit_depth = header.bitDepth;
     info->image_flag = (header.interlaced ? IMAGE_FLAG_ADAM7_INTERLACE : 0) | (header.hasTransparency ? IMAGE_FLAG_TRNS_CHUNK_EXIST : 0);
+    return true;
 }
 
 bool hasAlpha(const Decoder::Png::Header& header) {
@@ -418,10 +424,9 @@ std::unordered_map<const Context*, std::shared_ptr<InputStream>> streams;
 
 class StreamUse {
 public:
-    explicit StreamUse(std::shared_ptr<InputStream> stream) : stream(std::move(stream)) {
-        if (this->stream->busy.exchange(true)) throw std::runtime_error("scePngDecDecodeWithInputControl: a call on a handle whose input stream another call is still reading is not implemented");
-    }
-    ~StreamUse() { stream->busy = false; }
+    explicit StreamUse(std::shared_ptr<InputStream> stream) : stream(std::move(stream)) { acquired = !this->stream->busy.exchange(true); }
+    ~StreamUse() { if (acquired) stream->busy = false; }
+    bool acquired = true;
     StreamUse(const StreamUse&) = delete;
     StreamUse& operator=(const StreamUse&) = delete;
     InputStream& operator*() const { return *stream; }
@@ -669,7 +674,7 @@ std::int32_t decodePngBytes(const Context& context, const PngDecDecodeParam& par
     if (!header) return SCE_PNG_DEC_ERROR_INVALID_DATA;
     if (imageInfo) {
         PngDecImageInfo localInfo{};
-        fillImageInfo(*header, &localInfo);
+        if (!fillImageInfo(*header, &localInfo)) return SCE_PNG_DEC_ERROR_INVALID_DATA;
         if (!CopyOutPreservingErrno(imageInfo, &localInfo, sizeof(localInfo))) return SCE_PNG_DEC_ERROR_INVALID_ADDR;
     }
     const bool packedDimensions = header->width <= MAX_PACKED_DIMENSION && header->height <= MAX_PACKED_DIMENSION;
@@ -799,7 +804,7 @@ int32_t APS5_VABI scePngDecParseHeader(const PngDecParseParam* param, PngDecImag
     const std::optional<Decoder::Png::Header> header = Decoder::Png::ParseHeader(scan.png);
     if (!header) return SCE_PNG_DEC_ERROR_INVALID_DATA;
     PngDecImageInfo localInfo{};
-    fillImageInfo(*header, &localInfo);
+    if (!fillImageInfo(*header, &localInfo)) return SCE_PNG_DEC_ERROR_INVALID_DATA;
     if (!CopyOutPreservingErrno(imageInfo, &localInfo, sizeof(localInfo))) return SCE_PNG_DEC_ERROR_INVALID_ADDR;
     return 0;
 }
@@ -830,6 +835,7 @@ int32_t APS5_VABI scePngDecDecodeWithInputControl(void* handle, const PngDecInpu
             streams[context] = stream;
         }
         const StreamUse use(stream);
+        if (!use.acquired) return SCE_PNG_DEC_ERROR_INVALID_PARAM;
         while (!headerAvailable(*use) && (*use).status == 0) pull(*use, PARSE_BLOCK_SIZE);
         if ((*use).status < 0) return (*use).status;
         const ChunkScan scan = scanChunks((*use).data);
@@ -837,7 +843,7 @@ int32_t APS5_VABI scePngDecDecodeWithInputControl(void* handle, const PngDecInpu
         const std::optional<Decoder::Png::Header> header = Decoder::Png::ParseHeader(scan.png);
         if (!header) return SCE_PNG_DEC_ERROR_INVALID_DATA;
         PngDecImageInfo localInfo{};
-        fillImageInfo(*header, &localInfo);
+        if (!fillImageInfo(*header, &localInfo)) return SCE_PNG_DEC_ERROR_INVALID_DATA;
         if (!CopyOutPreservingErrno(imageInfo, &localInfo, sizeof(localInfo))) return SCE_PNG_DEC_ERROR_INVALID_ADDR;
         return 0;
     }
@@ -848,8 +854,9 @@ int32_t APS5_VABI scePngDecDecodeWithInputControl(void* handle, const PngDecInpu
         && localParam.pixel_format != PIXEL_FORMAT_CLUT) return SCE_PNG_DEC_ERROR_INVALID_PARAM;
     if (localParam.alpha_value > 0xFF) return SCE_PNG_DEC_ERROR_INVALID_PARAM;
     const std::shared_ptr<InputStream> stream = findStream(context);
-    if (!stream) throw std::runtime_error("scePngDecDecodeWithInputControl: decoding without a parsed header is not implemented");
+    if (!stream) return SCE_PNG_DEC_ERROR_INVALID_PARAM;
     const StreamUse use(stream);
+    if (!use.acquired) return SCE_PNG_DEC_ERROR_INVALID_PARAM;
     pullImage(*use);
     if ((*use).status < 0) return (*use).status;
     if ((*use).data.empty()) return SCE_PNG_DEC_ERROR_INVALID_SIZE;

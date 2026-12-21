@@ -6,6 +6,7 @@
 #include <mutex>
 #include "SceTypes.hpp"
 #include "prx/libc/include/General.hpp"
+#include "rx/Bridge.hpp"
 
 namespace {
 
@@ -74,7 +75,11 @@ int APS5_VABI sceVideoDecoderArbitrationEnable(std::uint64_t reserved, void* cal
     if (reserved != 0 || callback == nullptr) return SCE_VIDEO_DECODER_ARBITRATION_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_callback != nullptr) return SCE_VIDEO_DECODER_ARBITRATION_ERROR_INVALID_STATE;
+#if defined(APS5_RX_GUEST)
+    g_callback = reinterpret_cast<void*>(rx::GuestCallable<DecoderCallbackFn>(reinterpret_cast<std::uint64_t>(callback)));
+#else
     g_callback = callback;
+#endif
     const int rc = sceVideoArbitrationEnable(0, reinterpret_cast<void*>(&DecoderArbitrationTrampoline));
     if (rc != 0) {
         g_callback = nullptr;
