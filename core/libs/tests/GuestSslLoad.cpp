@@ -78,7 +78,7 @@ void Lifecycle() {
     Check(sceSslGetCaList(other, &empty) == NotFound, "CA escaped its context");
     CheckCaListPadding(empty);
     auto foreign = handles;
-    Throws([&] { sceSslFreeCaList(other, &foreign); });
+    Check(sceSslFreeCaList(other, &foreign) == static_cast<int>(0x8095177A), "a foreign CA list was accepted by another context");
     Check(sceSslUnloadCert(id) == 0, "unload failed");
     Check(sceSslGetCaList(id, &empty) == NotFound && !empty.certs && !empty.num, "unload retained active CA");
     CheckCaListPadding(empty);
@@ -88,7 +88,7 @@ void Lifecycle() {
     CheckCaListPadding(handles);
     Check(sceSslFreeCaCerts(id, &bytes) == 0 && !bytes.certs && !bytes.pool && !bytes.num, "encoded snapshot release failed");
     Check(Stats(id).currentInuseSize == 0, "certificate allocation leaked after release");
-    Throws([&] { sceSslFreeCaList(id, &foreign); });
+    Check(sceSslFreeCaList(id, &foreign) == static_cast<int>(0x8095177A), "a foreign CA list was accepted");
     Check(sceSslTerm_nid_postfix(id) == 0 && sceSslTerm_nid_postfix(other) == 0, "term failed");
 }
 
@@ -132,7 +132,7 @@ void AtomicFailures() {
     const auto before = Stats(id).currentInuseSize;
     auto bad = Data("not a certificate");
     SceSsl::Data* mixed[]{&der, &bad};
-    Throws([&] { sceSslLoadCert(id, 2, mixed, nullptr, nullptr); });
+    Check(sceSslLoadCert(id, 2, mixed, nullptr, nullptr) == static_cast<int>(0x8095F00A), "a malformed CA in the list was accepted");
     Check(Stats(id).currentInuseSize == before, "failed chain changed live allocation");
     SceSsl::CaCerts bytes{};
     Check(sceSslGetCaCerts(id, &bytes) == 0, "CA vanished after failure");
@@ -141,13 +141,13 @@ void AtomicFailures() {
     Check(sceSslLoadCert(id, -1, nullptr, nullptr, nullptr) == 0, "negative CA count was not ignored");
     Check(sceSslLoadCert(id, 1, nullptr, nullptr, nullptr) == 0, "null CA list was not ignored");
     SceSsl::Data* absent = nullptr;
-    Throws([&] { sceSslLoadCert(id, 1, &absent, nullptr, nullptr); });
+    Check(sceSslLoadCert(id, 1, &absent, nullptr, nullptr) == static_cast<int>(0x8095F007), "a missing CA descriptor was accepted");
 
     Check(Stats(id).currentInuseSize == before, "argument failure changed retained CA");
     Check(sceSslTerm_nid_postfix(id) == 0, "term failed");
     Check(sceSslLoadCert(id, 1, &pointer, nullptr, nullptr) == InvalidId, "invalid load context error mismatch");
     const int tiny = sceSslInit_nid_postfix(32);
-    Throws([&] { sceSslLoadCert(tiny, 1, &pointer, nullptr, nullptr); });
+    Check(sceSslLoadCert(tiny, 1, &pointer, nullptr, nullptr) == static_cast<int>(0x809517D5), "a pool exhaustion did not report out of memory");
     Check(Stats(tiny).currentInuseSize == 0, "failed small-pool load leaked");
     Check(sceSslTerm_nid_postfix(tiny) == 0, "small-pool term failed");
 }
@@ -200,11 +200,11 @@ void CertificateReaders() {
     Check(sceSslGetSerialNumber(id, cert, serialData, &serialLen) == 0, "get serial failed");
     Check(serialLen == sizeof(serialData) && serialData[3] == 0, "a large enough serial buffer changed the caller's length");
     Check(serialData[0] == 0x00 && serialData[1] == 0x80 && serialData[2] == 0xa1, "serial bytes mismatch");
-    Throws([&] { sceSslGetSerialNumber(id, cert, serialData, nullptr); });
+    Check(sceSslGetSerialNumber(id, cert, serialData, nullptr) == static_cast<int>(0x8095177a), "null serial length pointer error mismatch");
     Check(sceSslGetSerialNumber(id, cert, nullptr, nullptr) == 0, "empty serial query failed");
     Check(sceSslGetSerialNumber(id, nullptr, serialData, &serialLen) == static_cast<int>(0x8095f007), "null certificate error mismatch");
     void* fake = &serialLen;
-    Throws([&] { sceSslGetSerialNumber(id, fake, serialData, &serialLen); });
+    Check(sceSslGetSerialNumber(id, fake, serialData, &serialLen) == static_cast<int>(0x8095F00A), "an unknown certificate was accepted by the serial query");
     Check(sceSslGetSerialNumber(9999, cert, serialData, &serialLen) == InvalidId, "unknown context error mismatch");
 
     void* subject = sceSslGetSubjectName(id, cert);
@@ -214,15 +214,15 @@ void CertificateReaders() {
     Check(issuer != nullptr, "get issuer failed");
     Check(sceSslGetSubjectName(id, nullptr) == nullptr, "invalid name query returned a handle");
     Check(sceSslGetIssuerName(id, nullptr) == nullptr, "invalid name query returned a handle");
-    Throws([&] { sceSslGetSubjectName(id, fake); });
-    Throws([&] { sceSslGetIssuerName(id, fake); });
+    Check(sceSslGetSubjectName(id, fake) == nullptr, "an unknown certificate returned a subject name");
+    Check(sceSslGetIssuerName(id, fake) == nullptr, "an unknown certificate returned an issuer name");
     Check(sceSslGetSubjectName(9999, cert) == nullptr, "invalid name query returned a handle");
     Check(sceSslGetIssuerName(9999, cert) == nullptr, "invalid name query returned a handle");
 
     Check(sceSslGetNameEntryCount(id, subject) == 3, "subject entry count mismatch");
     Check(sceSslGetNameEntryCount(id, issuer) == 3, "issuer entry count mismatch");
     Check(sceSslGetNameEntryCount(id, nullptr) == static_cast<int>(0x8095f007), "null cert name count accepted");
-    Throws([&] { sceSslGetNameEntryCount(id, fake); });
+    Check(sceSslGetNameEntryCount(id, fake) == static_cast<int>(0x8095F006), "an unknown certificate name was accepted");
     Check(sceSslGetNameEntryCount(9999, subject) == InvalidId, "unknown name context error mismatch");
 
     char oid[32]{};
@@ -252,7 +252,7 @@ void CertificateReaders() {
     Check(sceSslGetNameEntryInfo(id, subject, -1, oid, sizeof(oid), val, sizeof(val), &vlen) == static_cast<int>(0x8095f007), "negative index accepted");
     Check(sceSslGetNameEntryInfo(id, subject, 3, oid, sizeof(oid), val, sizeof(val), &vlen) == static_cast<int>(0x8095f007), "out of bounds index accepted");
     Check(sceSslGetNameEntryInfo(id, nullptr, 0, oid, sizeof(oid), val, sizeof(val), &vlen) == static_cast<int>(0x8095f007), "null certName accepted");
-    Throws([&] { sceSslGetNameEntryInfo(id, fake, 0, oid, sizeof(oid), val, sizeof(val), &vlen); });
+    Check(sceSslGetNameEntryInfo(id, fake, 0, oid, sizeof(oid), val, sizeof(val), &vlen) == static_cast<int>(0x8095F006), "an unknown certificate name was accepted by the entry query");
     Check(sceSslGetNameEntryInfo(9999, subject, 0, oid, sizeof(oid), val, sizeof(val), &vlen) == InvalidId, "unknown entry context error mismatch");
 
     Check(sceSslFreeSslCertName(id, subject) == 0, "free subject name failed");
@@ -271,7 +271,7 @@ void CertificateReaders() {
     Check(begin.tick == 63927094442000000ULL, "not before tick mismatch");
     Check(sceSslGetNotBefore(id, cert, nullptr) == static_cast<int>(0x8095f007), "null begin accepted");
     Check(sceSslGetNotBefore(id, nullptr, &begin) == static_cast<int>(0x8095f007), "null certificate date error mismatch");
-    Throws([&] { sceSslGetNotBefore(id, fake, &begin); });
+    Check(sceSslGetNotBefore(id, fake, &begin) == static_cast<int>(0x8095F00A), "an unknown certificate was accepted by the start date query");
     Check(sceSslGetNotBefore(9999, cert, &begin) == InvalidId, "invalid date context error mismatch");
     errno = 71;
     Check(sceSslGetNotBefore(id, cert, reinterpret_cast<SceSsl::RtcTick*>(0x10)) == static_cast<int>(0x8095f007), "unreadable begin accepted");
@@ -282,7 +282,7 @@ void CertificateReaders() {
     Check(limit.tick == 64242454442000000ULL, "not after tick mismatch");
     Check(sceSslGetNotAfter(id, cert, nullptr) == static_cast<int>(0x8095f007), "null limit accepted");
     Check(sceSslGetNotAfter(id, nullptr, &limit) == static_cast<int>(0x8095f007), "null certificate date error mismatch");
-    Throws([&] { sceSslGetNotAfter(id, fake, &limit); });
+    Check(sceSslGetNotAfter(id, fake, &limit) == static_cast<int>(0x8095F00A), "an unknown certificate was accepted by the end date query");
     Check(sceSslGetNotAfter(9999, cert, &limit) == InvalidId, "invalid date context error mismatch");
     errno = 71;
     Check(sceSslGetNotAfter(id, cert, reinterpret_cast<SceSsl::RtcTick*>(0x10)) == static_cast<int>(0x8095f007), "unreadable limit accepted");
@@ -307,7 +307,7 @@ void CertificateReaders() {
     Check(sceSslGetFingerprint(id, cert, -1, sha256) == static_cast<int>(0x8095177a), "negative hash type accepted");
     Check(sceSslGetFingerprint(id, cert, 99, sha256) == static_cast<int>(0x8095177a), "invalid hash type accepted");
     Check(sceSslGetFingerprint(id, nullptr, 3, sha256) == static_cast<int>(0x8095f007), "null fingerprint certificate error mismatch");
-    Throws([&] { sceSslGetFingerprint(id, fake, 3, sha256); });
+    Check(sceSslGetFingerprint(id, fake, 3, sha256) == static_cast<int>(0x8095F00A), "an unknown certificate was accepted by the fingerprint query");
     Check(sceSslGetFingerprint(9999, cert, 3, sha256) == InvalidId, "invalid fingerprint context error mismatch");
 
     std::size_t pemLen = 0;
@@ -325,7 +325,7 @@ void CertificateReaders() {
     Check(sceSslGetPem(id, cert, smallPem, &smallPemLen) == static_cast<int>(0x8095f008) && smallPemLen == pemLen, "short PEM size error mismatch");
     Check(sceSslGetPem(id, cert, pemBuf.data(), nullptr) == static_cast<int>(0x8095f007), "null pem len accepted");
     Check(sceSslGetPem(id, nullptr, pemBuf.data(), &writtenLen) == static_cast<int>(0x8095f007), "null PEM certificate error mismatch");
-    Throws([&] { sceSslGetPem(id, fake, pemBuf.data(), &writtenLen); });
+    Check(sceSslGetPem(id, fake, pemBuf.data(), &writtenLen) == static_cast<int>(0x8095F00A), "an unknown certificate was accepted by the PEM query");
 
     Check(sceSslClose(1) == InvalidId, "closing an unknown connection did not report an invalid id");
 
@@ -348,13 +348,13 @@ void CertificateReaders() {
     Check(subject2 != nullptr, "get subject 2 failed");
     Check(sceSslFreeCaList(id2, &handles2) == 0, "free ca list failed");
     Check(sceSslUnloadCert(id2) == 0, "unload failed");
-    Throws([&] { sceSslGetSerialNumber(id2, cert2, serialData, &serialLen); });
-    Throws([&] { sceSslGetSubjectName(id2, cert2); });
-    Throws([&] { sceSslGetIssuerName(id2, cert2); });
-    Throws([&] { sceSslGetNotBefore(id2, cert2, &begin); });
-    Throws([&] { sceSslGetNotAfter(id2, cert2, &limit); });
-    Throws([&] { sceSslGetFingerprint(id2, cert2, 3, sha256); });
-    Throws([&] { sceSslGetPem(id2, cert2, pemBuf.data(), &writtenLen); });
+    Check(sceSslGetSerialNumber(id2, cert2, serialData, &serialLen) == static_cast<int>(0x8095F00A), "an expired certificate was accepted by the serial query");
+    Check(sceSslGetSubjectName(id2, cert2) == nullptr, "an expired certificate returned a subject name");
+    Check(sceSslGetIssuerName(id2, cert2) == nullptr, "an expired certificate returned an issuer name");
+    Check(sceSslGetNotBefore(id2, cert2, &begin) == static_cast<int>(0x8095F00A), "an expired certificate was accepted by the start date query");
+    Check(sceSslGetNotAfter(id2, cert2, &limit) == static_cast<int>(0x8095F00A), "an expired certificate was accepted by the end date query");
+    Check(sceSslGetFingerprint(id2, cert2, 3, sha256) == static_cast<int>(0x8095F00A), "an expired certificate was accepted by the fingerprint query");
+    Check(sceSslGetPem(id2, cert2, pemBuf.data(), &writtenLen) == static_cast<int>(0x8095F00A), "an expired certificate was accepted by the PEM query");
     Check(sceSslTerm_nid_postfix(id2) == 0, "term failed");
     Check(sceSslGetNameEntryCount(id2, subject2) == InvalidId, "terminated name context error mismatch");
     Check(sceSslFreeSslCertName(id2, subject2) == InvalidId, "invalid name release context error mismatch");

@@ -44,14 +44,14 @@ void Readers() {
     length = 2;
     Check(sceSslGetSerialNumber(context, certificate, serial.data(), &length) == 0 && length == 2, "short serial copy changed length");
     Check(serial == std::array<unsigned char, 5>{0x00, 0x80, 0xa5, 0xa5, 0xa5}, "short serial copy changed guard bytes");
-    Throws([&] { sceSslGetSerialNumber(other, certificate, nullptr, &length); });
+    Check(sceSslGetSerialNumber(other, certificate, nullptr, &length) == static_cast<int>(0x8095F00A), "a foreign certificate was accepted");
 
     auto* subject = sceSslGetSubjectName(context, certificate);
     auto* issuer = sceSslGetIssuerName(context, certificate);
     Check(subject && issuer && subject != issuer, "certificate name absent");
     Check(sceSslGetNameEntryCount(context, subject) == 3 && sceSslGetNameEntryCount(context, issuer) == 3, "PS5 name entry count failed");
-    Throws([&] { sceSslGetSubjectName(other, certificate); });
-    Throws([&] { sceSslGetNameEntryCount(other, subject); });
+    Check(sceSslGetSubjectName(other, certificate) == nullptr, "a foreign certificate returned a subject name");
+    Check(sceSslGetNameEntryCount(other, subject) == static_cast<int>(0x8095F006), "a foreign certificate name was accepted");
     Check(sceSslFreeSslCertName(other, subject) == 0, "non-null name release checked ownership");
     std::array<char, 32> oid{}, value{};
     length = SIZE_MAX;
@@ -72,7 +72,7 @@ void Readers() {
     length = 2;
     Check(sceSslGetPem(context, certificate, small.data(), &length) == static_cast<int>(0x8095f008) && length == expectedPem.size() + 1, "short PEM error or size mismatch");
     Check(small == std::array<char, 4>{0, 0, 'x', 'x'}, "short PEM clearing or guards mismatch");
-    Throws([&] { sceSslGetPem(other, certificate, nullptr, &length); });
+    Check(sceSslGetPem(other, certificate, nullptr, &length) == static_cast<int>(0x8095F00A), "a foreign certificate was accepted by the PEM query");
     std::array<char, 8> oidGuard{'o', 'o', 'o', 'o', 'o', 'o', 'o', 'o'};
     std::array<char, 8> valGuard{'v', 'v', 'v', 'v', 'v', 'v', 'v', 'v'};
     std::size_t outLen = 777;
@@ -81,10 +81,10 @@ void Readers() {
     Check(sceSslUnloadCert(context) == 0, "unload failed");
     Check(sceSslGetSerialNumber(context, certificate, nullptr, &length) == 0 && length == 3, "CA snapshot lost its certificate on unload");
     Check(sceSslFreeCaList(context, &list) == 0, "CA list free failed");
-    Throws([&] { sceSslGetSerialNumber(context, certificate, nullptr, &length); });
-    Throws([&] { sceSslGetNameEntryCount(context, subject); });
+    Check(sceSslGetSerialNumber(context, certificate, nullptr, &length) == static_cast<int>(0x8095F00A), "an expired certificate was accepted");
+    Check(sceSslGetNameEntryCount(context, subject) == static_cast<int>(0x8095F006), "an expired certificate name was accepted");
     Check(sceSslFreeSslCertName(context, subject) == 0, "name free failed");
-    Throws([&] { sceSslGetNameEntryCount(context, subject); });
+    Check(sceSslGetNameEntryCount(context, subject) == static_cast<int>(0x8095F006), "an expired certificate name was accepted");
     Check(sceSslTerm_nid_postfix(context) == 0, "context term failed");
     Check(sceSslGetNameEntryCount(context, issuer) == static_cast<int>(0x8095f006), "terminated context count error mismatch");
     Check(sceSslTerm_nid_postfix(other) == 0, "other context term failed");

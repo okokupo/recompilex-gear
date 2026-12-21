@@ -383,7 +383,7 @@ int main(int argc, char** argv) {
     Require(sceSslConnect(untrusted) == ErrorUnknownCa, "a server certificate without a loaded CA passed the initial verify options");
     Require(sceSslConnect(untrusted) == ErrorUnknownCa, "a second connect did not repeat the verification result");
     std::array<char, 16> scratch{};
-    Require(Throws([&] { sceSslRead(untrusted, scratch.data(), 1, 0); }), "a connection that failed verification was readable");
+    Require(sceSslRead(untrusted, scratch.data(), 1, 0) == ErrorUnknownCa, "a connection that failed verification was readable");
     Require(sceSslClose(untrusted) == 0, "close a connection that failed verification");
     Require(sceSslDeleteConnection(untrusted) == 0 && sockets.Close(untrustedSocket) == 0, "release the untrusted connection");
     Require(sceSslDeleteConnection(untrusted) == ErrorInvalidId && sceSslClose(untrusted) == ErrorInvalidId
@@ -411,7 +411,7 @@ int main(int argc, char** argv) {
     Require(sceSslConnect(accepted) == 0 && accepting.calls == 1, "a second connect after an accepted callback ran the callback again");
     Require(sceSslRead(accepted, scratch.data(), scratch.size(), 0) == 0, "an accepted connection was not readable");
     Require(sceSslDeleteConnection(accepted) == 0 && sockets.Close(acceptedSocket) == 0, "release the accepted connection");
-    Require(Throws([&] { sceSslGetSubjectName(empty, accepting.leaf); }), "a peer certificate handle outlived its connection");
+    Require(sceSslGetSubjectName(empty, accepting.leaf) == nullptr, "a peer certificate handle outlived its connection");
     Require(sceSslTerm_nid_postfix(empty) == 0, "release the context without CA");
     Require(sceSslTerm_nid_postfix(empty) == ErrorInvalidId, "a second context termination did not report an invalid id");
 
@@ -442,7 +442,7 @@ int main(int argc, char** argv) {
     const int mismatch = sceSslCreateConnection(context, mismatchSocket, "example.com");
     Require(sceSslConnect(mismatch) == ErrorCnCheck, "a certificate for another host passed the host name check");
     Require(sceSslConnect(mismatch) == ErrorCnCheck, "a second connect did not repeat the host name result");
-    Require(Throws([&] { sceSslRead(mismatch, root.data(), 1, 0); }), "a failed verification left the connection usable");
+    Require(sceSslRead(mismatch, root.data(), 1, 0) == ErrorCnCheck, "a failed verification left the connection usable");
     Require(sceSslDeleteConnection(mismatch) == 0 && sockets.Close(mismatchSocket) == 0, "release the mismatched connection");
 
     const int lenientSocket = sockets.Open(server.port);

@@ -147,14 +147,7 @@ int main() {
     Require(sceNetCtlApRegisterCallback(Callback, nullptr, &reusedFirst) == 0 && reusedFirst == 1);
     Require(sceNetCtlApRegisterCallback(Callback, nullptr, &reusedSecond) == 0 && reusedSecond == 5);
 
-    bool threw = false;
-    try {
-        sceNetCtlApInit();
-
-    } catch (const std::runtime_error&) {
-        threw = true;
-    }
-    Require(threw);
+    Require(sceNetCtlApInit() == 0);
 
     sceNetCtlApTerm();
     RequireUninitialized();
