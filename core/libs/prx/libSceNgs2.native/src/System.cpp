@@ -227,10 +227,12 @@ Ngs2Stream* Ngs2FindStream(Ngs2Handle handle) {
 
 void* Ngs2Place(const Ngs2ContextBufferInfo* bufferInfo, std::size_t size, std::size_t alignment) {
     if (bufferInfo == nullptr || bufferInfo->host_buffer == nullptr || bufferInfo->host_buffer_size < size) {
-        throw std::invalid_argument("NGS2: the context buffer is missing or smaller than the queried size");
+        APS5_LOG_ERR("NGS2: Ngs2Place rejected the context buffer: size %zu, need at least %zu", bufferInfo == nullptr ? std::size_t{0} : bufferInfo->host_buffer_size, size);
+        return nullptr;
     }
     if (reinterpret_cast<std::uintptr_t>(bufferInfo->host_buffer) % alignment != 0) {
-        throw std::invalid_argument("NGS2: the context buffer is not aligned to " + std::to_string(alignment) + " bytes");
+        APS5_LOG_ERR("NGS2: Ngs2Place rejected the context buffer at %p: not aligned to %zu bytes", bufferInfo->host_buffer, alignment);
+        return nullptr;
     }
     return bufferInfo->host_buffer;
 }
@@ -240,14 +242,28 @@ int Ngs2ReleaseBuffer(const Ngs2BufferAllocator& allocator, Ngs2ContextBufferInf
     return allocator.free_handler == nullptr ? SCE_NGS2_OK : allocator.free_handler(&bufferInfo);
 }
 
-static Ngs2ContextBufferInfo Allocate(const Ngs2BufferAllocator* allocator, std::size_t size) {
-    if (allocator->free_handler == nullptr) APS5_INVALID_ARG_EX;
-    Ngs2ContextBufferInfo bufferInfo{};
+static int Allocate(const Ngs2BufferAllocator* allocator, std::size_t size, Ngs2ContextBufferInfo& bufferInfo) {
+    if (allocator->free_handler == nullptr) {
+        APS5_LOG_CHARS_ERR("NGS2: sceNgs2SystemCreateWithAllocator rejected the buffer allocator: free_handler is null");
+        return SCE_NGS2_ERROR_INVALID_BUFFER_ALLOCATOR;
+    }
+    bufferInfo = {};
     bufferInfo.host_buffer_size = size;
     bufferInfo.user_data = allocator->user_data;
     const int result = allocator->alloc_handler(&bufferInfo);
-    if (result != SCE_NGS2_OK) throw std::runtime_error("NGS2: the allocator handler failed with " + std::to_string(result));
-    return bufferInfo;
+    if (result == SCE_NGS2_OK) return SCE_NGS2_OK;
+    APS5_LOG_ERR("NGS2: sceNgs2SystemCreateWithAllocator: the allocator handler returned %d for a %zu byte buffer", result, size);
+    return result < 0 ? result : SCE_NGS2_ERROR_INVALID_BUFFER_ALLOCATOR;
+}
+
+static Ngs2JobSchedulerOption BridgedScheduler(Ngs2JobSchedulerOption scheduler) {
+    scheduler.query_handler = Ngs2GuestFunction(scheduler.query_handler);
+    scheduler.init_handler = Ngs2GuestFunction(scheduler.init_handler);
+    scheduler.destroy_handler = Ngs2GuestFunction(scheduler.destroy_handler);
+    scheduler.submit_handler = Ngs2GuestFunction(scheduler.submit_handler);
+    scheduler.flush_handler = Ngs2GuestFunction(scheduler.flush_handler);
+    scheduler.join_handler = Ngs2GuestFunction(scheduler.join_handler);
+    return scheduler;
 }
 
 static Ngs2SystemOption DefaultSystemOption() {
@@ -300,9 +316,11 @@ struct Ngs2JobPlan {
 
 static int PlanJobs(const Ngs2SystemOption& option, Ngs2JobPlan& plan) {
     for (std::uint32_t i = 0; i < plan.buffers.size(); ++i) {
-        const auto* scheduler = reinterpret_cast<const Ngs2JobSchedulerOption*>(option.job_scheduler_options[i]);
-        if (scheduler == nullptr || scheduler->query_handler == nullptr) continue;
-        const int result = scheduler->query_handler(scheduler, i, &plan.buffers[i]);
+        if (option.job_scheduler_options[i] == 0) continue;
+        auto scheduler = *reinterpret_cast<const Ngs2JobSchedulerOption*>(option.job_scheduler_options[i]);
+        scheduler = BridgedScheduler(scheduler);
+        if (scheduler.query_handler == nullptr) continue;
+        const int result = scheduler.query_handler(&scheduler, i, &plan.buffers[i]);
         if (result < 0) return result;
         const auto bytes = plan.buffers[i].host_buffer_size;
         if (bytes > SIZE_MAX - plan.size - 7) throw std::invalid_argument("NGS2: scheduler buffer size overflows");
@@ -322,32 +340,37 @@ static void DestroyJobs(Ngs2System& system, bool reverse) {
 
 static int CreateSystem(const Ngs2SystemOption& option, const Ngs2ContextBufferInfo& bufferInfo, const Ngs2BufferAllocator& allocator, Ngs2Handle* handle) {
     static std::uint32_t nextUid = 1;
-    auto* system = new (Ngs2Place(&bufferInfo, sizeof(Ngs2System), alignof(Ngs2System))) Ngs2System{};
+    auto* const place = Ngs2Place(&bufferInfo, sizeof(Ngs2System), alignof(Ngs2System));
+    if (place == nullptr) return SCE_NGS2_ERROR_INVALID_BUFFER_INFO;
+    auto* system = new (place) Ngs2System{};
     struct Cleanup {
         Ngs2System* system;
         ~Cleanup() { if (system != nullptr) { DestroyJobs(*system, true); std::destroy_at(system); } }
     } cleanup{system};
     std::size_t offset = sizeof(Ngs2System);
     for (std::uint32_t i = 0; i < system->jobManagers.size(); ++i) {
-        const auto* scheduler = reinterpret_cast<const Ngs2JobSchedulerOption*>(option.job_scheduler_options[i]);
-        if (scheduler == nullptr || scheduler->query_handler == nullptr) continue;
+        if (option.job_scheduler_options[i] == 0) continue;
+        auto scheduler = *reinterpret_cast<const Ngs2JobSchedulerOption*>(option.job_scheduler_options[i]);
+        scheduler = BridgedScheduler(scheduler);
+        if (scheduler.query_handler == nullptr) continue;
         Ngs2ContextBufferInfo buffer{};
-        const int queried = scheduler->query_handler(scheduler, i, &buffer);
+        const int queried = scheduler.query_handler(&scheduler, i, &buffer);
         if (queried < 0) return queried;
         if (offset > SIZE_MAX - 7) throw std::invalid_argument("NGS2: scheduler buffer size overflows");
         offset = (offset + 7) & ~std::size_t{7};
         const auto lead = reinterpret_cast<std::uintptr_t>(system) - reinterpret_cast<std::uintptr_t>(bufferInfo.host_buffer);
         if (lead > bufferInfo.host_buffer_size || offset > bufferInfo.host_buffer_size - lead || buffer.host_buffer_size > bufferInfo.host_buffer_size - lead - offset) {
-            throw std::invalid_argument("NGS2: scheduler buffer does not fit the system buffer");
+            APS5_LOG_ERR("NGS2: sceNgs2SystemCreate: scheduler %u needs %zu bytes at offset %zu of a %zu byte system buffer", i, buffer.host_buffer_size, offset, bufferInfo.host_buffer_size);
+            return SCE_NGS2_ERROR_INVALID_BUFFER_INFO;
         }
         buffer.host_buffer = reinterpret_cast<std::uint8_t*>(system) + offset;
         offset += buffer.host_buffer_size;
-        if (scheduler->init_handler == nullptr) continue;
+        if (scheduler.init_handler == nullptr) continue;
         std::uintptr_t managerHandle = 0;
-        const int result = scheduler->init_handler(scheduler, i, &buffer, &managerHandle);
+        const int result = scheduler.init_handler(&scheduler, i, &buffer, &managerHandle);
         if (result < 0) return result;
         auto& manager = system->jobManagers[i];
-        std::memcpy(&manager.option, scheduler, offsetof(Ngs2JobSchedulerOption, reserved_tail));
+        std::memcpy(&manager.option, &scheduler, offsetof(Ngs2JobSchedulerOption, reserved_tail));
         manager.handle = managerHandle;
     }
     system->option = option;
@@ -414,7 +437,9 @@ int APS5_VABI sceNgs2SystemCreateWithAllocator(const Ngs2SystemOption* option, c
     Ngs2JobPlan plan;
     const int planned = PlanJobs(checked, plan);
     if (planned < 0) return planned;
-    const auto bufferInfo = Allocate(&localAllocator, plan.size);
+    Ngs2ContextBufferInfo bufferInfo{};
+    const int allocated = Allocate(&localAllocator, plan.size, bufferInfo);
+    if (allocated != SCE_NGS2_OK) return allocated;
     const Ngs2Lock lock;
     try {
         const int created = CreateSystem(checked, bufferInfo, localAllocator, handle);
