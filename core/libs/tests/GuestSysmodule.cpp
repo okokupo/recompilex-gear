@@ -159,17 +159,10 @@ void CheckUnwindInfo() {
     void* gap = mmap(nullptr, page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(gap != MAP_FAILED && munmap(gap, page) == 0);
     ModuleInfoForUnwind info{};
-    bool threw = false;
-    try {
-        sceSysmoduleGetModuleInfoForUnwind(reinterpret_cast<std::uint64_t>(gap), 0, &info);
-
-    } catch (const std::runtime_error&) {
-        threw = true;
-    }
-    Require(threw);
-    Require(ThrowsRuntimeError([] { sceSysmoduleGetModuleInfoForUnwind(reinterpret_cast<std::uint64_t>(&sceSysmoduleGetModuleInfoForUnwind), 0, nullptr); }));
+    Require(sceSysmoduleGetModuleInfoForUnwind(reinterpret_cast<std::uint64_t>(gap), 0, &info) == kInvalidValue);
+    Require(sceSysmoduleGetModuleInfoForUnwind(reinterpret_cast<std::uint64_t>(&sceSysmoduleGetModuleInfoForUnwind), 0, nullptr) == kInvalidValue);
     errno = 71;
-    Require(ThrowsRuntimeError([] { sceSysmoduleGetModuleInfoForUnwind(reinterpret_cast<std::uint64_t>(&sceSysmoduleGetModuleInfoForUnwind), 0, reinterpret_cast<ModuleInfoForUnwind*>(0x10)); }));
+    Require(sceSysmoduleGetModuleInfoForUnwind(reinterpret_cast<std::uint64_t>(&sceSysmoduleGetModuleInfoForUnwind), 0, reinterpret_cast<ModuleInfoForUnwind*>(0x10)) == kInvalidValue);
     Require(errno == 71);
 }
 #endif
@@ -195,13 +188,13 @@ void CheckUnknownIds() {
     Require(sceSysmoduleIsLoaded(0x0111) == 0);
     Require(sceSysmoduleLoadModule(0x0111) == 0);
     Require(sceSysmoduleUnloadModule(0x0111) == 0);
-    Require(ThrowsRuntimeError([internalId] { sceSysmoduleLoadModuleInternal(internalId); }));
-    Require(ThrowsRuntimeError([internalId] { sceSysmoduleUnloadModuleInternal(internalId); }));
+    Require(sceSysmoduleLoadModuleInternal(internalId) == kInvalidValue);
+    Require(sceSysmoduleUnloadModuleInternal(internalId) == kInvalidValue);
     int result = 0x5a5a5a5a;
-    Require(ThrowsRuntimeError([internalId, &result] { sceSysmoduleLoadModuleInternalWithArg(internalId, 0, nullptr, 0, &result); }));
+    Require(sceSysmoduleLoadModuleInternalWithArg(internalId, 0, nullptr, 0, &result) == kInvalidValue);
     Require(result == 0x5a5a5a5a);
     int unloadResult = 0x5a5a5a5a;
-    Require(ThrowsRuntimeError([internalId, &unloadResult] { sceSysmoduleUnloadModuleInternalWithArg(internalId, 0, nullptr, 0, &unloadResult); }));
+    Require(sceSysmoduleUnloadModuleInternalWithArg(internalId, 0, nullptr, 0, &unloadResult) == kInvalidValue);
     Require(unloadResult == 0x5a5a5a5a);
 }
 
@@ -324,9 +317,9 @@ void CheckUnwindInfo() {
     RequireUnwindMatchesRegion(memory);
     CheckLongMappedFileName();
     errno = 71;
-    Require(ThrowsRuntimeError([] { sceSysmoduleGetModuleInfoForUnwind(reinterpret_cast<std::uint64_t>(&sceSysmoduleGetModuleInfoForUnwind), 0, nullptr); }));
+    Require(sceSysmoduleGetModuleInfoForUnwind(reinterpret_cast<std::uint64_t>(&sceSysmoduleGetModuleInfoForUnwind), 0, nullptr) == kInvalidValue);
     Require(errno == 71);
-    Require(ThrowsRuntimeError([] { sceSysmoduleGetModuleInfoForUnwind(reinterpret_cast<std::uint64_t>(&sceSysmoduleGetModuleInfoForUnwind), 0, reinterpret_cast<ModuleInfoForUnwind*>(0x10)); }));
+    Require(sceSysmoduleGetModuleInfoForUnwind(reinterpret_cast<std::uint64_t>(&sceSysmoduleGetModuleInfoForUnwind), 0, reinterpret_cast<ModuleInfoForUnwind*>(0x10)) == kInvalidValue);
     Require(errno == 71);
 }
 #elif defined(__APPLE__)
@@ -367,17 +360,11 @@ void CheckUnwindInfo() {
     void* gap = mmap(reinterpret_cast<void*>(std::uintptr_t{0x400000000000}), page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(gap != MAP_FAILED && munmap(gap, page) == 0);
     ModuleInfoForUnwind info{};
-    bool threw = false;
-    try {
-        sceSysmoduleGetModuleInfoForUnwind(reinterpret_cast<std::uint64_t>(gap), 0, &info);
-    } catch (const std::runtime_error&) {
-        threw = true;
-    }
-    Require(threw);
+    Require(sceSysmoduleGetModuleInfoForUnwind(reinterpret_cast<std::uint64_t>(gap), 0, &info) == kInvalidValue);
     errno = 71;
-    Require(ThrowsRuntimeError([] { sceSysmoduleGetModuleInfoForUnwind(reinterpret_cast<std::uint64_t>(&sceSysmoduleGetModuleInfoForUnwind), 0, nullptr); }));
+    Require(sceSysmoduleGetModuleInfoForUnwind(reinterpret_cast<std::uint64_t>(&sceSysmoduleGetModuleInfoForUnwind), 0, nullptr) == kInvalidValue);
     Require(errno == 71);
-    Require(ThrowsRuntimeError([] { sceSysmoduleGetModuleInfoForUnwind(reinterpret_cast<std::uint64_t>(&sceSysmoduleGetModuleInfoForUnwind), 0, reinterpret_cast<ModuleInfoForUnwind*>(0x10)); }));
+    Require(sceSysmoduleGetModuleInfoForUnwind(reinterpret_cast<std::uint64_t>(&sceSysmoduleGetModuleInfoForUnwind), 0, reinterpret_cast<ModuleInfoForUnwind*>(0x10)) == kInvalidValue);
     Require(errno == 71);
 }
 #endif
@@ -588,13 +575,13 @@ int main(int argc, char** argv) {
     Require(unloadArgResult == -1);
     Require(sceSysmoduleUnloadModuleInternalWithArg(kAgcDriverModuleId, 0, nullptr, 0, &unloadArgResult) == kModuleUnloaded);
     Require(unloadArgResult == -1);
-    Require(ThrowsRuntimeError([] { sceSysmoduleLoadModuleInternalWithArg(kAgcDriverModuleId, 0, nullptr, 0, reinterpret_cast<int*>(0x10)); }));
+    Require(sceSysmoduleLoadModuleInternalWithArg(kAgcDriverModuleId, 0, nullptr, 0, reinterpret_cast<int*>(0x10)) == kInvalidValue);
     Require(sceSysmoduleIsLoadedInternal(kAgcDriverModuleId) == kModuleUnloaded);
     int loadArgResult = -1;
     Require(sceSysmoduleLoadModuleInternalWithArg(kAgcDriverModuleId, 0, nullptr, 0, &loadArgResult) == 0);
     Require(loadArgResult == 0);
     Require(sceSysmoduleIsLoadedInternal(kAgcDriverModuleId) == 0);
-    Require(ThrowsRuntimeError([] { sceSysmoduleUnloadModuleInternalWithArg(kAgcDriverModuleId, 0, nullptr, 0, reinterpret_cast<int*>(0x10)); }));
+    Require(sceSysmoduleUnloadModuleInternalWithArg(kAgcDriverModuleId, 0, nullptr, 0, reinterpret_cast<int*>(0x10)) == kInvalidValue);
     Require(sceSysmoduleIsLoadedInternal(kAgcDriverModuleId) == 0);
     Require(sceSysmoduleUnloadModuleInternalWithArg(kAgcDriverModuleId, 0, nullptr, 0, &unloadArgResult) == 0);
     Require(unloadArgResult == 0);
@@ -615,17 +602,17 @@ int main(int argc, char** argv) {
     std::int32_t handle = -1;
     Require(sceSysmoduleGetModuleHandleInternal(kFiberModuleId, &handle) == kModuleUnloaded);
     Require(handle == -1);
-    Require(ThrowsRuntimeError([] { sceSysmoduleGetModuleHandleInternal(0, nullptr); }));
-    Require(ThrowsRuntimeError([&] { sceSysmoduleGetModuleHandleInternal(0, &handle); }));
-    Require(ThrowsRuntimeError([] { sceSysmoduleGetModuleHandleInternal(kFiberModuleId, nullptr); }));
-    Require(ThrowsRuntimeError([&] { sceSysmoduleGetModuleHandleInternal(0x00ffffffu, &handle); }));
+    Require(sceSysmoduleGetModuleHandleInternal(0, nullptr) == kInvalidValue);
+    Require(sceSysmoduleGetModuleHandleInternal(0, &handle) == kInvalidValue);
+    Require(sceSysmoduleGetModuleHandleInternal(kFiberModuleId, nullptr) == kInvalidValue);
+    Require(sceSysmoduleGetModuleHandleInternal(0x00ffffffu, &handle) == kInvalidValue);
 
     Require(sceSysmoduleLoadModule(kFiberModuleId) == 0);
     Require(sceSysmoduleIsCalledFromSysModule(nullptr) == 0);
     Require(sceSysmoduleIsCalledFromSysModule(reinterpret_cast<const void*>(&sceSysmoduleLoadModule)) == 0);
     Require(sceSysmoduleGetModuleHandleInternal(kFiberModuleId, &handle) == 0);
     Require(handle >= 0);
-    Require(ThrowsRuntimeError([] { sceSysmoduleGetModuleHandleInternal(kFiberModuleId, reinterpret_cast<std::int32_t*>(0x10)); }));
+    Require(sceSysmoduleGetModuleHandleInternal(kFiberModuleId, reinterpret_cast<std::int32_t*>(0x10)) == kInvalidValue);
     std::int32_t again = -1;
     Require(sceSysmoduleGetModuleHandleInternal(kFiberModuleId, &again) == 0);
     Require(again == handle);
@@ -651,7 +638,7 @@ int main(int argc, char** argv) {
     Require(sceSysmoduleIsLoaded(kAudioPropagationModuleId) == kModuleUnloaded);
     Require(sceSysmoduleLoadModule(kAudioPropagationModuleId) == 0);
     Require(sceSysmoduleIsLoaded(kAudioPropagationModuleId) == 0);
-    Require(ThrowsRuntimeError([] { sceSysmoduleGetModuleHandleInternal(kAudioPropagationModuleId, reinterpret_cast<std::int32_t*>(0x10)); }));
+    Require(sceSysmoduleGetModuleHandleInternal(kAudioPropagationModuleId, reinterpret_cast<std::int32_t*>(0x10)) == kInvalidValue);
     Require(sceSysmoduleGetModuleHandleInternal(kAudioPropagationModuleId, &audioPropagationHandle) == 0);
     Require(audioPropagationHandle >= 0);
     void* audioPropagationSymbol = nullptr;
@@ -690,7 +677,7 @@ int main(int argc, char** argv) {
     Require(sceSysmoduleMapLibcForLibkernel(&libcHandle) == 0x5d);
     Require(libcHandle == -1);
     errno = 71;
-    Require(ThrowsRuntimeError([] { sceSysmoduleMapLibcForLibkernel(reinterpret_cast<int*>(0x10)); }));
+    Require(sceSysmoduleMapLibcForLibkernel(reinterpret_cast<int*>(0x10)) == kInvalidValue);
     Require(errno == 71);
     {
         static int hostWriteCalls = 0;
@@ -700,7 +687,7 @@ int main(int argc, char** argv) {
             errno = 99;
         });
         errno = 71;
-        Require(ThrowsRuntimeError([] { sceSysmoduleMapLibcForLibkernel(reinterpret_cast<int*>(0x10)); }));
+        Require(sceSysmoduleMapLibcForLibkernel(reinterpret_cast<int*>(0x10)) == kInvalidValue);
         Require(hostWriteCalls > 0);
         Require(errno == 71);
         GuestArena::GuestArenaSetHostWriteHook_nid_no_patch(nullptr);

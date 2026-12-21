@@ -50,13 +50,8 @@ bool MountedCountThrows(std::int32_t reserved, std::uint32_t* count) {
     return false;
 }
 
-bool Umount2Throws(std::uint32_t mode, const SaveDataMountPoint* point) {
-    try {
-        static_cast<void>(sceSaveDataUmount2(mode, point));
-    } catch (const std::runtime_error&) {
-        return true;
-    }
-    return false;
+bool Umount2UnknownModeRejected(std::uint32_t mode, const SaveDataMountPoint* point) {
+    return sceSaveDataUmount2(mode, point) == SaveDataErrorParameter;
 }
 
 void CheckUnmountedCalls() {
@@ -960,7 +955,7 @@ void CheckUmount2BackupModes() {
     Check(sceSaveDataGetMountInfo(&mounted.mount_point, &info) == SaveDataErrorNotMounted, "umount2(0x10000) unmounts the save when backup copy fails");
 
     for (const std::uint32_t unknownMode : {2u, 0x20000u, 0x10002u}) {
-        Check(Umount2Throws(unknownMode, &missing), "umount2 throws on unknown mode " + std::to_string(unknownMode));
+        Check(Umount2UnknownModeRejected(unknownMode, &missing), "umount2 returns PARAMETER on unknown mode " + std::to_string(unknownMode));
     }
 
     SaveDataDelete del{};

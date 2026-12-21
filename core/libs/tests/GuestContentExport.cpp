@@ -200,26 +200,26 @@ int ExportDataCallback(std::int32_t expId) {
     return sceContentExportFromData(expId, &param, 0, &DataCallback, nullptr, path, sizeof(path));
 }
 
-void ExportFile(std::int32_t expId) {
+int ExportFile(std::int32_t expId) {
     ContentExportParam param{};
-    sceContentExportFromFile(expId, &param, "source", path, sizeof(path));
+    return sceContentExportFromFile(expId, &param, "source", path, sizeof(path));
 }
 
-void ExportFileWithThumbnail(std::int32_t expId) {
+int ExportFileWithThumbnail(std::int32_t expId) {
     ContentExportParam param{};
-    sceContentExportFromFileWithThumbnail(expId, &param, "source", "thumb", path, sizeof(path));
+    return sceContentExportFromFileWithThumbnail(expId, &param, "source", "thumb", path, sizeof(path));
 }
 
-void ExportFileForSf(std::int32_t expId) {
+int ExportFileForSf(std::int32_t expId) {
     ContentExportParam param{};
     ContentExportSfParam sfParam{};
-    sceContentExportFromFileForSf(expId, &param, &sfParam, "source", "thumb", path, sizeof(path));
+    return sceContentExportFromFileForSf(expId, &param, &sfParam, "source", "thumb", path, sizeof(path));
 }
 
-void ExportFileWithContentIdList(std::int32_t expId) {
+int ExportFileWithContentIdList(std::int32_t expId) {
     ContentExportParam param{};
     std::int64_t id = 1;
-    sceContentExportFromFileWithContentIdList(expId, &param, "source", "thumb", &id, 1, path, sizeof(path));
+    return sceContentExportFromFileWithContentIdList(expId, &param, "source", "thumb", &id, 1, path, sizeof(path));
 }
 
 int ExportFileWithTitleIdList(std::int32_t expId) {
@@ -260,14 +260,14 @@ int main() {
     Require(errno == 71);
     ContentExportInitParam missingMalloc = initParam;
     missingMalloc.mallocFunc = nullptr;
-    Require(Throws([&] { sceContentExportInit(&missingMalloc); }));
+    Require(sceContentExportInit(&missingMalloc) == InvalidArgument);
     ContentExportInitParam missingFree = initParam;
     missingFree.freeFunc = nullptr;
-    Require(Throws([&] { sceContentExportInit(&missingFree); }));
+    Require(sceContentExportInit(&missingFree) == InvalidArgument);
     Require(sceContentExportInit(&initParam) == 0);
-    Require(Throws([&] { sceContentExportInit(&initParam); }));
+    Require(sceContentExportInit(&initParam) == static_cast<int>(0x809D3002u));
     ContentExportInitParam2 param{&allocator, &allocator, nullptr, 0x10000, 0, 0};
-    Require(Throws([&] { sceContentExportInit2(&param); }));
+    Require(sceContentExportInit2(&param) == static_cast<int>(0x809D3002u));
     Require(sceContentExportTerm() == 0);
     Require(sceContentExportTerm() == static_cast<int>(0x809D3004u));
 
@@ -277,7 +277,7 @@ int main() {
     Require(errno == 71);
     Require(sceContentExportTerm() == static_cast<int>(0x809D3004u));
     Require(sceContentExportStart() == static_cast<int>(0x809D3004u));
-    Require(Throws([] { sceContentExportFinish(1); }));
+    Require(sceContentExportFinish(1) == static_cast<int>(0x809D3004u));
     Require(ExportData(1) == static_cast<int>(0x809D3004u));
     Require(sceContentExportGetProgress(0) == NotInitialized);
     Require(sceContentExportGetProgress(10) == NotInitialized);
@@ -292,20 +292,20 @@ int main() {
     Require(sceContentExportValidateContents(nullptr, 0) == NotInitialized);
     sdkVersion = 0x08000000;
     std::memcpy(process.data() + 0x10, &sdkVersion, sizeof(sdkVersion));
-    Require(Throws([] { ExportFile(1); }));
-    Require(Throws([] { ExportFileWithThumbnail(1); }));
-    Require(Throws([] { ExportFileForSf(1); }));
-    Require(Throws([] { ExportFileWithContentIdList(1); }));
+    Require(ExportFile(1) == static_cast<int>(0x809D3004u));
+    Require(ExportFileWithThumbnail(1) == static_cast<int>(0x809D3004u));
+    Require(ExportFileForSf(1) == static_cast<int>(0x809D3004u));
+    Require(ExportFileWithContentIdList(1) == static_cast<int>(0x809D3004u));
     Require(ExportFileWithTitleIdList(1) == NotInitialized);
     ContentExportInitParam2 missing = param;
     missing.free_func = nullptr;
-    Require(Throws([&] { sceContentExportInit2(&missing); }));
+    Require(sceContentExportInit2(&missing) == InvalidArgument);
     ContentExportInitParam2 reserved = param;
     reserved.reserved1 = 1;
-    Require(Throws([&] { sceContentExportInit2(&reserved); }));
+    Require(sceContentExportInit2(&reserved) == InvalidArgument);
     Require(sceContentExportInit2(&param) == 0);
-    Require(Throws([&] { sceContentExportInit2(&param); }));
-    Require(Throws([&] { sceContentExportInit(&initParam); }));
+    Require(sceContentExportInit2(&param) == static_cast<int>(0x809D3002u));
+    Require(sceContentExportInit(&initParam) == static_cast<int>(0x809D3002u));
     Require(sceContentExportTerm() == 0);
     Require(sceContentExportTerm() == static_cast<int>(0x809D3004u));
     Require(sceContentExportInit2(&param) == 0);

@@ -124,7 +124,7 @@ void* APS5_VABI DeliverEvents(void* argument) {
     }
 }
 
-void StartEventDelivery() {
+bool StartEventDelivery() {
 #if defined(APS5_RX_GUEST)
     static const bool deliverEventsBridged = (rx::RegisterBridge<&DeliverEvents>(), true);
     (void)deliverEventsBridged;
@@ -132,11 +132,14 @@ void StartEventDelivery() {
     auto& callbacks = Callbacks();
     auto worker = std::make_unique<EventWorker>();
     std::lock_guard lock(callbacks.mutex);
-    if (callbacks.worker != nullptr) return;
+    if (callbacks.worker != nullptr) return true;
     if (scePthreadCreate(&worker->thread, nullptr, DeliverEvents, worker.get(), "SceSaveDataEventCallback") != 0) {
-        throw std::runtime_error("sceSaveDataRegisterEventCallback: scePthreadCreate failed for the event callback thread");
+        std::fprintf(stderr, "[SAVEDATA:native] RegisterEventCallback: scePthreadCreate failed for the event callback thread\n");
+        std::fflush(stderr);
+        return false;
     }
     callbacks.worker = worker.release();
+    return true;
 }
 
 EventWorker* DetachEventDelivery() {
@@ -153,7 +156,10 @@ EventWorker* DetachEventDelivery() {
 void JoinEventDelivery(EventWorker* worker) {
     std::unique_ptr<EventWorker> owned(worker);
     Callbacks().wake.notify_all();
-    if (scePthreadJoin(owned->thread, nullptr) != 0) throw std::runtime_error("sceSaveDataTerminate: scePthreadJoin failed for the event callback thread");
+    if (scePthreadJoin(owned->thread, nullptr) != 0) {
+        std::fprintf(stderr, "[SAVEDATA:native] Terminate: scePthreadJoin failed for the event callback thread\n");
+        std::fflush(stderr);
+    }
 }
 
 bool InEventCallback() {
@@ -383,38 +389,41 @@ std::vector<char> encode_memory_journal(const std::vector<MemoryWrite>& writes, 
     return bytes;
 }
 
-MemoryJournal decode_memory_journal(const std::string& journal, std::span<const char> bytes, std::size_t memory_size) {
-    const auto malformed = [&journal]() { return std::runtime_error("SaveData: memory journal " + journal + " is malformed"); };
+bool decode_memory_journal(const std::string& journal, std::span<const char> bytes, std::size_t memory_size, MemoryJournal& result) {
+    const auto malformed = [&journal]() {
+        std::fprintf(stderr, "[SAVEDATA:native] SaveData: memory journal %s is malformed\n", journal.c_str());
+        std::fflush(stderr);
+        return false;
+    };
     if (bytes.size() < sizeof(MEM_JOURNAL_MAGIC)) {
-        throw malformed();
+        return malformed();
     }
-    MemoryJournal result;
     std::size_t at = sizeof(MEM_JOURNAL_MAGIC);
     if (std::memcmp(bytes.data(), MEM_JOURNAL_PARAM_MAGIC, sizeof(MEM_JOURNAL_PARAM_MAGIC)) == 0) {
         if (bytes.size() - at < sizeof(SaveDataParam)) {
-            throw malformed();
+            return malformed();
         }
         result.param = bytes.subspan(at, sizeof(SaveDataParam));
         at += sizeof(SaveDataParam);
     } else if (std::memcmp(bytes.data(), MEM_JOURNAL_MAGIC, sizeof(MEM_JOURNAL_MAGIC)) != 0) {
-        throw malformed();
+        return malformed();
     }
     while (at != bytes.size()) {
         MemoryWrite write{};
         if (bytes.size() - at < sizeof(write.offset) + sizeof(write.size)) {
-            throw malformed();
+            return malformed();
         }
         std::memcpy(&write.offset, bytes.data() + at, sizeof(write.offset));
         std::memcpy(&write.size, bytes.data() + at + sizeof(write.offset), sizeof(write.size));
         at += sizeof(write.offset) + sizeof(write.size);
         if (write.size > bytes.size() - at || write.offset > memory_size || write.size > memory_size - write.offset) {
-            throw malformed();
+            return malformed();
         }
         write.data = bytes.data() + at;
         at += write.size;
         result.writes.push_back(write);
     }
-    return result;
+    return true;
 }
 
 bool replace_synced_memory_file(const std::filesystem::path& path, std::span<const char> bytes) {
@@ -450,51 +459,65 @@ bool apply_memory_journal(std::fstream& memory, const std::string& path, const s
     return true;
 }
 
-void replay_memory_journal(std::int32_t user_id, std::uint32_t slot) {
+int replay_memory_journal(std::int32_t user_id, std::uint32_t slot) {
     const std::string journal = mem_path(user_id, slot, "journal");
     std::error_code ec;
     const bool pending = std::filesystem::exists(journal, ec);
     if (ec) {
-        throw std::runtime_error("SaveData: cannot check memory journal " + journal);
+        std::fprintf(stderr, "[SAVEDATA:native] SaveData: cannot check memory journal %s\n", journal.c_str());
+        std::fflush(stderr);
+        return SAVE_DATA_ERROR_INTERNAL;
     }
     if (!pending) {
-        return;
+        return SAVE_DATA_OK;
     }
     const std::string path = mem_path(user_id, slot, "bin");
     std::vector<char> bytes;
     std::size_t size = 0;
     if (!read_file_all(journal, bytes) || !file_size_of(path, &size)) {
-        throw std::runtime_error("SaveData: cannot replay memory journal " + journal);
+        std::fprintf(stderr, "[SAVEDATA:native] SaveData: cannot replay memory journal %s\n", journal.c_str());
+        std::fflush(stderr);
+        return SAVE_DATA_ERROR_INTERNAL;
     }
-    const auto pendingWrites = decode_memory_journal(journal, bytes, size);
+    MemoryJournal pendingWrites;
+    if (!decode_memory_journal(journal, bytes, size, pendingWrites)) return SAVE_DATA_ERROR_INTERNAL;
     std::fstream memory(path, std::ios::binary | std::ios::in | std::ios::out);
     if (!memory) {
-        throw std::runtime_error("SaveData: cannot open " + path + " to replay memory journal " + journal);
+        std::fprintf(stderr, "[SAVEDATA:native] SaveData: cannot open %s to replay memory journal %s\n", path.c_str(), journal.c_str());
+        std::fflush(stderr);
+        return SAVE_DATA_ERROR_INTERNAL;
     }
     flush_path(journal, false);
     flush_path(std::filesystem::path(journal).parent_path().string(), true);
     if (!apply_memory_journal(memory, path, journal, pendingWrites.writes, pendingWrites.param)) {
-        throw std::runtime_error("SaveData: cannot finish memory journal " + journal);
+        std::fprintf(stderr, "[SAVEDATA:native] SaveData: cannot finish memory journal %s\n", journal.c_str());
+        std::fflush(stderr);
+        return SAVE_DATA_ERROR_INTERNAL;
     }
+    return SAVE_DATA_OK;
 }
 
 std::string param_path(const std::string& real_path) {
     return real_path + ".param";
 }
 
-bool read_param_file(const std::string& path, SaveDataParam* param) {
+int read_param_file(const std::string& path, SaveDataParam* param) {
     if (!path_exists(path)) {
-        return false;
+        return 1;
     }
     std::vector<char> bytes;
     if (!read_file_all(path, bytes)) {
-        throw std::runtime_error("SaveData: cannot read param file " + path);
+        std::fprintf(stderr, "[SAVEDATA:native] SaveData: cannot read param file %s\n", path.c_str());
+        std::fflush(stderr);
+        return 2;
     }
     if (bytes.size() != sizeof(SaveDataParam)) {
-        throw std::runtime_error("SaveData: param file " + path + " is " + std::to_string(bytes.size()) + " bytes, expected " + std::to_string(sizeof(SaveDataParam)) + " (outdated format)");
+        std::fprintf(stderr, "[SAVEDATA:native] SaveData: param file %s is %zu bytes, expected %zu (outdated format)\n", path.c_str(), bytes.size(), sizeof(SaveDataParam));
+        std::fflush(stderr);
+        return 2;
     }
     std::memcpy(param, bytes.data(), sizeof(SaveDataParam));
-    return true;
+    return 0;
 }
 
 SaveDataParam load_param(const std::string& real_path) {
@@ -1348,7 +1371,7 @@ static int getSaveDataMemory2(SaveDataMemoryGet2* get_param, int* traceUser = nu
         *traceSlot = localParam.slot_id;
     }
     std::lock_guard<std::mutex> lk(g_mem_mutex);
-    replay_memory_journal(localParam.user_id, localParam.slot_id);
+    if (replay_memory_journal(localParam.user_id, localParam.slot_id) != SAVE_DATA_OK) return SAVE_DATA_ERROR_INTERNAL;
     const std::string path = mem_path(localParam.user_id, localParam.slot_id, "bin");
     std::size_t size = 0;
     if (!file_size_of(path, &size)) {
@@ -1369,7 +1392,8 @@ static int getSaveDataMemory2(SaveDataMemoryGet2* get_param, int* traceUser = nu
         f.seekg(static_cast<std::streamoff>(localData.offset));
         const GuestArena::HostWrite destination(localData.buf, localData.buf_size);
         if (!destination.Open()) {
-            throw std::runtime_error("SaveData: the memory buffer is not writable");
+            SAVEDATA_TRACE("getMemory2 user=%d slot=%u: the memory buffer is not writable", localParam.user_id, localParam.slot_id);
+            return SAVE_DATA_ERROR_PARAMETER;
         }
         f.read(static_cast<char*>(localData.buf), static_cast<std::streamsize>(localData.buf_size));
         if (!f) {
@@ -1378,7 +1402,7 @@ static int getSaveDataMemory2(SaveDataMemoryGet2* get_param, int* traceUser = nu
     }
     if (localParam.param != nullptr) {
         SaveDataParam param{};
-        read_param_file(mem_path(localParam.user_id, localParam.slot_id, "param"), &param);
+        if (read_param_file(mem_path(localParam.user_id, localParam.slot_id, "param"), &param) == 2) return SAVE_DATA_ERROR_INTERNAL;
         if (!GuestCopyOut_nid_no_patch(localParam.param, &param, sizeof(param))) {
             return SAVE_DATA_ERROR_PARAMETER;
         }
@@ -1467,7 +1491,8 @@ static int mount3(const SaveDataMount3* mount, SaveDataMountResult* mount_result
     const bool rdwr = (localMount.mount_mode & SAVE_DATA_MOUNT_MODE_RDWR) != 0;
     const bool open = !create && !create2 && (rdonly || rdwr);
     if (!create && !create2 && !open) {
-        throw std::runtime_error("sceSaveDataMount3: unknown mount_mode");
+        SAVEDATA_TRACE("mount3 user=%d: unknown mount_mode 0x%x", localMount.user_id, localMount.mount_mode);
+        return SAVE_DATA_ERROR_PARAMETER;
     }
     std::string dirName;
     if (!parse_dir_name(localMount.dir_name, &dirName)) {
@@ -1759,7 +1784,7 @@ static int setSaveDataMemory2(const SaveDataMemorySet2* set_param, SetMemoryTrac
         return SAVE_DATA_ERROR_NOT_INITIALIZED;
     }
     std::lock_guard<std::mutex> lk(g_mem_mutex);
-    replay_memory_journal(localSet.user_id, localSet.slot_id);
+    if (replay_memory_journal(localSet.user_id, localSet.slot_id) != SAVE_DATA_OK) return SAVE_DATA_ERROR_INTERNAL;
     const std::string path = mem_path(localSet.user_id, localSet.slot_id, "bin");
     std::size_t size = 0;
     if (!file_size_of(path, &size)) {
@@ -1872,7 +1897,7 @@ static int setupSaveDataMemory2(const SaveDataMemorySetup2* setup_param, SaveDat
         }
     }
     std::lock_guard<std::mutex> lk(g_mem_mutex);
-    replay_memory_journal(localParam.user_id, localParam.slot_id);
+    if (replay_memory_journal(localParam.user_id, localParam.slot_id) != SAVE_DATA_OK) return SAVE_DATA_ERROR_INTERNAL;
     const std::string path = mem_path(localParam.user_id, localParam.slot_id, "bin");
     std::size_t existed = 0;
     const bool have = file_size_of(path, &existed);
@@ -1939,7 +1964,7 @@ int APS5_VABI sceSaveDataSyncSaveDataMemory(const void* sync_param) {
     const auto user_id = static_cast<std::int32_t>(syncWords[0]);
     const std::uint32_t slot_id = syncWords[1];
     std::lock_guard<std::mutex> lk(g_mem_mutex);
-    replay_memory_journal(user_id, slot_id);
+    if (replay_memory_journal(user_id, slot_id) != SAVE_DATA_OK) return SAVE_DATA_ERROR_INTERNAL;
     std::size_t size = 0;
     if (!file_size_of(mem_path(user_id, slot_id, "bin"), &size)) {
         return SAVE_DATA_ERROR_MEMORY_NOT_READY;
@@ -2036,7 +2061,8 @@ static int unmountMountPoint(const SaveDataMountPoint* mount_point, std::string*
 
 static int umount2(uint32_t mode, const SaveDataMountPoint* mount_point, std::string* tracePoint) {
     if ((mode & ~(SAVE_DATA_UMOUNT_MODE_BACKUP | SAVE_DATA_UMOUNT_MODE_BACKUP_FORCE)) != 0) {
-        throw std::runtime_error("sceSaveDataUmount2: unknown mode");
+        SAVEDATA_TRACE("umount2: unknown mode 0x%x", mode);
+        return SAVE_DATA_ERROR_PARAMETER;
     }
     return unmountMountPoint(mount_point, tracePoint, (mode & SAVE_DATA_UMOUNT_MODE_BACKUP) != 0);
 }
@@ -2638,7 +2664,7 @@ int APS5_VABI sceSaveDataRegisterEventCallback(SaveDataEventCallback callback, v
     if (callback == nullptr) {
         return SAVE_DATA_ERROR_PARAMETER;
     }
-    StartEventDelivery();
+    if (!StartEventDelivery()) return SAVE_DATA_ERROR_INTERNAL;
     std::lock_guard lock(callbacks.mutex);
     callbacks.callback = callback;
     callbacks.userdata = userdata;
