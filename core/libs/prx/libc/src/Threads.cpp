@@ -22,6 +22,9 @@
 #include <thread>
 #include <time.h>
 #include <vector>
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -39,6 +42,11 @@ namespace {
 
 constexpr std::int64_t nanosPerSecond = 1000000000;
 constexpr std::int64_t longestSleepSeconds = 86400;
+#if defined(APS5_RX_GUEST)
+template<typename T> T GuestFunction(T function) { return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function)); }
+#else
+template<typename T> T GuestFunction(T function) { return function; }
+#endif
 
 Xtime LoadXtime(const Xtime* target, const char* function) {
     Xtime value{};
@@ -638,7 +646,7 @@ void RegisterPthreadDetach_nid_no_patch(PthreadDetachFn_nid_no_patch fn) {
 
 static void* APS5_VABI PadEntry_nid_no_patch(void* argument) {
     auto* pad = static_cast<GuestPad*>(argument);
-    const auto go = pad->vtable[0];
+    const auto go = GuestFunction(pad->vtable[0]);
     const auto result = go(pad);
     _Cnd_do_broadcast_at_thread_exit_nid_postfix();
     return reinterpret_cast<void*>(static_cast<std::uintptr_t>(result));
@@ -706,6 +714,10 @@ void APS5_VABI _ZNSt4_Pad8_ReleaseEv_nid_postfix(GuestPad* pad) {
 
 static void LaunchPad_nid_no_patch(GuestPad* pad, const char* name, void** attrSlot, void** thread) {
     if (!pad || !thread) APS5_INVALID_ARG_EX;
+#if defined(APS5_RX_GUEST)
+    static const bool padEntryBridged = (rx::RegisterBridge<&PadEntry_nid_no_patch>(), true);
+    (void)padEntryBridged;
+#endif
     const auto create = registeredPthreadCreate.load(std::memory_order_acquire);
     if (!create) throw std::runtime_error("_Pad::_Launch: pthread_create is not registered");
     const int created = create(thread, attrSlot, PadEntry_nid_no_patch, pad, name);
@@ -850,7 +862,7 @@ void* APS5_VABI StartGateEntry_nid_no_patch(void* argument) {
     void** const condition = gate->condition;
     void** const mutex = gate->mutex;
     std::atomic<int>* const started = gate->started;
-    void* (APS5_VABI* const entry)(void*) = gate->entry;
+    void* (APS5_VABI* const entry)(void*) = GuestFunction(gate->entry);
     void* const value = gate->argument;
     RequireThrd(_Mtx_lock_nid_postfix(mutex), "_Thrd_create: _Mtx_lock");
     started->store(1, std::memory_order_release);
@@ -884,6 +896,10 @@ int APS5_VABI _Thrd_start_nid_postfix(void** thread, void* (APS5_VABI* entry)(vo
 
 int APS5_VABI _Thrd_create_nid_postfix(void** thread, void* (APS5_VABI* entry)(void*), void* argument) {
     if (!thread || !entry) APS5_INVALID_ARG_EX;
+#if defined(APS5_RX_GUEST)
+    static const bool startGateEntryBridged = (rx::RegisterBridge<&StartGateEntry_nid_no_patch>(), true);
+    (void)startGateEntryBridged;
+#endif
     std::atomic<int> started{0};
     void* condition = nullptr;
     void* mutex = nullptr;
