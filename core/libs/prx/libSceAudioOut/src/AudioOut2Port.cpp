@@ -269,7 +269,9 @@ int APS5_VABI sceAudioOut2PortCreate(AudioOut2ContextHandle ctx, const AudioOut2
     entry.fold = fold;
     if (entry.fold == nullptr || sampleType > 1 || (local.port_type != PORT_TYPE_MAIN && (local.data_format & ~FORMAT_FIELDS_MASK) != 0)) {
         entry = AudioOut2Port{};
-        throw std::runtime_error("sceAudioOut2PortCreate: data format 0x" + [&] { char text[16]; std::snprintf(text, sizeof(text), "%x", local.data_format); return std::string(text); }() + " is not implemented");
+        APS5_LOG_ERR("AudioOut2: sceAudioOut2PortCreate refused port type 0x%x with data format 0x%x", static_cast<unsigned>(local.port_type), static_cast<unsigned>(local.data_format));
+        if (!writePort(static_cast<AudioOut2PortHandle>(-1))) return SCE_AUDIO_OUT2_ERROR_INVALID_ARGUMENT;
+        return PORT_ERROR_UNSUPPORTED_FORMAT;
     }
     entry.int16 = sampleType == 1;
     const auto handle = static_cast<AudioOut2PortHandle>(index) + 1;

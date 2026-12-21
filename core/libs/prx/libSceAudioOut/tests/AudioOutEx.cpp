@@ -15,6 +15,8 @@
 static constexpr int SYSTEM_USER = 0xFF;
 static constexpr int ERROR_EX_INVALID_MODE = static_cast<int>(0x80260015u);
 static constexpr int ERROR_EX_INVALID_CONTROL = static_cast<int>(0x80268009u);
+static constexpr int ERROR_INVALID_PORT = static_cast<int>(0x80260003);
+static constexpr int ERROR_UNSUPPORTED_VALUE = static_cast<int>(0x8026000C);
 
 static bool failed = false;
 
@@ -23,16 +25,6 @@ static void Require(bool condition, const char* what) {
         std::fprintf(stderr, "failed: %s\n", what);
         failed = true;
     }
-}
-
-template <typename Call>
-static bool Throws(Call call) {
-    try {
-        call();
-    } catch (const std::runtime_error&) {
-        return true;
-    }
-    return false;
 }
 
 namespace {
@@ -124,12 +116,12 @@ int main(int argc, char** argv) {
     Require(sceAudioOutExConfigureOutput(0, 0, 0, 1, 0) == 0, "mode 0 to HDMI");
     Require(sceAudioOutExConfigureOutput(0, 0, 0, 0xFF, 0) == 0, "mode 0 to the default target");
     Require(sceAudioOutExConfigureOutput(0, 0, 0xFF, 0xFF, 0) == 0, "the reset");
-    Require(Throws([] { sceAudioOutExConfigureOutput(0, 0, 11, 1, 0); }), "an unknown mode throws");
-    Require(Throws([] { sceAudioOutExConfigureOutput(0, 0, 0, 4, 0); }), "an unknown target throws");
-    Require(Throws([] { sceAudioOutExConfigureOutput(0, 1, 0, 1, 0); }), "nonzero flags throw");
+    Require(sceAudioOutExConfigureOutput(0, 0, 11, 1, 0) == ERROR_EX_INVALID_MODE, "an unknown mode is refused");
+    Require(sceAudioOutExConfigureOutput(0, 0, 0, 4, 0) == ERROR_UNSUPPORTED_VALUE, "an unknown target is refused");
+    Require(sceAudioOutExConfigureOutput(0, 1, 0, 1, 0) == ERROR_UNSUPPORTED_VALUE, "nonzero flags are refused");
 
     Require(sceAudioOutExClose(ac3) == 0, "close the mode 0 port");
-    Require(Throws([ac3] { sceAudioOutExClose(ac3); }), "a closed port throws");
+    Require(sceAudioOutExClose(ac3) == ERROR_INVALID_PORT, "a closed port is refused");
     Require(sceAudioOutExClose(eac3) == 0, "close the mode 4 port");
 
     {

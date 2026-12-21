@@ -290,10 +290,7 @@ int main(int argc, char** argv) {
                     for (int volume : {0, 16384, 32768, 131072}) Run(format, batch, volume);
         }
         for (auto format : {2u, 5u, 6u, 7u}) {
-            bool threw = false;
-            try { static_cast<void>(sceAudioOutOpen(0x10000000, 10, 0, frames, frequency, format)); }
-            catch (const std::runtime_error&) { threw = true; }
-            Require(threw && opened == 64, "an unknown multichannel vibration layout was accepted");
+            Require(sceAudioOutOpen(0x10000000, 10, 0, frames, frequency, format) == static_cast<int>(0x80260007) && opened == 64, "an unknown multichannel vibration layout was accepted");
         }
         Require(opened == closed && opened == 64, "native vibration device ownership changed");
         Require(!PadFetchOutput_nid_postfix(&seen, &state), "native waveform output also sent motor approximation");

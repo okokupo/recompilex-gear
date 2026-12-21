@@ -601,6 +601,8 @@ static std::atomic<bool> g_audioOutInitialized{false};
 static constexpr int SCE_AUDIO_OUT2_ERROR_ALREADY_INITIALIZED = static_cast<int>(0x80268004);
 static constexpr int SCE_AUDIO_OUT_ERROR_ALREADY_INITIALIZED = static_cast<int>(0x8026000e);
 static constexpr int SCE_AUDIO_OUT_ERROR_INVALID_FORMAT = static_cast<int>(0x80260007);
+static constexpr int SCE_AUDIO_OUT_ERROR_INVALID_PORT = static_cast<int>(0x80260003);
+static constexpr int SCE_AUDIO_OUT_ERROR_UNSUPPORTED_VALUE = static_cast<int>(0x8026000C);
 
 bool AudioOut2IsInitialized_nid_no_patch() {
     return g_audioOut2Initialized.load();
@@ -654,7 +656,10 @@ int APS5_VABI sceAudioOutOpen(int userId, int type, int index, std::uint32_t len
             return SCE_AUDIO_OUT_ERROR_INVALID_FORMAT;
     }
 
-    if (type == PORT_TYPE_VIBRATION && channelsForFormat(format) > 2) throw std::runtime_error("sceAudioOutOpen: vibration layouts above stereo are not implemented");
+    if (type == PORT_TYPE_VIBRATION && channelsForFormat(format) > 2) {
+        APS5_LOG_ERR("AudioOut: sceAudioOutOpen refused format %u on a vibration port: layouts above stereo are not implemented", static_cast<unsigned>(param & FORMAT_MASK));
+        return SCE_AUDIO_OUT_ERROR_INVALID_FORMAT;
+    }
     return allocatePort(type, len, freq, format);
 }
 
@@ -867,13 +872,15 @@ int APS5_VABI sceAudioOutDeviceIdOpen(std::uint64_t deviceId, std::int32_t type,
 
 int APS5_VABI sceAudioOutSysClose(int handle) {
     if (handle <= 0 || handle > PORTS_MAX) {
-        throw std::runtime_error("sceAudioOutSysClose: handle " + std::to_string(handle) + " is not an open Sys port");
+        APS5_LOG_ERR("AudioOut: sceAudioOutSysClose refused handle %d: not an open Sys port", handle);
+        return SCE_AUDIO_OUT_ERROR_INVALID_PORT;
     }
     std::lock_guard<std::mutex> outputLock(g_outputMutexes[handle - 1]);
     std::lock_guard<std::mutex> lock(Ports().mutex);
     Port* port = getPort(handle);
     if (port == nullptr || port->type != PORT_TYPE_SYS) {
-        throw std::runtime_error("sceAudioOutSysClose: handle " + std::to_string(handle) + " is not an open Sys port");
+        APS5_LOG_ERR("AudioOut: sceAudioOutSysClose refused handle %d: not an open Sys port", handle);
+        return SCE_AUDIO_OUT_ERROR_INVALID_PORT;
     }
     *port = Port{};
     return 0;
@@ -881,16 +888,20 @@ int APS5_VABI sceAudioOutSysClose(int handle) {
 
 int APS5_VABI sceAudioOutSysConfigureOutput(int type, std::uint64_t flags, std::uint32_t mode, std::uint32_t target, std::uint64_t option) {
     if (type != SYS_CONFIGURE_TYPE_HDMI) {
-        throw std::runtime_error("sceAudioOutSysConfigureOutput: output type " + std::to_string(type) + " not supported");
+        APS5_LOG_ERR("AudioOut: sceAudioOutSysConfigureOutput refused output type %d", type);
+        return SCE_AUDIO_OUT_ERROR_UNSUPPORTED_VALUE;
     }
     if (flags != 0 || option != 0) {
-        throw std::runtime_error("sceAudioOutSysConfigureOutput: flags " + std::to_string(flags) + " and option " + std::to_string(option) + " not supported");
+        APS5_LOG_ERR("AudioOut: sceAudioOutSysConfigureOutput refused flags %llu and option %llu", static_cast<unsigned long long>(flags), static_cast<unsigned long long>(option));
+        return SCE_AUDIO_OUT_ERROR_UNSUPPORTED_VALUE;
     }
     if (mode != SYS_OPEN_MODE_TRUEHD) {
-        throw std::runtime_error("sceAudioOutSysConfigureOutput: mode " + std::to_string(mode) + " not supported");
+        APS5_LOG_ERR("AudioOut: sceAudioOutSysConfigureOutput refused mode %u", static_cast<unsigned>(mode));
+        return SCE_AUDIO_OUT_ERROR_UNSUPPORTED_VALUE;
     }
     if (target != SYS_CONFIGURE_TARGET_HDMI) {
-        throw std::runtime_error("sceAudioOutSysConfigureOutput: target " + std::to_string(target) + " not supported");
+        APS5_LOG_ERR("AudioOut: sceAudioOutSysConfigureOutput refused target %u", static_cast<unsigned>(target));
+        return SCE_AUDIO_OUT_ERROR_UNSUPPORTED_VALUE;
     }
     static std::atomic<std::uint64_t> calls{0};
     if (const auto occurrence = AudioOutTraceOccurrence(calls))
@@ -901,8 +912,7 @@ int APS5_VABI sceAudioOutSysConfigureOutput(int type, std::uint64_t flags, std::
 int APS5_VABI sceAudioOutSysGetHdmiMonitorInfo(int type, void* info, std::uint32_t size) {
     if (info == nullptr) return static_cast<int>(0x80260004);
     if (size != HDMI_MONITOR_INFO_SIZE) return static_cast<int>(0x80260006);
-    if (type != MONITOR_TYPE_HDMI && type != 0x10) return static_cast<int>(0x8026000C);
-    if (type == 0x10) throw std::runtime_error("sceAudioOutSysGetHdmiMonitorInfo: monitor type 16 not supported");
+    if (type != MONITOR_TYPE_HDMI) return static_cast<int>(0x8026000C);
     std::memset(info, 0, HDMI_MONITOR_INFO_SIZE);
     return 0;
 }
@@ -910,7 +920,8 @@ int APS5_VABI sceAudioOutSysGetHdmiMonitorInfo(int type, void* info, std::uint32
 int APS5_VABI sceAudioOutSysOpen(int userId, std::uint32_t mode) {
     (void)userId;
     if (mode != SYS_OPEN_MODE_TRUEHD) {
-        throw std::runtime_error("sceAudioOutSysOpen: mode " + std::to_string(mode) + " not supported");
+        APS5_LOG_ERR("AudioOut: sceAudioOutSysOpen refused mode %u", static_cast<unsigned>(mode));
+        return SCE_AUDIO_OUT_ERROR_UNSUPPORTED_VALUE;
     }
     return allocatePort(PORT_TYPE_SYS, SYS_PORT_SAMPLES, SYS_PORT_FRAME_RATE, Format::S16_8Ch);
 }
@@ -937,13 +948,15 @@ int APS5_VABI sceAudioOutSetMixLevelPadSpk(int handle, std::uint32_t mixLevel) {
 
 int APS5_VABI sceAudioOutExClose(int handle) {
     if (handle <= 0 || handle > PORTS_MAX) {
-        throw std::runtime_error("sceAudioOutExClose: handle " + std::to_string(handle) + " is not an open Ex port");
+        APS5_LOG_ERR("AudioOut: sceAudioOutExClose refused handle %d: not an open Ex port", handle);
+        return SCE_AUDIO_OUT_ERROR_INVALID_PORT;
     }
     std::lock_guard<std::mutex> outputLock(g_outputMutexes[handle - 1]);
     std::lock_guard<std::mutex> lock(Ports().mutex);
     Port* port = getPort(handle);
     if (port == nullptr || port->type != PORT_TYPE_EX) {
-        throw std::runtime_error("sceAudioOutExClose: handle " + std::to_string(handle) + " is not an open Ex port");
+        APS5_LOG_ERR("AudioOut: sceAudioOutExClose refused handle %d: not an open Ex port", handle);
+        return SCE_AUDIO_OUT_ERROR_INVALID_PORT;
     }
     *port = Port{};
     return 0;
@@ -954,13 +967,16 @@ int APS5_VABI sceAudioOutExConfigureOutput(int control, std::uint64_t flags, std
         return ERROR_EX_INVALID_CONTROL;
     }
     if (flags != 0 || option != 0) {
-        throw std::runtime_error("sceAudioOutExConfigureOutput: flags " + std::to_string(flags) + " and option " + std::to_string(option) + " not supported");
+        APS5_LOG_ERR("AudioOut: sceAudioOutExConfigureOutput refused flags %llu and option %llu", static_cast<unsigned long long>(flags), static_cast<unsigned long long>(option));
+        return SCE_AUDIO_OUT_ERROR_UNSUPPORTED_VALUE;
     }
     if (mode > EX_OPEN_MODE_MAX && mode != EX_CONFIGURE_MODE_DEFAULT) {
-        throw std::runtime_error("sceAudioOutExConfigureOutput: mode " + std::to_string(mode) + " not supported");
+        APS5_LOG_ERR("AudioOut: sceAudioOutExConfigureOutput refused mode %u", static_cast<unsigned>(mode));
+        return ERROR_EX_INVALID_MODE;
     }
     if ((target < 1 || target > 3) && target != EX_CONFIGURE_TARGET_DEFAULT) {
-        throw std::runtime_error("sceAudioOutExConfigureOutput: target " + std::to_string(target) + " not supported");
+        APS5_LOG_ERR("AudioOut: sceAudioOutExConfigureOutput refused target %u", static_cast<unsigned>(target));
+        return SCE_AUDIO_OUT_ERROR_UNSUPPORTED_VALUE;
     }
     static std::atomic<std::uint64_t> calls{0};
     if (const auto occurrence = AudioOutTraceOccurrence(calls))

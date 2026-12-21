@@ -10,6 +10,8 @@
 #include <cstdlib>
 #include <stdexcept>
 
+constexpr int ErrorInvalidParam = static_cast<int>(0x80268001);
+
 static void Require(bool value, const char* message) {
     if (value) return;
     std::fprintf(stderr, "%s\n", message);
@@ -79,8 +81,8 @@ int main() {
     Require(Near(coefficients[0], 0.25f) && Near(coefficients[1], 0.0f) && Near(coefficients[2], -0.25f) && Near(coefficients[3], 0.0f), "the X channel does not follow the cosine of each azimuth");
     Require(sceAudioOut2GetSpeakerArrayAmbisonicsCoefficients(array, ambisonics | 4, coefficients, 4) == 0, "second-order coefficients failed");
     for (const float coefficient : coefficients) Require(coefficient == 0.0f, "four speakers decoded a second-order channel");
-    Require(RejectsArgument([&] { sceAudioOut2GetSpeakerArrayAmbisonicsCoefficients(array, 0, coefficients, 4); }), "a channel without the ambisonics flag was accepted");
-    Require(RejectsArgument([&] { sceAudioOut2GetSpeakerArrayAmbisonicsCoefficients(array, ambisonics | 36, coefficients, 4); }), "a sixth-order channel was accepted");
+    Require(sceAudioOut2GetSpeakerArrayAmbisonicsCoefficients(array, 0, coefficients, 4) == ErrorInvalidParam, "a channel without the ambisonics flag was accepted");
+    Require(sceAudioOut2GetSpeakerArrayAmbisonicsCoefficients(array, ambisonics | 36, coefficients, 4) == ErrorInvalidParam, "a sixth-order channel was accepted");
     Require(RejectsArgument([&] { sceAudioOut2GetSpeakerArrayAmbisonicsCoefficients(array, ambisonics, coefficients, 3); }), "a coefficient count other than the speaker count was accepted");
     Require(RejectsArgument([&] { sceAudioOut2GetSpeakerArrayAmbisonicsCoefficients(array, ambisonics, nullptr, 4); }), "null coefficients were accepted");
     Require(RejectsArgument([&] { sceAudioOut2GetSpeakerArrayAmbisonicsCoefficients(array, ambisonics, reinterpret_cast<float*>(0x10), 4); }), "unwritable coefficients were accepted");

@@ -131,7 +131,8 @@ int APS5_VABI sceAudioOut2GetSpeakerArrayAmbisonicsCoefficients(AudioOut2Speaker
     if (coefficients == nullptr || num_coefficients != array.numSpeakers) APS5_INVALID_ARG_EX;
     const std::uint32_t acn = ambisonics_channel & ~AmbisonicsChannelFlag;
     if ((ambisonics_channel & AmbisonicsChannelFlag) == 0 || acn >= (MaxAmbisonicsOrder + 1) * (MaxAmbisonicsOrder + 1)) {
-        throw std::invalid_argument("unsupported ambisonics channel " + std::to_string(ambisonics_channel));
+        APS5_LOG_ERR("AudioOut2: sceAudioOut2GetSpeakerArrayAmbisonicsCoefficients refused channel 0x%x", static_cast<unsigned>(ambisonics_channel));
+        return AmbisonicsErrorInvalidParam;
     }
     const auto order = static_cast<std::uint32_t>(std::sqrt(static_cast<double>(acn)));
     const std::uint32_t decodable = std::max<std::uint32_t>(1, (array.numSpeakers - 1) / 2);
@@ -166,11 +167,14 @@ int APS5_VABI sceAudioOut2GetAmbisonicsEncodeCoefficients(const void* params, fl
     const std::int32_t order = param->order;
     if (!acn && param->kind != AmbisonicsKindFuma) return AmbisonicsErrorInvalidParam;
     if (!acn && order > MaxFumaOrder) return AmbisonicsErrorInvalidParam;
-    if (!acn && order < 0) throw std::invalid_argument("negative FuMa ambisonics order " + std::to_string(order));
+    if (!acn && order < 0) {
+        APS5_LOG_ERR("AudioOut2: sceAudioOut2GetAmbisonicsEncodeCoefficients refused FuMa order %d", order);
+        return AmbisonicsErrorInvalidParam;
+    }
     const float lengthSquared = direction.x * direction.x + direction.y * direction.y + direction.z * direction.z;
     const bool zero = !(lengthSquared > 0.0f);
     if (acn && (order < 0 || order > static_cast<std::int32_t>(MaxAmbisonicsOrder))) {
-        if (zero) throw std::invalid_argument("zero direction with ambisonics order " + std::to_string(order));
+        if (zero) APS5_LOG_ERR("AudioOut2: sceAudioOut2GetAmbisonicsEncodeCoefficients ignored ACN order %d with a zero direction", order);
         return 0;
     }
     const auto channels = static_cast<std::uint32_t>((order + 1) * (order + 1));
