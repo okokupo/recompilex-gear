@@ -352,7 +352,7 @@ public:
     }
 
     std::string WithChord(std::size_t action, ChordMask bits) const {
-        if (action >= ChordActionNames.size()) return text_;
+        if (action >= ChordActionNames.size() || (bits >> PadButtons.size()) != 0) return text_;
         std::string replacement;
         if (std::popcount(bits) >= 2) replacement = std::string(ChordActionNames[action]) + " = PAD:" + ChordText(bits);
         return WithLines([action](std::string_view line) { return IsChordLine(line, action); }, replacement);
