@@ -1412,7 +1412,7 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
 
 @end
 
-@interface RxPlayerDelegate : UIResponder <UIApplicationDelegate, UIGestureRecognizerDelegate>
+@interface RxPlayerDelegate : UIResponder <UIApplicationDelegate, UIGestureRecognizerDelegate, UIPopoverPresentationControllerDelegate>
 @property(nonatomic, strong) UIWindow* window;
 @property(nonatomic, strong) UILabel* status;
 @property(nonatomic, strong) RxGame* game;
@@ -1760,6 +1760,7 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
     self.menuWindow.hidden = NO;
     BOOL showing = self.diagnostics.window != nil && !self.diagnostics.window.hidden;
     UIAlertController* menu = [UIAlertController alertControllerWithTitle:[self.game displayTitle] message:@"RecompileX" preferredStyle:UIAlertControllerStyleAlert];
+    menu.popoverPresentationController.delegate = self;
     __weak RxPlayerDelegate* weakSelf = self;
     [menu addAction:[UIAlertAction actionWithTitle:showing ? @"隐藏诊断浮层" : @"显示诊断浮层" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
         [weakSelf setDiagnosticsVisible:!showing];
@@ -1787,6 +1788,10 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
 
 - (void)closeMenu {
     self.menuWindow.hidden = YES;
+}
+
+- (void)presentationControllerDidDismiss:(UIPresentationController*)presentationController {
+    [self closeMenu];
 }
 
 - (UIWindow*)menuWindowInScene:(UIWindowScene*)scene {
@@ -1845,6 +1850,7 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
     UIView* anchor = self.menuWindow.rootViewController.view;
     menu.popoverPresentationController.sourceView = anchor;
     menu.popoverPresentationController.sourceRect = [self.gearMenu anchorRectInView:anchor];
+    menu.popoverPresentationController.delegate = self;
     Report(@"gear menu opened");
     [self presentInMenu:menu];
 }
