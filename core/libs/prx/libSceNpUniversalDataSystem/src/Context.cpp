@@ -5,6 +5,7 @@
 #include <mutex>
 #include <optional>
 #include <stdexcept>
+#include <cstdio>
 #include <string>
 
 #include "NpUniversalDataSystem.hpp"
@@ -42,7 +43,8 @@ extern "C" {
 
 int APS5_VABI sceNpUniversalDataSystemCreateContext(int* context, int user_id, uint32_t service_label, uint64_t options) {
     if (context == nullptr) {
-        throw std::invalid_argument(std::string(__func__) + ": invalid argument context");
+        std::fprintf(stderr, "[uds] sceNpUniversalDataSystemCreateContext: invalid argument context\n");
+        return SCE_NP_UNIVERSAL_DATA_SYSTEM_ERROR_INVALID_ARGUMENT;
     }
     auto& table = Uds::contexts();
     std::lock_guard lock(table.mutex);

@@ -81,7 +81,8 @@ int APS5_VABI sceNpTrophy2GetGroupInfo(int context, int handle, int group_id, Np
     } else {
         const auto group = package->groups.find(group_id);
         if (group == package->groups.end()) {
-            throw std::invalid_argument(std::string(__func__) + ": group " + std::to_string(group_id) + " is not in " + NpTrophy2::PackagePath(owner->serviceLabel));
+            WriteLogLine(stderr, "[trophy] %s: group %d is not in %s\n", __func__, group_id, NpTrophy2::PackagePath(owner->serviceLabel).c_str());
+            return SCE_NP_TROPHY2_ERROR_INVALID_TROPHY_ID;
         }
         fillGroup(*package, *owner, group->first, group->second, details != nullptr ? &localDetails : nullptr, data != nullptr ? &localData : nullptr);
     }
@@ -144,7 +145,8 @@ int APS5_VABI sceNpTrophy2GetGroupIcon(int context, int handle, int group_id, vo
             APS5_INVALID_ARG_EX;
         }
     }
-    throw std::runtime_error(std::string(__func__) + ": icon file not found");
+    WriteLogLine(stderr, "[trophy] %s: icon file not found\n", __func__);
+    return SCE_NP_TROPHY2_ERROR_ICON_FILE_NOT_FOUND;
 }
 
 }

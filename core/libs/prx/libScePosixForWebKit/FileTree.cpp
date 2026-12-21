@@ -3,6 +3,7 @@
 #include "prx/libc/include/GuestDirectory.hpp"
 #include "prx/libScePosixForWebKit/include/Api.hpp"
 #include "prx/libc/include/General.hpp"
+#include <cstdio>
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include <cstddef>
 #include <cstdint>
@@ -130,7 +131,11 @@ int Visit(Walk& walk, const std::string& path, const std::string& access, const 
 }
 
 extern "C" int APS5_VABI nftw_nid_postfix(const char* path, int (APS5_VABI *fn)(const char*, const void*, int, void*), int nopenfd, int flags) {
-    if (path == nullptr || fn == nullptr) throw std::invalid_argument("nftw: null path or function");
+    if (path == nullptr || fn == nullptr) {
+        std::fprintf(stderr, "libScePosixForWebKit: nftw: null path or function\n");
+        *__error_nid_postfix() = GuestEinval;
+        return -1;
+    }
     if (nopenfd < 1) {
         *__error_nid_postfix() = GuestEinval;
         return -1;

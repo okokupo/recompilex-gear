@@ -56,7 +56,7 @@ private:
     using Unlocks = std::map<std::int32_t, std::uint64_t>;
 
     Unlocks& record(const Key& key);
-    void save(const Key& key, const Unlocks& unlocks) const;
+    bool save(const Key& key, const Unlocks& unlocks) const;
 
     std::filesystem::path directory;
     std::mutex mutex;

@@ -7,6 +7,9 @@
 #include <vector>
 #include "SceTypes.hpp"
 #include "prx/libc/include/General.hpp"
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
 
 namespace {
 
@@ -26,6 +29,16 @@ void* const RingBufMemoryVtable[] = {
     nullptr, nullptr,
     reinterpret_cast<void*>(&_ZN3sce2np13RingBufMemoryD1Ev), reinterpret_cast<void*>(&_ZN3sce2np13RingBufMemoryD0Ev),
 };
+#if defined(APS5_RX_GUEST)
+[[maybe_unused]] const bool g_npRingBufVtableCallbacksRegistered = [] {
+    rx::RegisterBridge<&_ZN3sce2np7RingBufD1Ev>();
+    rx::RegisterBridge<&_ZN3sce2np7RingBufD0Ev>();
+    rx::RegisterBridge<&_ZN3sce2np13RingBufMemoryD1Ev>();
+    rx::RegisterBridge<&_ZN3sce2np13RingBufMemoryD0Ev>();
+    return true;
+}();
+#endif
+
 
 void Require(bool condition, const char* failure) {
     if (!condition) throw std::invalid_argument(failure);
@@ -55,6 +68,20 @@ Value Load(const Value* source, const char* function) {
 template <typename Value>
 void Store(Value* destination, const Value& value, const char* function) {
     CopyOut(destination, &value, sizeof(value), function);
+}
+
+#if defined(APS5_RX_GUEST)
+template <typename T> T NpGuestFunction(T function) { return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function)); }
+#else
+template <typename T> T NpGuestFunction(T function) { return function; }
+#endif
+
+NpAllocatorEx LoadAllocator(const NpAllocatorEx* source, const char* function) {
+    NpAllocatorEx allocator = Load(source, function);
+    allocator.allocator.allocate = NpGuestFunction(allocator.allocator.allocate);
+    allocator.allocator.reallocate = NpGuestFunction(allocator.allocator.reallocate);
+    allocator.allocator.release = NpGuestFunction(allocator.allocator.release);
+    return allocator;
 }
 
 void ClearFields(NpRingBuf& ringBuf) {
@@ -114,7 +141,7 @@ void CommitRead(NpRingBuf& ringBuf, std::size_t size) {
 }
 
 void ReleaseBuffer(const NpRingBufMemory& ringBuf, const char* function) {
-    const NpAllocatorEx allocator = Load(ringBuf.allocator, function);
+    const NpAllocatorEx allocator = LoadAllocator(ringBuf.allocator, function);
     allocator.allocator.release(ringBuf.ringBuf.buf, allocator.allocator.context);
 }
 
@@ -348,7 +375,7 @@ void APS5_VABI _ZN3sce2np13RingBufMemory4dtorEv(NpRingBufMemory* self) {
 int APS5_VABI _ZN3sce2np13RingBufMemory4InitEm(NpRingBufMemory* self, std::size_t bufSize) {
     constexpr const char* Function = "sce::np::RingBufMemory::Init";
     NpRingBufMemory memory = Load(self, Function);
-    const NpAllocatorEx allocator = Load(memory.allocator, Function);
+    const NpAllocatorEx allocator = LoadAllocator(memory.allocator, Function);
     auto* buf = static_cast<std::uint8_t*>(allocator.allocator.allocate(bufSize, allocator.allocator.context));
     if (buf == nullptr) return allocator.outOfMemoryError;
     Require(memory.ringBuf.buf == nullptr, "sce::np::RingBufMemory::Init: the ring buffer already has a buffer");
@@ -371,7 +398,7 @@ int APS5_VABI _ZN3sce2np13RingBufMemory6ExpandEm(NpRingBufMemory* self, std::siz
     NpRingBufMemory memory = Load(self, Function);
     NpRingBuf& ringBuf = memory.ringBuf;
     Require(extraSize <= SIZE_MAX - ringBuf.bufSize, "sce::np::RingBufMemory::Expand: the new size overflows");
-    const NpAllocatorEx allocator = Load(memory.allocator, Function);
+    const NpAllocatorEx allocator = LoadAllocator(memory.allocator, Function);
     auto* buf = static_cast<std::uint8_t*>(allocator.allocator.reallocate(ringBuf.buf, ringBuf.bufSize + extraSize,
         allocator.allocator.context));
     if (buf == nullptr) return NP_RING_BUF_ERROR_OUT_OF_MEMORY;

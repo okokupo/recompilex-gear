@@ -1,5 +1,6 @@
 #include "prx/libScePosixForWebKit/include/Api.hpp"
 #include "prx/libc/include/General.hpp"
+#include <cstdio>
 #include <cstddef>
 #include <stdexcept>
 #include <string>
@@ -88,7 +89,10 @@ int APS5_VABI getpwnam_r_nid_postfix(const char* name, PosixForWebKitPasswd* pwd
 }
 
 PosixForWebKitPasswd* APS5_VABI getpwnam_nid_postfix(const char* name) {
-    if (name == nullptr) throw std::invalid_argument("getpwnam: null name");
+    if (name == nullptr) {
+        std::fprintf(stderr, "libScePosixForWebKit: getpwnam: null name\n");
+        return nullptr;
+    }
     std::string copy;
     if (CopyGuestString_nid_no_patch(name, 256, copy) != 0 || copy != "root") return nullptr;
     return getpwuid_nid_postfix(0);

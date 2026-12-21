@@ -12,6 +12,7 @@
 #include <array>
 #include <cctype>
 #include <cerrno>
+#include <cstdio>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -335,7 +336,11 @@ constexpr std::array<unsigned char, 256> kFoldLowerTable = [] {
 extern "C" {
 
 int APS5_VABI fnmatch_nid_postfix(const char* pattern, const char* string, int flags) {
-    if (pattern == nullptr || string == nullptr) throw std::invalid_argument("fnmatch: null pattern or string");
+    if (pattern == nullptr || string == nullptr) {
+        std::fprintf(stderr, "libScePosixForWebKit: fnmatch: null pattern or string\n");
+        *__error_nid_postfix() = PosixEinval;
+        return -1;
+    }
     std::array<char, 256> patStack;
     std::array<char, 256> strStack;
     std::string patHeap;
@@ -347,7 +352,9 @@ int APS5_VABI fnmatch_nid_postfix(const char* pattern, const char* string, int f
     constexpr std::size_t kMaxUnbounded = std::numeric_limits<std::size_t>::max();
     if (!ReadGuestStringBuffered(pattern, kMaxUnbounded, false, patStack, patLen, patHeap, patOnHeap) ||
         !ReadGuestStringBuffered(string, kMaxUnbounded, false, strStack, strLen, strHeap, strOnHeap)) {
-        throw std::invalid_argument("fnmatch: unreadable pattern or string");
+        std::fprintf(stderr, "libScePosixForWebKit: fnmatch: unreadable pattern or string\n");
+        *__error_nid_postfix() = PosixEfault;
+        return -1;
     }
     const char* patPtr = patOnHeap ? patHeap.c_str() : patStack.data();
     const char* strPtr = strOnHeap ? strHeap.c_str() : strStack.data();
@@ -542,14 +549,19 @@ int APS5_VABI clock_gettime_np(int clockId, KernelTimespec* tp) {
 }
 
 int GetenvNp_nid_no_patch(const char* name, char* buffer, std::size_t size) {
-    if (!name || !buffer)
-        throw std::invalid_argument("getenv_np requires a name and a buffer");
+    if (!name || !buffer) {
+        std::fprintf(stderr, "libScePosixForWebKit: getenv_np requires a name and a buffer\n");
+        *__error_nid_postfix() = PosixEinval;
+        return -1;
+    }
     std::array<char, 256> nameStack;
     std::string nameHeap;
     std::size_t nameLen = 0;
     bool nameOnHeap = false;
     if (!ReadGuestStringBuffered(name, MaxEnvStringLength, false, nameStack, nameLen, nameHeap, nameOnHeap))
-        throw std::invalid_argument("getenv_np requires a readable name");
+        std::fprintf(stderr, "libScePosixForWebKit: getenv_np requires a readable name\n");
+        *__error_nid_postfix() = PosixEfault;
+        return -1;
     const char* namePtr = nameOnHeap ? nameHeap.c_str() : nameStack.data();
     std::string moduleValue;
     const char* value = LookupModuleEnv(std::string_view(namePtr, nameLen), moduleValue)
@@ -559,11 +571,17 @@ int GetenvNp_nid_no_patch(const char* name, char* buffer, std::size_t size) {
         return -1;
     const std::size_t length = std::strlen(value);
     if (length >= size)
-        throw std::runtime_error("getenv_np: the console's handling of a value longer than the buffer is unknown");
+        std::fprintf(stderr, "libScePosixForWebKit: getenv_np: the value of %s is longer than the buffer of %zu bytes\n", namePtr, size);
+        *__error_nid_postfix() = PosixEinval;
+        return -1;
     const int savedErrno = errno;
     const bool copied = GuestCopyOut_nid_no_patch(buffer, value, length + 1);
     errno = savedErrno;
-    if (!copied) throw std::invalid_argument("getenv_np requires a writable buffer");
+    if (!copied) {
+        std::fprintf(stderr, "libScePosixForWebKit: getenv_np requires a writable buffer\n");
+        *__error_nid_postfix() = PosixEfault;
+        return -1;
+    }
     return 0;
 }
 
@@ -589,7 +607,9 @@ void* APS5_VABI mmap_np(void* address, std::size_t length, int protection, int f
     std::string resolvedName;
     if (name != nullptr) {
         if (!ReadGuestCString(name, resolvedName)) {
-            throw std::invalid_argument("mmap_np: unreadable name");
+            std::fprintf(stderr, "libScePosixForWebKit: mmap_np: unreadable name\n");
+            *__error_nid_postfix() = PosixEfault;
+            return reinterpret_cast<void*>(-1);
         }
     } else if ((flags & 1) != 0) {
         resolvedName = "SharedMemory";
@@ -620,7 +640,9 @@ int APS5_VABI msetname(void* address, std::size_t length, const char* name) {
     if (name == nullptr) return 0;
     std::string raw;
     if (!ReadGuestCString(name, raw)) {
-        throw std::invalid_argument("msetname: unreadable name");
+        std::fprintf(stderr, "libScePosixForWebKit: msetname: unreadable name\n");
+        *__error_nid_postfix() = PosixEfault;
+        return -1;
     }
     SetVirtualRangeNamePrefixed(address, length, raw);
     return 0;
@@ -645,7 +667,9 @@ int APS5_VABI setenv_np(const char* name, const char* value, int overwrite) {
     std::string valueCopy;
     if (!ReadGuestStringBuffered(name, MaxEnvStringLength, false, nameStack, nameLen, nameHeap, nameOnHeap) ||
         !ReadGuestCString(value, valueCopy)) {
-        throw std::invalid_argument("setenv_np: unreadable name or value");
+        std::fprintf(stderr, "libScePosixForWebKit: setenv_np: unreadable name or value\n");
+        *__error_nid_postfix() = PosixEfault;
+        return -1;
     }
     const std::string_view nameView(nameOnHeap ? nameHeap.c_str() : nameStack.data(), nameLen);
     std::lock_guard lock(ModuleEnvMutex());
@@ -681,7 +705,9 @@ int APS5_VABI scePosixForWebKit_sysinfo(PosixForWebKitSysinfo* info) {
     const bool wroteOne = wroteTotal && GuestCopyOut_nid_no_patch(reinterpret_cast<char*>(info) + offsetof(PosixForWebKitSysinfo, one), &one, sizeof(one));
     errno = savedErrno;
     if (!wroteTotal || !wroteOne) {
-        throw std::invalid_argument("scePosixForWebKit_sysinfo: unwritable output");
+        std::fprintf(stderr, "libScePosixForWebKit: sysinfo: unwritable output\n");
+        *__error_nid_postfix() = PosixEfault;
+        return -1;
     }
     return 0;
 }
