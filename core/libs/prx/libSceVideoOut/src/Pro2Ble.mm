@@ -72,6 +72,7 @@ struct VirtualPad {
     std::atomic<std::uint16_t> rumbleLow{0}, rumbleHigh{0};
     std::atomic<std::uint64_t> rumbleUntilNs{0};   // 0: the game wants no rumble
     SDL_JoystickID instanceId = -1;
+    SDL_JoystickID lastInstanceId = -1;
     SDL_Joystick* joystick = nullptr;
     VirtualState pushed;   // what the virtual controller last received, so only changes are written
     std::uint8_t vibrationSequence = 0;
@@ -141,6 +142,7 @@ struct VirtualPad {
         }
         const int index = DeviceIndexFor(instanceId);
         if (index >= 0) SDL_JoystickDetachVirtual(index);   // SDL then tells PadInput the controller is gone, and it closes its own reference
+        lastInstanceId = instanceId;
         instanceId = -1;
         rumbleUntilNs.store(0);
     }
@@ -174,7 +176,27 @@ struct Link {
     bool closed = false;
     bool handshaken = false;   // in use as the virtual game controller
     bool replyNotified = false;
+    Link* retiredNext = nullptr;
 };
+Link* g_retired = nullptr;
+
+bool PadHandleGone(const Link* link) {
+    return link->pad.lastInstanceId < 0 || SDL_JoystickFromInstanceID(link->pad.lastInstanceId) == nullptr;
+}
+
+bool ReleaseRetiredLinks(bool all) {
+    Link** at = &g_retired;
+    while (*at != nullptr) {
+        Link* link = *at;
+        if (all || PadHandleGone(link)) {
+            *at = link->retiredNext;
+            delete link;
+        } else {
+            at = &link->retiredNext;
+        }
+    }
+    return g_retired == nullptr;
+}
 
 dispatch_queue_t TransportQueue() {
     static dispatch_queue_t queue = dispatch_queue_create("recompilex.pro2ble", DISPATCH_QUEUE_SERIAL);
@@ -233,11 +255,13 @@ Pro2Central* g_delegate = nil;
 - (void)report:(NSData*)d;
 - (void)rumble:(std::uint64_t)now;
 - (void)teardown;
+- (void)retireLink;
 @end
 
 // The controller is gone or let go: its virtual game controller with it. Runs once per session
 static void Pro2SessionClosed(Pro2Session* s) {
     [s teardown];
+    [s retireLink];
     [g_delegate sessionClosed:s];
 }
 
@@ -268,8 +292,16 @@ static void Pro2SessionClosed(Pro2Session* s) {
 }
 
 - (void)dealloc {
+    if (_link == nullptr) return;
     if (_link->pad.Attached()) _link->pad.Detach();   // stop and teardown do this; only a session that somehow outlived them gets here
     delete _link;
+    _link = nullptr;
+}
+- (void)retireLink {
+    if (_link == nullptr) return;
+    if (_link->pad.Attached()) _link->pad.Detach();
+    _link->retiredNext = g_retired;
+    g_retired = _link;
     _link = nullptr;
 }
 
@@ -634,6 +666,7 @@ static void Pro2SessionClosed(Pro2Session* s) {
         [s stop];
         [g_central cancelPeripheralConnection:s.peripheral];
     }
+    ReleaseRetiredLinks(true);
     g_central.delegate = nil;
     g_central = nil;
     PRO2_LOG("Switch 2 Pro Controller support stopped: the scan is stopped and %u controller%s let go (%u in use, %u still connecting)", inUse + connecting, inUse + connecting == 1 ? "" : "s",
@@ -643,7 +676,7 @@ static void Pro2SessionClosed(Pro2Session* s) {
 - (void)sessionClosed:(Pro2Session*)session {
     [_sessions removeObjectForKey:session.peripheral.identifier];
     _tried[session.peripheral.identifier] = @(NowNs());
-    if (_sessions.count == 0) [self stopTick];
+    if (_sessions.count == 0 && g_retired == nullptr) [self stopTick];
 }
 
 - (void)startTick {
@@ -666,8 +699,9 @@ static void Pro2SessionClosed(Pro2Session* s) {
 }
 
 - (void)tick {
+    const bool noRetired = ReleaseRetiredLinks(false);
     if (_sessions.count == 0) {
-        [self stopTick];
+        if (noRetired) [self stopTick];
         return;
     }
     for (Pro2Session* s in _sessions.allValues) [s tick];
