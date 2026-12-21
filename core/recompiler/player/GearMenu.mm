@@ -47,6 +47,10 @@ rx::player::gear::Point SavedFraction() {
 
 @end
 
+@interface RxGearMenu ()
+- (void)scheduleFade;
+@end
+
 @interface RxGearRootController : UIViewController
 @property(nonatomic, weak) RxGearMenu* gear;
 @property(nonatomic, strong) UIView* dot;
@@ -93,11 +97,12 @@ rx::player::gear::Point SavedFraction() {
 }
 
 - (void)dotDragged:(UIPanGestureRecognizer*)pan {
-    [self.gear wake];
     const CGPoint translation = [pan translationInView:self.view];
     const rx::player::gear::Rect feasible = FeasibleRectOf(self.view);
-    if (pan.state == UIGestureRecognizerStateBegan)
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        [self.gear wake];
         self.dragOrigin = CGPointMake(self.dot.center.x - translation.x, self.dot.center.y - translation.y);
+    }
     if (pan.state == UIGestureRecognizerStateBegan || pan.state == UIGestureRecognizerStateChanged) {
         const rx::player::gear::Point moved =
             rx::player::gear::ClampedCentre(feasible, {self.dragOrigin.x + translation.x, self.dragOrigin.y + translation.y});
@@ -106,8 +111,10 @@ rx::player::gear::Point SavedFraction() {
         const rx::player::gear::Point fraction = rx::player::gear::FractionOf(feasible, {self.dot.center.x, self.dot.center.y});
         [NSUserDefaults.standardUserDefaults setObject:@[@(fraction.x), @(fraction.y)] forKey:PositionKey];
         if (self.gear.log) self.gear.log([NSString stringWithFormat:@"gear dot moved to %.3f, %.3f of the safe area", fraction.x, fraction.y]);
+        [self.gear scheduleFade];
     } else if (pan.state == UIGestureRecognizerStateCancelled || pan.state == UIGestureRecognizerStateFailed) {
         [self placeDot];
+        [self.gear scheduleFade];
     }
 }
 
