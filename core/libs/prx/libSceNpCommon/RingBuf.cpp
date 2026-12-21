@@ -29,6 +29,16 @@ void* const RingBufMemoryVtable[] = {
     nullptr, nullptr,
     reinterpret_cast<void*>(&_ZN3sce2np13RingBufMemoryD1Ev), reinterpret_cast<void*>(&_ZN3sce2np13RingBufMemoryD0Ev),
 };
+#if defined(APS5_RX_GUEST)
+[[maybe_unused]] const bool g_npRingBufVtableCallbacksRegistered = [] {
+    rx::RegisterBridge<&_ZN3sce2np7RingBufD1Ev>();
+    rx::RegisterBridge<&_ZN3sce2np7RingBufD0Ev>();
+    rx::RegisterBridge<&_ZN3sce2np13RingBufMemoryD1Ev>();
+    rx::RegisterBridge<&_ZN3sce2np13RingBufMemoryD0Ev>();
+    return true;
+}();
+#endif
+
 
 void Require(bool condition, const char* failure) {
     if (!condition) throw std::invalid_argument(failure);

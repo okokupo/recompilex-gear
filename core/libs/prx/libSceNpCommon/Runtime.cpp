@@ -415,12 +415,20 @@ void* const NpCondVtable[] = {
     reinterpret_cast<void*>(&_ZN3sce2np4CondD1Ev), reinterpret_cast<void*>(&_ZN3sce2np4CondD0Ev),
 };
 
-void RequireMutexInit(const NpMutexObject* self, const char* function) {
-    if (!self->isInit) throw std::invalid_argument(std::string(function) + ": the mutex is not initialized");
+bool RequireMutexInit(const NpMutexObject* self, const char* function) {
+    if (!self->isInit) {
+        std::fprintf(stderr, "[NpCommon] %s: the mutex is not initialized\n", function);
+        return false;
+    }
+    return true;
 }
 
-void RequireMutexResult(int result, const char* function) {
-    if (result != 0) throw std::runtime_error(std::string(function) + ": the kernel mutex call failed");
+bool RequireMutexResult(int result, const char* function) {
+    if (result != 0) {
+        std::fprintf(stderr, "[NpCommon] %s: the kernel mutex call failed with 0x%x\n", function, result);
+        return false;
+    }
+    return true;
 }
 
 constexpr int NP_ERROR_STREAM_BUFFER_TOO_SMALL = static_cast<int>(0x80559E0D);
@@ -627,9 +635,41 @@ void* const NpEventFlagVtable[] = {
     nullptr, nullptr,
     reinterpret_cast<void*>(&_ZN3sce2np9EventFlagD1Ev), reinterpret_cast<void*>(&_ZN3sce2np9EventFlagD0Ev),
 };
+#if defined(APS5_RX_GUEST)
+[[maybe_unused]] const bool g_npObjectVtableCallbacksRegistered = [] {
+    rx::RegisterBridge<&_ZN3sce2np9RefObjectD1Ev>();
+    rx::RegisterBridge<&_ZN3sce2np9RefObjectD0Ev>();
+    rx::RegisterBridge<&_ZN3sce2np9NpTitleIdD1Ev>();
+    rx::RegisterBridge<&_ZN3sce2np9NpTitleIdD0Ev>();
+    rx::RegisterBridge<&_ZN3sce2np13NpTitleSecretD1Ev>();
+    rx::RegisterBridge<&_ZN3sce2np13NpTitleSecretD0Ev>();
+    rx::RegisterBridge<&_ZN3sce2np8NpCommIdD1Ev>();
+    rx::RegisterBridge<&_ZN3sce2np8NpCommIdD0Ev>();
+    rx::RegisterBridge<&_ZN3sce2np9SemaphoreD1Ev>();
+    rx::RegisterBridge<&_ZN3sce2np9SemaphoreD0Ev>();
+    rx::RegisterBridge<&_ZN3sce2np5MutexD1Ev>();
+    rx::RegisterBridge<&_ZN3sce2np5MutexD0Ev>();
+    rx::RegisterBridge<&_ZN3sce2np4CondD1Ev>();
+    rx::RegisterBridge<&_ZN3sce2np4CondD0Ev>();
+    rx::RegisterBridge<&_ZN3sce2np18MemoryStreamReaderD1Ev>();
+    rx::RegisterBridge<&_ZN3sce2np18MemoryStreamReaderD0Ev>();
+    rx::RegisterBridge<&_ZN3sce2np18MemoryStreamReader4ReadEPNS0_6HandleEPvmPm>();
+    rx::RegisterBridge<&_ZN3sce2np18MemoryStreamWriterD1Ev>();
+    rx::RegisterBridge<&_ZN3sce2np18MemoryStreamWriterD0Ev>();
+    rx::RegisterBridge<&_ZN3sce2np18MemoryStreamWriter5WriteEPNS0_6HandleEPKvmPm>();
+    rx::RegisterBridge<&_ZN3sce2np9EventFlagD1Ev>();
+    rx::RegisterBridge<&_ZN3sce2np9EventFlagD0Ev>();
+    return true;
+}();
+#endif
 
-void RequireEventFlagInit(const NpEventFlagObject* self, const char* message) {
-    if (self->state == 0) throw std::invalid_argument(message);
+
+bool RequireEventFlagInit(const NpEventFlagObject* self, const char* message) {
+    if (self->state == 0) {
+        std::fprintf(stderr, "[NpCommon] %s\n", message);
+        return false;
+    }
+    return true;
 }
 
 #if defined(APS5_RX_GUEST)
@@ -1844,21 +1884,21 @@ void APS5_VABI _ZN3sce2np5Mutex7DestroyEv(NpMutexObject* self) {
 }
 
 bool APS5_VABI _ZN3sce2np5Mutex7TryLockEv(NpMutexObject* self) {
-    RequireMutexInit(self, "sce::np::Mutex::TryLock");
+    if (!RequireMutexInit(self, "sce::np::Mutex::TryLock")) return false;
     const int result = sceNpMutexTryLock(&self->mutex);
     if (result == NP_ERROR_MUTEX_BUSY) return false;
-    RequireMutexResult(result, "sce::np::Mutex::TryLock");
+    if (!RequireMutexResult(result, "sce::np::Mutex::TryLock")) return false;
     return true;
 }
 
 void APS5_VABI _ZN3sce2np5Mutex4LockEv(NpMutexObject* self) {
-    RequireMutexInit(self, "sce::np::Mutex::Lock");
-    RequireMutexResult(sceNpMutexLock(&self->mutex), "sce::np::Mutex::Lock");
+    if (!RequireMutexInit(self, "sce::np::Mutex::Lock")) return;
+    if (!RequireMutexResult(sceNpMutexLock(&self->mutex), "sce::np::Mutex::Lock")) return;
 }
 
 void APS5_VABI _ZN3sce2np5Mutex6UnlockEv(NpMutexObject* self) {
-    RequireMutexInit(self, "sce::np::Mutex::Unlock");
-    RequireMutexResult(sceNpMutexUnlock(&self->mutex), "sce::np::Mutex::Unlock");
+    if (!RequireMutexInit(self, "sce::np::Mutex::Unlock")) return;
+    if (!RequireMutexResult(sceNpMutexUnlock(&self->mutex), "sce::np::Mutex::Unlock")) return;
 }
 
 void APS5_VABI _ZN3sce2np4CondC1Ev(NpCondObject* self) {
@@ -2143,7 +2183,12 @@ void APS5_VABI _ZN3sce2np13NpTitleSecretC2ERK16SceNpTitleSecret(NpTitleSecretObj
 void APS5_VABI _ZN3sce2np13NpTitleSecretC1EPKvm(NpTitleSecretObject* self, const void* data, std::size_t size) {
     const void* const* const vtable = &NpTitleSecretVtable[2];
     StoreObjectBytes(&self->vtable, &vtable, sizeof(vtable), __func__);
-    if (size != NP_TITLE_SECRET_SIZE) throw std::invalid_argument("sce::np::NpTitleSecret: the size is not 128");
+    if (size != NP_TITLE_SECRET_SIZE) {
+        std::fprintf(stderr, "[NpCommon] sce::np::NpTitleSecret: the size %zu is not %zu, so the secret is left empty\n", size, NP_TITLE_SECRET_SIZE);
+        const NpTitleSecret empty {};
+        StoreObjectBytes(&self->secret, &empty, sizeof(empty), __func__);
+        return;
+    }
     const auto secret = LoadSecret(data, __func__);
     StoreObjectBytes(&self->secret, &secret, sizeof(secret), __func__);
 }
@@ -2506,28 +2551,28 @@ void APS5_VABI _ZN3sce2np9EventFlag7DestroyEv(NpEventFlagObject* self) {
 }
 
 int APS5_VABI _ZN3sce2np9EventFlag3SetEm(NpEventFlagObject* self, std::uint64_t pattern) {
-    RequireEventFlagInit(self, "sce::np::EventFlag::Set: the event flag is not initialized");
+    if (!RequireEventFlagInit(self, "sce::np::EventFlag::Set: the event flag is not initialized")) return NP_ERROR_NOT_INITIALIZED;
     return NpResult(sceKernelSetEventFlag(self->flag, pattern));
 }
 
 int APS5_VABI _ZN3sce2np9EventFlag4PollEmjPm(NpEventFlagObject* self, std::uint64_t pattern, std::uint32_t mode, std::uint64_t* result) {
-    RequireEventFlagInit(self, "sce::np::EventFlag::Poll: the event flag is not initialized");
+    if (!RequireEventFlagInit(self, "sce::np::EventFlag::Poll: the event flag is not initialized")) return NP_ERROR_NOT_INITIALIZED;
     return NpResult(sceNpPollEventFlag(self->flag, pattern, mode, result));
 }
 
 int APS5_VABI _ZN3sce2np9EventFlag4WaitEmjPmj(NpEventFlagObject* self, std::uint64_t pattern, std::uint32_t mode, std::uint64_t* result, std::uint32_t usec) {
-    RequireEventFlagInit(self, "sce::np::EventFlag::Wait: the event flag is not initialized");
+    if (!RequireEventFlagInit(self, "sce::np::EventFlag::Wait: the event flag is not initialized")) return NP_ERROR_NOT_INITIALIZED;
     KernelUseconds timeout = usec;
     return sceNpWaitEventFlag(self->flag, pattern, mode, result, usec != 0 ? &timeout : nullptr);
 }
 
 int APS5_VABI _ZN3sce2np9EventFlag5ClearEm(NpEventFlagObject* self, std::uint64_t pattern) {
-    RequireEventFlagInit(self, "sce::np::EventFlag::Clear: the event flag is not initialized");
+    if (!RequireEventFlagInit(self, "sce::np::EventFlag::Clear: the event flag is not initialized")) return NP_ERROR_NOT_INITIALIZED;
     return NpResult(sceKernelClearEventFlag(self->flag, pattern));
 }
 
 int APS5_VABI _ZN3sce2np9EventFlag6CancelEm(NpEventFlagObject* self, std::uint64_t pattern) {
-    RequireEventFlagInit(self, "sce::np::EventFlag::Cancel: the event flag is not initialized");
+    if (!RequireEventFlagInit(self, "sce::np::EventFlag::Cancel: the event flag is not initialized")) return NP_ERROR_NOT_INITIALIZED;
     int waiting = 0;
     return sceNpCancelEventFlag(self->flag, pattern, &waiting);
 }

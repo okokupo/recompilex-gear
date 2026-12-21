@@ -22,14 +22,18 @@
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/General.hpp"
 #include "prx/libkernel/include/Api.hpp"
+#include <cstdio>
+static constexpr int ParameterInvalidArgument = static_cast<int>(0x80553503);
 
 template <typename T>
 static int SetSessionScalar(void* self, std::size_t offset, const T* value, const char* function) {
     constexpr std::size_t Width = sizeof(T);
     static_assert(Width == 1 || Width == sizeof(int));
     const auto address = reinterpret_cast<std::uintptr_t>(self);
-    if (!self || address > std::numeric_limits<std::uintptr_t>::max() - offset - Width)
-        throw std::invalid_argument(std::string(function) + ": unwritable model");
+    if (!self || address > std::numeric_limits<std::uintptr_t>::max() - offset - Width) {
+        std::fprintf(stderr, "libSceNpCppWebApi: %s: unwritable model\n", function);
+        return ParameterInvalidArgument;
+    }
     auto* target = reinterpret_cast<void*>(address + offset);
     std::array<std::uint8_t, Width + 1> field{};
     field.back() = 1;
@@ -38,8 +42,14 @@ static int SetSessionScalar(void* self, std::size_t offset, const T* value, cons
     const bool written = read && GuestWritable_nid_no_patch(target, field.size()) &&
                          GuestCopyOut_nid_no_patch(target, field.data(), field.size());
     errno = savedErrno;
-    if (!read) throw std::invalid_argument(std::string(function) + ": unreadable value");
-    if (!written) throw std::invalid_argument(std::string(function) + ": unwritable model");
+    if (!read) {
+        std::fprintf(stderr, "libSceNpCppWebApi: %s: unreadable value\n", function);
+        return ParameterInvalidArgument;
+    }
+    if (!written) {
+        std::fprintf(stderr, "libSceNpCppWebApi: %s: unwritable model\n", function);
+        return ParameterInvalidArgument;
+    }
     int result = 0;
     std::memcpy(&result, field.data(), Width);
     return result;
@@ -124,7 +134,6 @@ static int InitializeParameterWithBody(void* self, const std::uint64_t* context,
 static int TerminateParameter(void* self);
 
 static constexpr int ParameterNotInitialized = static_cast<int>(0x80553502);
-static constexpr int ParameterInvalidArgument = static_cast<int>(0x80553503);
 static constexpr int ParameterAlreadyInitialized = static_cast<int>(0x8055350f);
 static constexpr int ParameterTerminatedUninitialized = static_cast<int>(0x80553510);
 static constexpr int ParameterBodyMissing = static_cast<int>(0x80553512);
@@ -1269,7 +1278,10 @@ static void DetachLibContextLocked(LibContextState* state) {
 static void* LibContextAllocate(void* libContext, const std::size_t size) {
     if (libContext == nullptr) return std::malloc(size);
     LibContextState* state = AcquireWritableLibContext(libContext);
-    if (state == nullptr) throw std::runtime_error("libSceNpCppWebApi allocates through an uninitialized or terminated LibContext");
+    if (state == nullptr) {
+        std::fprintf(stderr, "libSceNpCppWebApi: allocation through an uninitialized or terminated LibContext refused\n");
+        return nullptr;
+    }
     void* block = sceLibcMspaceMalloc_nid_postfix(state->mspace, size);
     ReleaseLibContext(state);
     return block;
@@ -1278,7 +1290,10 @@ static void* LibContextAllocate(void* libContext, const std::size_t size) {
 static void* LibContextReallocate(void* libContext, void* object, const std::size_t size) {
     if (libContext == nullptr) return std::realloc(object, size);
     LibContextState* state = AcquireWritableLibContext(libContext);
-    if (state == nullptr) throw std::runtime_error("libSceNpCppWebApi reallocates through an uninitialized or terminated LibContext");
+    if (state == nullptr) {
+        std::fprintf(stderr, "libSceNpCppWebApi: reallocation through an uninitialized or terminated LibContext refused\n");
+        return nullptr;
+    }
     void* block = sceLibcMspaceRealloc_nid_postfix(state->mspace, object, size);
     ReleaseLibContext(state);
     return block;
@@ -2378,7 +2393,10 @@ static VectorBody* VectorBodyFor(IntrusivePtr* self, const std::int32_t elementK
     auto* body = static_cast<VectorBody*>(self->object);
     if (body == nullptr) {
         const bool live = LibContextLive(self->libContext);
-        if (self->libContext != nullptr && !live) throw std::runtime_error("libSceNpCppWebApi allocates through an uninitialized or terminated LibContext");
+        if (self->libContext != nullptr && !live) {
+            std::fprintf(stderr, "libSceNpCppWebApi: vector allocation through an uninitialized or terminated LibContext refused\n");
+            return nullptr;
+        }
         body = live
             ? static_cast<VectorBody*>(LibContextAllocate(self->libContext, sizeof(VectorBody)))
             : static_cast<VectorBody*>(std::calloc(1, sizeof(VectorBody)));
