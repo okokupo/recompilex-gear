@@ -1991,9 +1991,9 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
         return;
     }
     NSString* vulkan = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libMoltenVK.dylib"];
+    RXLApplyLauncherEnvironment(game.titleId, root);
     setenv("ANYPS5_VULKAN_LIBRARY", vulkan.fileSystemRepresentation, 1);
     setenv("SDL_VULKAN_LIBRARY", vulkan.fileSystemRepresentation, 1);
-    RXLApplyLauncherEnvironment(game.titleId, root);
     [self prepareInputMapping];
     if (chdir(root.fileSystemRepresentation) != 0) {
         [self report:@"无法打开游戏文件夹。"];
