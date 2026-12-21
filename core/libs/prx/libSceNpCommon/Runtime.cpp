@@ -23,6 +23,9 @@
 #include "prx/libkernel/Pthread/include/Cond.hpp"
 #include "prx/libkernel/Pthread/include/Mutex.hpp"
 #include "prx/libkernel/Semaphore/include/Semaphore.hpp"
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
 
 static_assert(sizeof(NpCallout) == 0x28);
 
@@ -357,7 +360,27 @@ void DestroyMemoryHeap(NpMemoryHeap* heap) {
     UnmapKernelMemory(&heap->memory);
 }
 
+#if defined(APS5_RX_GUEST)
+void RegisterHeapAllocatorBridge() {
+    static const bool bridged = [] { rx::RegisterBridge<&HeapAllocate>(); rx::RegisterBridge<&HeapReallocate>(); rx::RegisterBridge<&HeapRelease>(); return true; }();
+    (void)bridged;
+}
+
+void RegisterMemoryHeapAllocatorBridge() {
+    static const bool bridged = [] {
+        rx::RegisterBridge<&MemoryHeapAllocate>();
+        rx::RegisterBridge<&MemoryHeapReallocate>();
+        rx::RegisterBridge<&MemoryHeapRelease>();
+        return true;
+    }();
+    (void)bridged;
+}
+#endif
+
 NpAllocator MemoryHeapAllocator(NpMemoryHeap* heap) {
+#if defined(APS5_RX_GUEST)
+    RegisterMemoryHeapAllocatorBridge();
+#endif
     return {MemoryHeapAllocate, MemoryHeapReallocate, MemoryHeapRelease, heap};
 }
 
@@ -609,13 +632,26 @@ void RequireEventFlagInit(const NpEventFlagObject* self, const char* message) {
     if (self->state == 0) throw std::invalid_argument(message);
 }
 
+#if defined(APS5_RX_GUEST)
+template <typename T> T NpGuestFunction(T function) { return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function)); }
+#else
+template <typename T> T NpGuestFunction(T function) { return function; }
+#endif
+
+NpAllocator BridgeAllocator(NpAllocator callbacks) {
+    callbacks.allocate = NpGuestFunction(callbacks.allocate);
+    callbacks.reallocate = NpGuestFunction(callbacks.reallocate);
+    callbacks.release = NpGuestFunction(callbacks.release);
+    return callbacks;
+}
+
 NpAllocator GuestAllocator(const void* allocator, const char* function) {
     NpAllocator callbacks {};
     const int savedErrno = errno;
     const bool copied = GuestCopyIn_nid_no_patch(&callbacks, allocator, sizeof(callbacks));
     errno = savedErrno;
     if (!copied) NotImplementedAt_nid_no_patch(function, __FILE__, __LINE__);
-    return callbacks;
+    return BridgeAllocator(callbacks);
 }
 
 void* AllocateObject(std::size_t size, NpAllocator* allocator) {
@@ -940,6 +976,9 @@ void APS5_VABI sceNpHeapDestroy(NpHeap* heap) {
 }
 
 void APS5_VABI sceNpHeapGetAllocator(NpHeap* heap, NpAllocator* allocator) {
+#if defined(APS5_RX_GUEST)
+    RegisterHeapAllocatorBridge();
+#endif
     const NpAllocator value{HeapAllocate, HeapReallocate, HeapRelease, heap};
     GuestCopyOut_nid_no_patch(allocator, &value, sizeof(value));
 }
@@ -1100,24 +1139,28 @@ char* APS5_VABI _sceNpHeapStrndup(NpHeap* heap, const char* text, std::size_t ma
 }
 
 void* APS5_VABI _sceNpAllocatorMalloc(NpAllocator* allocator, std::size_t size) {
-    return allocator->allocate(size, allocator->context);
+    const NpAllocator callbacks = GuestAllocator(allocator, __func__);
+    return callbacks.allocate(size, callbacks.context);
 }
 
 void* APS5_VABI _sceNpAllocatorRealloc(NpAllocator* allocator, void* pointer, std::size_t size) {
-    return allocator->reallocate(pointer, size, allocator->context);
+    const NpAllocator callbacks = GuestAllocator(allocator, __func__);
+    return callbacks.reallocate(pointer, size, callbacks.context);
 }
 
 void APS5_VABI _sceNpAllocatorFree(NpAllocator* allocator, void* pointer) {
-    allocator->release(pointer, allocator->context);
+    const NpAllocator callbacks = GuestAllocator(allocator, __func__);
+    callbacks.release(pointer, callbacks.context);
 }
 
 char* APS5_VABI _sceNpAllocatorStrdup(NpAllocator* allocator, const char* text) {
     std::size_t length = 0;
     if (!GuestTextLength(text, SIZE_MAX - 1, length)) return nullptr;
-    auto* copy = static_cast<char*>(allocator->allocate(length + 1, allocator->context));
+    const NpAllocator callbacks = GuestAllocator(allocator, __func__);
+    auto* copy = static_cast<char*>(callbacks.allocate(length + 1, callbacks.context));
     if (copy == nullptr) return nullptr;
     if (!GuestCopyIn_nid_no_patch(copy, text, length)) {
-        allocator->release(copy, allocator->context);
+        callbacks.release(copy, callbacks.context);
         return nullptr;
     }
     copy[length] = '\0';
@@ -1127,10 +1170,11 @@ char* APS5_VABI _sceNpAllocatorStrdup(NpAllocator* allocator, const char* text) 
 char* APS5_VABI _sceNpAllocatorStrndup(NpAllocator* allocator, const char* text, std::size_t maxLength) {
     std::size_t length = 0;
     if (!GuestTextLength(text, std::min(maxLength, SIZE_MAX - 1), length)) return nullptr;
-    auto* copy = static_cast<char*>(allocator->allocate(length + 1, allocator->context));
+    const NpAllocator callbacks = GuestAllocator(allocator, __func__);
+    auto* copy = static_cast<char*>(callbacks.allocate(length + 1, callbacks.context));
     if (copy == nullptr) return nullptr;
     if (!GuestCopyIn_nid_no_patch(copy, text, length)) {
-        allocator->release(copy, allocator->context);
+        callbacks.release(copy, callbacks.context);
         return nullptr;
     }
     copy[length] = '\0';
