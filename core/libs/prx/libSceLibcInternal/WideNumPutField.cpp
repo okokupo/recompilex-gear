@@ -6,6 +6,16 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestHeap.hpp"
 #include "prx/libc/include/GuestLocale.hpp"
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
+template <typename T> T GuestFunction(T function) {
+#if defined(APS5_RX_GUEST)
+    return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function));
+#else
+    return function;
+#endif
+}
 #include <atomic>
 #include <cerrno>
 #include <climits>
@@ -357,7 +367,7 @@ GuestLocale::OutputIterator APS5_VABI _ZNKSt7num_putIwSt19ostreambuf_iteratorIwS
             if (!vtable.thousandsSep || !IsExecutableAddress(reinterpret_cast<const void*>(vtable.thousandsSep))) {
                 throw std::invalid_argument("num_put<wchar_t>::_Iput: invalid numpunct thousandsSep callback");
             }
-            InsertWideSeparators(text, grouping, vtable.thousandsSep(widePunct), count, prefix);
+            InsertWideSeparators(text, grouping, GuestFunction(vtable.thousandsSep)(widePunct), count, prefix);
         }
     }
     return PutWideField(out, stream, ios, fill, text, prefix);

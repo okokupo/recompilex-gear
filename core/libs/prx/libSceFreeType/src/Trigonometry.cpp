@@ -107,11 +107,8 @@ void APS5_VABI FT_Vector_Unit_nid_postfix(GuestVector* vector, std::int64_t angl
 }
 
 std::int64_t APS5_VABI FT_Angle_Diff_nid_postfix(std::int64_t first, std::int64_t second) {
-    if ((first > 0 && second < std::numeric_limits<std::int64_t>::min() + first) ||
-        (first < 0 && second > std::numeric_limits<std::int64_t>::max() + first)) {
-        throw std::runtime_error("FT_Angle_Diff: overflowing signed angle subtraction is not implemented");
-    }
-    return FT_Angle_Diff(0, NormalizeAngle_nid_no_patch(second - first));
+    const auto difference = static_cast<std::int64_t>(static_cast<std::uint64_t>(second) - static_cast<std::uint64_t>(first));
+    return FT_Angle_Diff(0, NormalizeAngle_nid_no_patch(difference));
 }
 
 }
