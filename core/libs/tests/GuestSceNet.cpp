@@ -588,13 +588,7 @@ static void CheckScopeIdText() {
     Require(Failed(sceNetInetPtonWithScopeId(28, "fe80::1", reinterpret_cast<void*>(0x10), &scope), 14));
     Require(Failed(sceNetInetPtonWithScopeId(28, "fe80::1", address.data(), reinterpret_cast<std::uint32_t*>(0x10)), 14));
     Require(sceNetInetNtopWithScopeId(28, plain.data(), reinterpret_cast<char*>(0x10), text.size(), 0) == nullptr && *sceNetErrnoLoc() == 14);
-    bool threw = false;
-    try {
-        sceNetInetPtonWithScopeId(28, "fe80::1", nullptr, &scope);
-    } catch (const std::invalid_argument&) {
-        threw = true;
-    }
-    Require(threw);
+    Require(Failed(sceNetInetPtonWithScopeId(28, "fe80::1", nullptr, &scope), 14));
     *sceNetErrnoLoc() = 123;
     Require(sceNetInetNtopWithScopeId(28, nullptr, text.data(), text.size(), 0) == nullptr && *sceNetErrnoLoc() == 28);
     *sceNetErrnoLoc() = 123;
@@ -622,13 +616,7 @@ static void CheckDefaultRoute() {
     std::array<char, 16> text{};
     Require(sceNetInetNtop(2, &gateway, text.data(), text.size()) == text.data());
     Require(std::strcmp(text.data(), route) == 0);
-    bool threw = false;
-    try {
-        sceNetConfigGetDefaultRoute(nullptr);
-    } catch (const std::invalid_argument&) {
-        threw = true;
-    }
-    Require(threw);
+    Require(sceNetConfigGetDefaultRoute(nullptr) == static_cast<int>(0x8041130Eu));
     errno = 71;
     Require(Failed(sceNetConfigGetDefaultRoute(reinterpret_cast<std::uint32_t*>(0x10)), 14));
     Require(errno == 14);
@@ -1530,13 +1518,7 @@ static void CheckMessages(int receiver, int sender, const std::array<std::uint8_
     NetMsghdr with_control = send;
     with_control.control = control;
     with_control.control_length = sizeof(control);
-    bool threw = false;
-    try {
-        sceNetSendmsg(sender, &with_control, 0);
-    } catch (const std::runtime_error&) {
-        threw = true;
-    }
-    Require(threw);
+    Require(Failed(sceNetSendmsg(sender, &with_control, 0), 22));
 }
 
 static void CheckOverlappingReceiveVectors(int receiver, int sender, const std::array<std::uint8_t, 16>& address) {
@@ -4231,10 +4213,7 @@ int main(int argc, char** argv) {
     Require(plain == resolvedPlain);
     Require(sceNetResolverGetError(resolver, &resolver_error) == 0 && resolver_error == static_cast<int>(0x804101E1));
     for (const int flags : {0x1, 0x10000}) {
-        bool threw = false;
-        try { sceNetResolverStartNtoaMultipleRecords(resolver, "localhost", reinterpret_cast<NetResolverInfo*>(plain.data()), 5000000, 1, flags); }
-        catch (const std::runtime_error&) { threw = true; }
-        Require(threw && plain == resolved);
+        Require(Failed(sceNetResolverStartNtoaMultipleRecords(resolver, "localhost", reinterpret_cast<NetResolverInfo*>(plain.data()), 5000000, 1, flags), 22) && plain == resolved);
     }
 
     const std::array<std::uint8_t, 4> loopback{127, 0, 0, 1};
@@ -4297,11 +4276,7 @@ int main(int argc, char** argv) {
     Require(sceNetResolverStartNtoaMultipleRecordsEx(resolver, "localhost", reinterpret_cast<NetResolverInfo*>(records.data()), 5000000, 1, 0) ==
         static_cast<int>(0x80410104) && *sceNetErrnoLoc() == 4 && records == resolved);
     Require(sceNetResolverStartNtoa(resolver, "localhost", ipv4.data(), 5000000, 1, 0) == 0);
-    for (const int flags : {0x4, -1}) {
-        bool threw = false;
-        try { sceNetResolverAbort(resolver, flags); } catch (const std::runtime_error&) { threw = true; }
-        Require(threw);
-    }
+    for (const int flags : {0x4, -1}) Require(Failed(sceNetResolverAbort(resolver, flags), 22));
     Require(sceNetResolverStartNtoa(resolver, "localhost", ipv4.data(), 5000000, 1, 0) == 0);
 
     std::array<std::uint8_t, 16> loopback6{};
@@ -4366,10 +4341,7 @@ int main(int argc, char** argv) {
     Require(sceNetResolverStartAton6(resolver + 1000, loopback6.data(), reverse, sizeof(reverse), 5000000, 1, 0) ==
         static_cast<int>(0x80410109) && *sceNetErrnoLoc() == 9);
     for (const int flags : {0x1, 0x10000, -1}) {
-        bool threw = false;
-        try { sceNetResolverStartAton6(resolver, loopback6.data(), reverse, sizeof(reverse), 5000000, 1, flags); }
-        catch (const std::runtime_error&) { threw = true; }
-        Require(threw);
+        Require(Failed(sceNetResolverStartAton6(resolver, loopback6.data(), reverse, sizeof(reverse), 5000000, 1, flags), 22));
     }
 
     const int other = sceNetResolverCreate("guest-sce-net-other", 0, 0);
