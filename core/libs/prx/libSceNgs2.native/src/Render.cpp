@@ -707,19 +707,23 @@ static void WriteOutput(const Ngs2RenderBufferInfo& output, const std::vector<fl
     }
 }
 
-static std::vector<std::size_t> OutputBytes(const Ngs2System& system, const Ngs2RenderBufferInfo* bufferInfo, std::uint32_t numBufferInfo) {
+static int OutputBytes(const Ngs2System& system, const Ngs2RenderBufferInfo* bufferInfo, std::uint32_t numBufferInfo, std::vector<std::size_t>& outputBytes) {
     const auto grain = system.option.num_grain_samples;
-    std::vector<std::size_t> outputBytes(numBufferInfo);
+    outputBytes.assign(numBufferInfo, 0);
     for (std::uint32_t i = 0; i < numBufferInfo; i++) {
         const auto& output = bufferInfo[i];
         if (output.buffer == nullptr) continue;
         if (output.num_channels == 0 || output.num_channels > NGS2_MAX_CHANNELS) {
-            throw std::invalid_argument("NGS2: render channel count is invalid");
+            APS5_LOG_ERR("NGS2: sceNgs2SystemRender rejected render buffer %u: num_channels %u, allowed 1 to %u", i, output.num_channels, NGS2_MAX_CHANNELS);
+            return SCE_NGS2_ERROR_INVALID_NUM_CHANNELS;
         }
         outputBytes[i] = static_cast<std::size_t>(grain) * output.num_channels * SampleBytes(output.waveform_type);
-        if (output.buffer_size < outputBytes[i]) throw std::invalid_argument("NGS2: render buffer " + std::to_string(i) + " is too small");
+        if (output.buffer_size < outputBytes[i]) {
+            APS5_LOG_ERR("NGS2: sceNgs2SystemRender rejected render buffer %u: buffer_size %zu, need at least %zu", i, output.buffer_size, outputBytes[i]);
+            return SCE_NGS2_ERROR_INVALID_RENDER_BUFFER;
+        }
     }
-    return outputBytes;
+    return SCE_NGS2_OK;
 }
 
 void Ngs2RenderRefused(const Ngs2System& system, const Ngs2RenderBufferInfo* bufferInfo, std::uint32_t numBufferInfo) {
@@ -732,16 +736,21 @@ void Ngs2RenderRefused(const Ngs2System& system, const Ngs2RenderBufferInfo* buf
     }
 }
 
-void Ngs2RenderSilence(const Ngs2System& system, const Ngs2RenderBufferInfo* bufferInfo, std::uint32_t numBufferInfo) {
-    const auto outputBytes = OutputBytes(system, bufferInfo, numBufferInfo);
+int Ngs2RenderSilence(const Ngs2System& system, const Ngs2RenderBufferInfo* bufferInfo, std::uint32_t numBufferInfo) {
+    std::vector<std::size_t> outputBytes;
+    const int checked = OutputBytes(system, bufferInfo, numBufferInfo, outputBytes);
+    if (checked != SCE_NGS2_OK) return checked;
     for (std::uint32_t i = 0; i < numBufferInfo; i++) {
         if (outputBytes[i] != 0) std::memset(bufferInfo[i].buffer, 0, outputBytes[i]);
     }
+    return SCE_NGS2_OK;
 }
 
-void Ngs2RenderSystem(Ngs2System& system, const Ngs2RenderBufferInfo* bufferInfo, std::uint32_t numBufferInfo) {
+int Ngs2RenderSystem(Ngs2System& system, const Ngs2RenderBufferInfo* bufferInfo, std::uint32_t numBufferInfo) {
     const auto grain = system.option.num_grain_samples;
-    const auto outputBytes = OutputBytes(system, bufferInfo, numBufferInfo);
+    std::vector<std::size_t> outputBytes;
+    const int checked = OutputBytes(system, bufferInfo, numBufferInfo, outputBytes);
+    if (checked != SCE_NGS2_OK) return checked;
     std::vector<Ngs2Voice*> voices;
     for (auto* rack : system.racks) {
         for (auto& voice : rack->voices) {

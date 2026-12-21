@@ -40,14 +40,11 @@ static std::size_t RackOptionSize(std::uint32_t rackId) {
         case SCE_NGS2_RACK_ID_CUSTOM_SAMPLER: return sizeof(Ngs2CustomSamplerRackOption);
         case SCE_NGS2_RACK_ID_CUSTOM_SUBMIXER: return sizeof(Ngs2CustomSubmixerRackOption);
         case SCE_NGS2_RACK_ID_CUSTOM_MASTERING: return sizeof(Ngs2CustomMasteringRackOption);
-        default: throw std::runtime_error("NGS2: rack id " + Ngs2Hex(rackId) + " is not implemented");
+        default: return 0;
     }
 }
 
 static RackOptions DefaultRackOption(std::uint32_t rackId) {
-    if (rackId == SCE_NGS2_RACK_ID_CUSTOM_SAMPLER || rackId == SCE_NGS2_RACK_ID_CUSTOM_SUBMIXER || rackId == SCE_NGS2_RACK_ID_CUSTOM_MASTERING) {
-        throw std::runtime_error("NGS2: default custom rack options are not implemented");
-    }
     RackOptions options{};
     auto& common = options.common;
     common.size = RackOptionSize(rackId);
@@ -105,7 +102,15 @@ static bool CustomMasteringHasModules(std::uint32_t rackId, const Ngs2RackOption
 
 static int CheckedRackOption(std::uint32_t rackId, const Ngs2RackOption* option, RackOptions& options) {
     const auto size = RackOptionSize(rackId);
+    if (size == 0) {
+        APS5_LOG_ERR("NGS2: rack id %u is not supported", rackId);
+        return SCE_NGS2_ERROR_INVALID_PARAM_ID;
+    }
     if (option == nullptr) {
+        if (rackId == SCE_NGS2_RACK_ID_CUSTOM_SAMPLER || rackId == SCE_NGS2_RACK_ID_CUSTOM_SUBMIXER || rackId == SCE_NGS2_RACK_ID_CUSTOM_MASTERING) {
+            APS5_LOG_ERR("NGS2: rack %u requires a rack option, got null", rackId);
+            return SCE_NGS2_ERROR_INVALID_OPTION_SIZE;
+        }
         options = DefaultRackOption(rackId);
         return SCE_NGS2_OK;
     }
@@ -127,7 +132,8 @@ static int CheckedRackOption(std::uint32_t rackId, const Ngs2RackOption* option,
     }
     if (rackId == SCE_NGS2_RACK_ID_CUSTOM_SUBMIXER && options.customSubmixer.max_inputs == 0) return SCE_NGS2_ERROR_INVALID_MAX_INPUTS;
     if ((rackId == SCE_NGS2_RACK_ID_CUSTOM_SUBMIXER || rackId == SCE_NGS2_RACK_ID_CUSTOM_MASTERING) && (options.customSubmixer.max_inputs == 0 || options.customSubmixer.max_inputs > SCE_NGS2_CUSTOM_SUBMIXER_MAX_INPUTS)) {
-        throw std::runtime_error("NGS2: custom submixer racks with " + std::to_string(options.customSubmixer.max_inputs) + " inputs are not implemented");
+        APS5_LOG_ERR("NGS2: rack %u option rejected: max_inputs %u, allowed 1 to %u", rackId, options.customSubmixer.max_inputs, static_cast<std::uint32_t>(SCE_NGS2_CUSTOM_SUBMIXER_MAX_INPUTS));
+        return SCE_NGS2_ERROR_INVALID_MAX_INPUTS;
     }
     if (!PS4_LIBRARY && rackId == SCE_NGS2_RACK_ID_CUSTOM_MASTERING && options.customSubmixer.custom_rack_option.num_modules != 0) {
         if (options.common.max_grain_samples == 0) return SCE_NGS2_ERROR_INVALID_MAX_GRAIN_SAMPLES;
@@ -145,13 +151,15 @@ static int CheckedRackOption(std::uint32_t rackId, const Ngs2RackOption* option,
     if (rackId == SCE_NGS2_RACK_ID_CUSTOM_SAMPLER && options.customSampler.max_waveform_blocks == 0) return SCE_NGS2_ERROR_INVALID_NUM_WAVEFORM_BLOCKS;
     if (maxChannels > NGS2_MAX_CHANNELS && rackId != SCE_NGS2_RACK_ID_CUSTOM_SUBMIXER) {
         if (rackId == SCE_NGS2_RACK_ID_CUSTOM_MASTERING) {
-            throw std::runtime_error("NGS2: custom mastering racks with " + std::to_string(maxChannels) + " channels are not implemented");
+            APS5_LOG_ERR("NGS2: rack %u option rejected: %u channels, at most %u supported", rackId, maxChannels, NGS2_MAX_CHANNELS);
+            return SCE_NGS2_ERROR_INVALID_NUM_CHANNELS;
         }
         APS5_LOG_ERR("NGS2: rack %u option rejected: %u channels, at most %u supported", rackId, maxChannels, NGS2_MAX_CHANNELS);
         return SCE_NGS2_ERROR_INVALID_NUM_CHANNELS;
     }
     if (rackId == SCE_NGS2_RACK_ID_REVERB && options.reverb.reverb_size != 1) {
-        throw std::runtime_error("NGS2: reverb rack size " + std::to_string(options.reverb.reverb_size) + " is not implemented");
+        APS5_LOG_ERR("NGS2: rack %u option rejected: reverb_size %u, only 1 is supported", rackId, options.reverb.reverb_size);
+        return SCE_NGS2_ERROR_INVALID_REVERB_OPTION;
     }
     return SCE_NGS2_OK;
 }
@@ -278,10 +286,7 @@ int APS5_VABI sceNgs2RackQueryBufferSize(uint32_t rack_id, const Ngs2RackOption*
     if (buffer_info == nullptr) return SCE_NGS2_ERROR_INVALID_OUT_ADDRESS;
     RackOptions options{};
     const int result = CheckedRackOption(rack_id, option, options);
-    const bool measuredModuleError = rack_id == SCE_NGS2_RACK_ID_CUSTOM_MASTERING &&
-        (result == SCE_NGS2_ERROR_INVALID_STATE_SIZE || result == SCE_NGS2_ERROR_INVALID_STATE_OFFSET || result == SCE_NGS2_ERROR_INVALID_PEAK_METER_BLOCKS);
-    if (result == SCE_NGS2_ERROR_INVALID_NUM_WAVEFORM_BLOCKS || measuredModuleError) return result;
-    if (result != SCE_NGS2_OK) throw std::invalid_argument("NGS2: invalid rack option, rejected at creation with " + Ngs2Hex(static_cast<std::uint32_t>(result)));
+    if (result != SCE_NGS2_OK) return result;
     Ngs2ContextBufferInfo cleared{};
     cleared.host_buffer_size = sizeof(Ngs2Rack);
     if (!WriteGuest(buffer_info, cleared)) return SCE_NGS2_ERROR_INVALID_OUT_ADDRESS;

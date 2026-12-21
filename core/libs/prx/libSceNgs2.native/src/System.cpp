@@ -295,7 +295,10 @@ static int CheckSystemOption(const Ngs2SystemOption* option, Ngs2SystemOption& c
     }
     if (option->size != sizeof(Ngs2SystemOption)) return SCE_NGS2_ERROR_INVALID_OPTION_SIZE;
     constexpr std::uint32_t knownFlags = 0x2;
-    if ((option->flags & ~knownFlags) != 0) throw std::runtime_error("NGS2: system option flags " + Ngs2Hex(option->flags) + " are not implemented");
+    if ((option->flags & ~knownFlags) != 0) {
+        APS5_LOG_ERR("NGS2: system option rejected: flags 0x%x, only 0x%x is supported", option->flags, knownFlags);
+        return SCE_NGS2_ERROR_INVALID_PARAM_ID;
+    }
     if (!ValidGrainSamples(option->max_grain_samples, MAX_GRAIN_SAMPLES)) return SCE_NGS2_ERROR_INVALID_MAX_GRAIN_SAMPLES;
     if (!ValidGrainSamples(option->num_grain_samples, option->max_grain_samples)) return SCE_NGS2_ERROR_INVALID_NUM_GRAIN_SAMPLES;
     if (!ValidSampleRate(option->sample_rate)) return SCE_NGS2_ERROR_INVALID_SAMPLE_RATE;
@@ -603,10 +606,18 @@ int APS5_VABI sceNgs2SystemRender(uintptr_t system_handle, const Ngs2RenderBuffe
     if (system == nullptr) return SCE_NGS2_ERROR_INVALID_SYSTEM_HANDLE;
     constexpr std::uint32_t MaxRenderBufferCount = 31;
     if (num_buffer_info > MaxRenderBufferCount) return SCE_NGS2_ERROR_INVALID_NUM_RENDER_BUFFERS;
-    if (buffer_info == nullptr || num_buffer_info == 0) APS5_INVALID_ARG_EX;
+    if (buffer_info == nullptr || num_buffer_info == 0) {
+        APS5_LOG_ERR("NGS2: sceNgs2SystemRender rejected render buffers: buffer_info %p, num_buffer_info %u", static_cast<const void*>(buffer_info), num_buffer_info);
+        return buffer_info == nullptr ? SCE_NGS2_ERROR_INVALID_RENDER_BUFFER : SCE_NGS2_ERROR_INVALID_NUM_RENDER_BUFFERS;
+    }
     std::array<Ngs2RenderBufferInfo, MaxRenderBufferCount> localBufferInfo;
     const auto bufferInfoSize = static_cast<std::size_t>(num_buffer_info) * sizeof(localBufferInfo[0]);
-    if (!ReadGuestBytes(localBufferInfo.data(), buffer_info, bufferInfoSize)) APS5_INVALID_ARG_EX;
+    if (!ReadGuestBytes(localBufferInfo.data(), buffer_info, bufferInfoSize)) {
+        const int savedErrno = errno;
+        APS5_LOG_ERR("NGS2: sceNgs2SystemRender cannot read %u render buffer infos at %p", num_buffer_info, static_cast<const void*>(buffer_info));
+        errno = savedErrno;
+        return SCE_NGS2_ERROR_INVALID_RENDER_BUFFER;
+    }
     const auto* buffers = localBufferInfo.data();
     for (std::uint32_t i = 0; i < num_buffer_info; i++) {
         const auto waveform_type = buffers[i].waveform_type;
@@ -627,8 +638,7 @@ int APS5_VABI sceNgs2SystemRender(uintptr_t system_handle, const Ngs2RenderBuffe
         std::lock_guard locks(SystemLockMutex());
         auto& found = SystemLocks().at(system_handle);
         if (found.depth != 0 && found.owner != self) {
-            Ngs2RenderSilence(*system, buffers, num_buffer_info);
-            return SCE_NGS2_OK;
+            return Ngs2RenderSilence(*system, buffers, num_buffer_info);
         }
         found.owner = self;
         found.depth++;
@@ -647,8 +657,7 @@ int APS5_VABI sceNgs2SystemRender(uintptr_t system_handle, const Ngs2RenderBuffe
             ReleaseSystemLock(*state);
         }
     } release{state, system};
-    Ngs2RenderSystem(*system, buffers, num_buffer_info);
-    return SCE_NGS2_OK;
+    return Ngs2RenderSystem(*system, buffers, num_buffer_info);
 }
 
 int APS5_VABI sceNgs2SystemResetOption(Ngs2SystemOption* option) {

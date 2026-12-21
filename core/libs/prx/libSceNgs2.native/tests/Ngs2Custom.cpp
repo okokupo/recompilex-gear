@@ -99,6 +99,11 @@ static Ngs2CustomSubmixerRackOption RackOption(const Ngs2CustomUserFx2ModuleOpti
     return option;
 }
 
+static int QueryResult(const Ngs2CustomSubmixerRackOption& option) {
+    Ngs2ContextBufferInfo query{};
+    return sceNgs2RackQueryBufferSize(SCE_NGS2_RACK_ID_CUSTOM_SUBMIXER, &option.custom_rack_option.rack_option, &query);
+}
+
 template <typename TException>
 static bool CreateThrows(const Ngs2CustomSubmixerRackOption& option) {
     Ngs2ContextBufferInfo query{};
@@ -328,14 +333,7 @@ static void TestRackOptions() {
     badSize.custom_module_option.size = 8;
     option = RackOption(&badSize, 1);
     Require(CreateThrows<std::invalid_argument>(option));
-    bool failed = false;
-    try {
-        sceNgs2RackQueryBufferSize(SCE_NGS2_RACK_ID_CUSTOM_SUBMIXER, nullptr, &query);
-
-    } catch (const std::runtime_error&) {
-        failed = true;
-    }
-    Require(failed && calls.setupVoices.empty());
+    Require(sceNgs2RackQueryBufferSize(SCE_NGS2_RACK_ID_CUSTOM_SUBMIXER, nullptr, &query) == SCE_NGS2_ERROR_INVALID_OPTION_SIZE && calls.setupVoices.empty());
 
     auto withControl = Module(Gain);
     withControl.control_handler = ControlHandler;
@@ -574,7 +572,7 @@ static void TestCustomRackChecks() {
     auto option = good;
     option.custom_rack_option.num_buffers = 0;
     Require(create(option) == SCE_NGS2_ERROR_INVALID_NUM_BUFFERS);
-    Require(CreateThrows<std::invalid_argument>(option));
+    Require(QueryResult(option) == SCE_NGS2_ERROR_INVALID_NUM_BUFFERS);
     option.custom_rack_option.num_buffers = SCE_NGS2_CUSTOM_MAX_BUFFERS + 1;
     Require(create(option) == SCE_NGS2_ERROR_INVALID_NUM_BUFFERS);
     option = good;
@@ -589,12 +587,12 @@ static void TestCustomRackChecks() {
     Require(create(option) == SCE_NGS2_ERROR_INVALID_BUFFER_INDEX);
     option = good;
     option.max_inputs = SCE_NGS2_CUSTOM_SUBMIXER_MAX_INPUTS + 1;
-    Require(CreateThrows<std::runtime_error>(option));
+    Require(QueryResult(option) == SCE_NGS2_ERROR_INVALID_MAX_INPUTS);
 
     option = good;
     option.max_inputs = 0;
     Require(create(option) == SCE_NGS2_ERROR_INVALID_MAX_INPUTS);
-    Require(CreateThrows<std::invalid_argument>(option));
+    Require(QueryResult(option) == SCE_NGS2_ERROR_INVALID_MAX_INPUTS);
     option.custom_rack_option.num_buffers = 0;
     option.custom_rack_option.rack_option.max_ports = 0;
     option.custom_rack_option.rack_option.max_matrices = 0;
@@ -609,7 +607,7 @@ static void TestCustomRackChecks() {
     option.custom_rack_option.rack_option.max_matrices = 0;
     option.custom_rack_option.state_size = 0;
     Require(create(option) == SCE_NGS2_ERROR_INVALID_MAX_PORTS);
-    Require(CreateThrows<std::invalid_argument>(option));
+    Require(QueryResult(option) == SCE_NGS2_ERROR_INVALID_MAX_PORTS);
     option = good;
     option.custom_rack_option.rack_option.max_matrices = 0;
     option.custom_rack_option.state_size = 0;
@@ -618,7 +616,7 @@ static void TestCustomRackChecks() {
     for (const std::uint32_t stateSize : {0u, 4u, 12u, 15u}) {
         option.custom_rack_option.state_size = stateSize;
         Require(create(option) == SCE_NGS2_ERROR_INVALID_STATE_SIZE);
-        Require(CreateThrows<std::invalid_argument>(option));
+        Require(QueryResult(option) == SCE_NGS2_ERROR_INVALID_STATE_SIZE);
     }
     option.custom_rack_option.num_modules = 0;
     option.custom_rack_option.state_size = 16;

@@ -1558,11 +1558,9 @@ static void TestReverbSetup() {
     option.reverb_size = 1;
     Ngs2ContextBufferInfo query{};
     Require(sceNgs2RackQueryBufferSize(SCE_NGS2_RACK_ID_REVERB, &option.rack_option, &query) == SCE_NGS2_OK);
-    for (std::uint32_t size : {0u, 2u}) {
+    for (const std::uint32_t size : {0u, 2u}) {
         option.reverb_size = size;
-        bool unsupported = false;
-        try { sceNgs2RackQueryBufferSize(SCE_NGS2_RACK_ID_REVERB, &option.rack_option, &query); } catch (const std::runtime_error&) { unsupported = true; }
-        Require(unsupported);
+        Require(sceNgs2RackQueryBufferSize(SCE_NGS2_RACK_ID_REVERB, &option.rack_option, &query) == SCE_NGS2_ERROR_INVALID_REVERB_OPTION);
     }
 }
 
@@ -1587,15 +1585,9 @@ static void TestSampleRate() {
     Require(sceNgs2SystemDestroy(system, nullptr) == SCE_NGS2_OK);
 }
 
-static bool SystemOptionThrows(const Ngs2SystemOption& option) {
+static int SystemOptionResult(const Ngs2SystemOption& option) {
     Ngs2ContextBufferInfo query{};
-    try {
-        sceNgs2SystemQueryBufferSize(&option, &query);
-
-    } catch (const std::runtime_error&) {
-        return true;
-    }
-    return false;
+    return sceNgs2SystemQueryBufferSize(&option, &query);
 }
 
 static void TestSystemOptionFlags() {
@@ -1619,7 +1611,7 @@ static void TestSystemOptionFlags() {
 
     for (const std::uint32_t flags : {0x1u, 0x3u, 0x4u, 0x80000000u, 0x80000002u}) {
         option.flags = flags;
-        Require(SystemOptionThrows(option));
+        Require(SystemOptionResult(option) == SCE_NGS2_ERROR_INVALID_PARAM_ID);
     }
 }
 
@@ -3410,16 +3402,14 @@ static void TestSilentRenderValidation() {
     const auto system = CreateSystem();
     std::vector<float> out(Grain, 123.0f);
     Ngs2RenderBufferInfo info{out.data(), out.size() * sizeof(float) - 1, SCE_NGS2_WAVEFORM_TYPE_PCM_F32L, 1};
-    const auto invalid = [&] {
-        bool rejected = false;
-        try { sceNgs2SystemRender(system, &info, 1); } catch (const std::invalid_argument&) { rejected = true; }
-        Require(rejected);
+    const auto invalid = [&](int expected) {
+        Require(sceNgs2SystemRender(system, &info, 1) == expected);
         Require(std::all_of(out.begin(), out.end(), [](float value) { return value == 123.0f; }));
     };
-    invalid();
+    invalid(SCE_NGS2_ERROR_INVALID_RENDER_BUFFER);
     info.buffer_size++;
     info.num_channels = 0;
-    invalid();
+    invalid(SCE_NGS2_ERROR_INVALID_NUM_CHANNELS);
     info.num_channels = 1;
     info.waveform_type = UINT32_MAX;
     Require(sceNgs2SystemRender(system, &info, 1) == SCE_NGS2_ERROR_INVALID_WAVEFORM_TYPE);
