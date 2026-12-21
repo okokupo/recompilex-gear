@@ -49,6 +49,9 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
 #include <limits>
 #include <new>
 #include <stdexcept>
@@ -185,6 +188,10 @@ void APS5_VABI _ZN3rtc11RateTrackerC1Elm_nid_postfix(WebRtcRateTracker* tracker,
     WebRtcRateTracker host{};
     CopyInTracker(tracker, host, message);
     auto* buckets = static_cast<std::int64_t*>(_Znam_nid_postfix((bucketCount + 1) * sizeof(std::int64_t)));
+#if defined(APS5_RX_GUEST)
+    static const bool vtableBridged = (rx::RegisterBridge<&_ZN3rtc11RateTrackerD1Ev_nid_postfix>(), rx::RegisterBridge<&DeleteRateTracker_nid_no_patch>(), rx::RegisterBridge<&RateTrackerTime_nid_no_patch>(), true);
+    (void)vtableBridged;
+#endif
     host.vtable = Vtable + 2;
     host.bucketMilliseconds = bucketMilliseconds;
     host.bucketCount = bucketCount;
@@ -208,6 +215,10 @@ void APS5_VABI _ZN3rtc11RateTrackerD1Ev_nid_postfix(WebRtcRateTracker* tracker) 
         ReadBucket(host.sampleBuckets, 0, message);
     {
         ErrnoGuard guard;
+#if defined(APS5_RX_GUEST)
+        static const bool vtableBridged = (rx::RegisterBridge<&_ZN3rtc11RateTrackerD1Ev_nid_postfix>(), rx::RegisterBridge<&DeleteRateTracker_nid_no_patch>(), rx::RegisterBridge<&RateTrackerTime_nid_no_patch>(), true);
+        (void)vtableBridged;
+#endif
         if (!GuestPtr<void* const*>(reinterpret_cast<void* const**>(tracker)).CopyOut(Vtable + 2))
             throw std::invalid_argument(message);
     }

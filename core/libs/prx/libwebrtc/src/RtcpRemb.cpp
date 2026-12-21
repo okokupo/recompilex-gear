@@ -244,6 +244,12 @@ bool APS5_VABI _ZN6webrtc4rtcp4Remb5ParseERKNS0_12CommonHeaderE_nid_postfix(WebR
 void APS5_VABI _ZN6webrtc4rtcp4RembC1Ev_nid_postfix(WebRtcRtcpRemb* remb) {
     if (!remb)
         throw std::invalid_argument("Remb constructor requires a packet object");
+#if defined(APS5_RX_GUEST)
+    static const bool vtableBridged = (
+        rx::RegisterBridge<&_ZN6webrtc4rtcp4RembD1Ev_nid_postfix>(), rx::RegisterBridge<&DeleteRemb_nid_no_patch>(), rx::RegisterBridge<&RembBlockLength_nid_no_patch>(),
+        rx::RegisterBridge<&RembCreate_nid_no_patch>(), true);
+    (void)vtableBridged;
+#endif
     remb->vtable = Vtable + 2;
     remb->senderSsrc = 0;
     remb->mediaSsrc = 0;
