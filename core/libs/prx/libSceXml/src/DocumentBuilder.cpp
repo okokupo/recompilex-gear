@@ -48,7 +48,7 @@ BuilderState* StateOf(const XmlHandle* self) {
 
 void Release(BuilderState* state, std::size_t block) {
     if (state->blocks[block] == nullptr) return;
-    state->allocator->vtable->deallocate(state->allocator, state->blocks[block], state->userData);
+    GuestFunction(state->allocator->vtable->deallocate)(state->allocator, state->blocks[block], state->userData);
     state->blocks[block] = nullptr;
 }
 
@@ -67,7 +67,7 @@ int BuilderInitialize(XmlHandle* self, const XmlHandle* initializer) {
     state->allocator = parameter->allocator;
     state->userData = parameter->userData;
     for (std::size_t block = 0; block < BlockSizes.size(); ++block) {
-        void* pointer = state->allocator->vtable->allocate(state->allocator, BlockSizes[block], state->userData);
+        void* pointer = GuestFunction(state->allocator->vtable->allocate)(state->allocator, BlockSizes[block], state->userData);
         if (pointer != nullptr) {
             state->blocks[block] = pointer;
             continue;
@@ -96,7 +96,7 @@ void BuilderDestroy(XmlHandle* self) {
     if (self->impl == nullptr) return;
     BuilderState* state = StateOf(self);
     if (state->generation) state->generation->alive = false;
-    if (state->documentBlock != nullptr) state->allocator->vtable->deallocate(state->allocator, state->documentBlock, state->userData);
+    if (state->documentBlock != nullptr) GuestFunction(state->allocator->vtable->deallocate)(state->allocator, state->documentBlock, state->userData);
     for (std::size_t block : ReleaseOrder) Release(state, block);
     delete state;
     self->impl = nullptr;
@@ -160,7 +160,7 @@ XmlHandle* BuilderGetDocument(XmlHandle* result, XmlHandle* self) {
     if (state->failed) throw std::logic_error("sce::Xml::Dom::DocumentBuilder::getDocument: the builder stopped at an unmeasured case; terminate it first");
     if (!state->generation) return result;
     if (state->documentBlock == nullptr) {
-        state->documentBlock = state->allocator->vtable->allocate(state->allocator, DocumentBlockSize, state->userData);
+        state->documentBlock = GuestFunction(state->allocator->vtable->allocate)(state->allocator, DocumentBlockSize, state->userData);
         if (state->documentBlock == nullptr) throw std::logic_error("sce::Xml::Dom::DocumentBuilder::getDocument: an allocation failure was not measured");
     }
     DocumentCreate(result, state->allocator, state->userData, state->generation);

@@ -55,7 +55,7 @@ void Attach(XmlHandle* self, XmlMemAllocator* allocator, void* userData) {
     state->allocator = allocator;
     state->userData = userData;
     state->available = true;
-    void* block = allocator->vtable->allocate(allocator, BlockSize, userData);
+    void* block = GuestFunction(allocator->vtable->allocate)(allocator, BlockSize, userData);
     if (block == nullptr) throw std::logic_error("sce::Xml: an allocation failure while initializing an attribute container was not measured");
     AttributeContainer* owned = state.release();
     std::memcpy(block, &owned, sizeof(owned));
@@ -78,7 +78,7 @@ void ContainerDestroy(XmlHandle* self) {
     RequireHandle(self, "sce::Xml: destructor");
     if (self->impl == nullptr) return;
     AttributeContainer* state = StateOf(self);
-    state->allocator->vtable->deallocate(state->allocator, self->impl, state->userData);
+    GuestFunction(state->allocator->vtable->deallocate)(state->allocator, self->impl, state->userData);
     delete state;
     self->impl = nullptr;
 }

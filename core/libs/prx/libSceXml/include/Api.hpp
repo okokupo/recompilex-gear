@@ -1,6 +1,9 @@
 #pragma once
 
 #include "SceTypes.hpp"
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
 #include <cstddef>
 #include <cstdint>
 
@@ -238,4 +241,13 @@ bool APS5_VABI _ZNK3sce3Xml3Dom8Document13hasAttributesENS1_6NodeIdE(const XmlHa
 
 extern XmlNodeId _ZN3sce3Xml3Dom13invalidNodeIdE;
 
+}
+
+template <typename T>
+T GuestFunction(T function) {
+#if defined(APS5_RX_GUEST)
+    return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function));
+#else
+    return function;
+#endif
 }

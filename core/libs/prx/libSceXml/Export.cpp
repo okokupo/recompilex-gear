@@ -46,11 +46,11 @@ XmlMemAllocator* g_xmlEngineAllocator = nullptr;
 void* g_xmlEngineUserData = nullptr;
 
 void* XmlAllocate(XmlMemAllocator* allocator, std::size_t size, void* userData) {
-    return allocator->vtable->allocate(allocator, size, userData);
+    return GuestFunction(allocator->vtable->allocate)(allocator, size, userData);
 }
 
 void XmlDeallocate(XmlMemAllocator* allocator, void* pointer, void* userData) {
-    allocator->vtable->deallocate(allocator, pointer, userData);
+    GuestFunction(allocator->vtable->deallocate)(allocator, pointer, userData);
 }
 
 int XmlEngineAcquire() {
