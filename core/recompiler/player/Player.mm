@@ -5,6 +5,7 @@
 #include "DisplayMode.hpp"
 #include "InputProfile.hpp"
 #include "LiveContainerTweaks.hpp"
+#import "GearMenu.h"
 
 #include <cerrno>
 #include <crt_externs.h>
@@ -707,7 +708,7 @@ BOOL AttachWindow(UIWindow* window) {
 
 - (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) return @"把每个游戏的文件夹（含 eboot.bin 和 sce_sys 的那个）拷进本 app 的 Documents 文件夹。在游戏上向左轻扫可移除，下拉刷新。";
-    return @"游戏中三指轻点屏幕呼出 RecompileX 菜单：显示方式、诊断浮层、按键设置和退回游戏库。";
+    return @"游戏中三指轻点屏幕，或点按屏幕顶部的悬浮圆点，呼出 RecompileX 菜单：显示方式、诊断浮层、按键设置和退回游戏库。";
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
@@ -998,6 +999,7 @@ BOOL AttachWindow(UIWindow* window) {
 @property(nonatomic, strong) RxGame* game;
 @property(nonatomic, strong) RxDiagnostics* diagnostics;
 @property(nonatomic, strong) UIWindow* menuWindow;
+@property(nonatomic, strong) RxGearMenu* gearMenu;
 @property(nonatomic, strong) NSHashTable<UIWindow*>* watchedWindows;
 @property(nonatomic, strong) UIView* displayParent;
 @property(nonatomic, strong) UIView* displayMetal;
@@ -1020,6 +1022,10 @@ BOOL AttachWindow(UIWindow* window) {
     library.launch = ^(RxGame* game) {
         [weakSelf showStarting:game];
     };
+    self.gearMenu = [[RxGearMenu alloc] init];
+    self.gearMenu.open = ^{ [weakSelf openGearMenu]; };
+    self.gearMenu.menuShowing = ^BOOL{ return weakSelf.menuWindow != nil && !weakSelf.menuWindow.hidden; };
+    self.gearMenu.log = ^(NSString* message) { Report(message); };
     self.window.rootViewController = library;
     [self.window makeKeyAndVisible];
     for (NSNotificationName name in @[UISceneDidActivateNotification, UISceneWillEnterForegroundNotification, UISceneWillConnectNotification])
@@ -1035,6 +1041,7 @@ BOOL AttachWindow(UIWindow* window) {
         if (window != self.window && [NSStringFromClass([window class]) hasPrefix:@"SDL_"]) [windows addObject:window];
     if (self.menuWindow) [windows addObject:self.menuWindow];
     if (self.diagnostics.window) [windows addObject:self.diagnostics.window];
+    if (self.gearMenu.window) [windows addObject:self.gearMenu.window];
     return windows;
 }
 
@@ -1198,11 +1205,13 @@ BOOL AttachWindow(UIWindow* window) {
         ReportGeometry(moved ? @"game window, moved to the active scene" : @"game window", [self ownedWindows]);
         self.displayAttempts = 0;
         [self applyDisplay];
+        [self startGearDot];
     }
 }
 
 - (void)watchWindow:(UIWindow*)window {
-    if (window == self.menuWindow || window == self.diagnostics.window || [self.watchedWindows containsObject:window]) return;
+    if (window == self.menuWindow || window == self.diagnostics.window || window == self.gearMenu.window ||
+        [self.watchedWindows containsObject:window]) return;
     [self.watchedWindows addObject:window];
     UITapGestureRecognizer* tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(showMenu:)];
     tap.numberOfTouchesRequired = 3;
@@ -1220,15 +1229,7 @@ BOOL AttachWindow(UIWindow* window) {
 - (void)showMenu:(UITapGestureRecognizer*)tap {
     if (tap.state != UIGestureRecognizerStateEnded || (self.menuWindow != nil && !self.menuWindow.hidden)) return;
     UIWindowScene* scene = tap.view.window.windowScene ?: self.window.windowScene;
-    if (self.menuWindow == nil) {
-        self.menuWindow = scene ? [[UIWindow alloc] initWithWindowScene:scene] : [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
-        self.menuWindow.windowLevel = UIWindowLevelAlert;
-        self.menuWindow.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-        self.menuWindow.tintColor = AccentColor();
-        UIViewController* controller = [[UIViewController alloc] init];
-        controller.view.backgroundColor = UIColor.clearColor;
-        self.menuWindow.rootViewController = controller;
-    }
+    self.menuWindow = [self menuWindowInScene:scene];
     self.menuWindow.hidden = NO;
     BOOL showing = self.diagnostics.window != nil && !self.diagnostics.window.hidden;
     UIAlertController* menu = [UIAlertController alertControllerWithTitle:[self.game displayTitle] message:@"RecompileX" preferredStyle:UIAlertControllerStyleAlert];
@@ -1244,6 +1245,10 @@ BOOL AttachWindow(UIWindow* window) {
     [menu addAction:[UIAlertAction actionWithTitle:@"按键设置" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
         [weakSelf showButtonSettings];
     }]];
+    [menu addAction:[UIAlertAction actionWithTitle:[RxGearMenu enabled] ? @"悬浮圆点：开" : @"悬浮圆点：关" style:UIAlertActionStyleDefault
+        handler:^(UIAlertAction*) {
+        [weakSelf toggleGearMenu];
+    }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"退回游戏库" style:UIAlertActionStyleDestructive handler:^(UIAlertAction*) {
         [weakSelf confirmQuit];
     }]];
@@ -1255,6 +1260,66 @@ BOOL AttachWindow(UIWindow* window) {
 
 - (void)closeMenu {
     self.menuWindow.hidden = YES;
+}
+
+- (UIWindow*)menuWindowInScene:(UIWindowScene*)scene {
+    if (self.menuWindow == nil) {
+        self.menuWindow = scene ? [[UIWindow alloc] initWithWindowScene:scene] : [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+        self.menuWindow.windowLevel = UIWindowLevelAlert;
+        self.menuWindow.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        self.menuWindow.tintColor = AccentColor();
+        UIViewController* controller = [[UIViewController alloc] init];
+        controller.view.backgroundColor = UIColor.clearColor;
+        self.menuWindow.rootViewController = controller;
+    }
+    return self.menuWindow;
+}
+
+- (void)startGearDot {
+    if (self.gearMenu == nil || ![RxGearMenu enabled]) return;
+    UIWindowScene* scene = self.gearMenu.window.windowScene ?: ActiveWindowScene();
+    [self.gearMenu showInScene:scene];
+}
+
+- (void)toggleGearMenu {
+    const BOOL enabled = ![RxGearMenu enabled];
+    [RxGearMenu setEnabled:enabled];
+    if (enabled) [self startGearDot];
+    else [self.gearMenu hide];
+    Report([NSString stringWithFormat:@"gear dot %@", enabled ? @"enabled" : @"disabled"]);
+    [self closeMenu];
+}
+
+- (void)openGearMenu {
+    if (self.game == nil || self.gearMenu.window == nil || (self.menuWindow != nil && !self.menuWindow.hidden)) return;
+    [self.gearMenu wake];
+    self.menuWindow = [self menuWindowInScene:self.gearMenu.window.windowScene ?: self.window.windowScene];
+    self.menuWindow.hidden = NO;
+    const BOOL showing = self.diagnostics.window != nil && !self.diagnostics.window.hidden;
+    __weak RxPlayerDelegate* weakSelf = self;
+    UIAlertController* menu = [UIAlertController alertControllerWithTitle:[self.game displayTitle] message:@"RecompileX"
+        preferredStyle:UIAlertControllerStyleActionSheet];
+    [menu addAction:[UIAlertAction actionWithTitle:@"显示方式" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
+        [weakSelf showDisplayMenu];
+    }]];
+    [menu addAction:[UIAlertAction actionWithTitle:showing ? @"诊断浮层：开" : @"诊断浮层：关" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
+        [weakSelf setDiagnosticsVisible:!showing];
+        [weakSelf closeMenu];
+    }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"按键设置" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
+        [weakSelf showButtonSettings];
+    }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"退回游戏库" style:UIAlertActionStyleDestructive handler:^(UIAlertAction*) {
+        [weakSelf confirmQuit];
+    }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"继续" style:UIAlertActionStyleCancel handler:^(UIAlertAction*) {
+        [weakSelf closeMenu];
+    }]];
+    UIView* anchor = self.menuWindow.rootViewController.view;
+    menu.popoverPresentationController.sourceView = anchor;
+    menu.popoverPresentationController.sourceRect = [self.gearMenu anchorRectInView:anchor];
+    Report(@"gear menu opened");
+    [self presentInMenu:menu];
 }
 
 // Shows `controller` from the menu window; a menu that is still closing is dismissed first.
