@@ -728,7 +728,7 @@ static void Pro2SessionClosed(Pro2Session* s) {
     Pro2Session* s = _sessions[p.identifier];
     if (s) [s connected];
     else {
-        PRO2_LOG("Pro Controller 2: connected without a request of this client: let go again");
+        PRO2_TEXT("Pro Controller 2: connected without a request of this client: let go again");
         [c cancelPeripheralConnection:p];
     }
 }
