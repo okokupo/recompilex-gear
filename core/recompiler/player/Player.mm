@@ -5,6 +5,7 @@
 #include "DisplayMode.hpp"
 #include "InputProfile.hpp"
 #include "LiveContainerTweaks.hpp"
+#include "ViewportLayout.hpp"
 #import "GearMenu.h"
 
 #include <cerrno>
@@ -43,6 +44,8 @@ NSString* const FileGamePrefix = @"RecompileX-Game-";
 NSString* const FileGameSuffix = @".dylib.disabled";
 NSString* const DisplayModeKey = @"RXDisplayMode";
 NSString* const DisplayZoomKey = @"RXDisplayZoom";
+NSString* const DisplayOffsetXKey = @"RXDisplayOffsetX";
+NSString* const DisplayOffsetYKey = @"RXDisplayOffsetY";
 
 NSString* LiveContainerTweaks() {
     static NSString* const tweaks = [] () -> NSString* {
@@ -269,6 +272,12 @@ NSString* DisplayTitle(rx::player::DisplayMode mode, double zoom) {
     case rx::player::DisplayMode::Zoom: return [NSString stringWithFormat:@"缩放 %.0f%%", rx::player::ClampZoom(zoom) * 100.0];
     default: return @"适应";
     }
+}
+
+rx::player::ViewportLayout ViewportLayoutFor(rx::player::DisplayMode mode, double zoom, rx::player::ViewportOffset offset, CGSize size) {
+    const auto scale = rx::player::ComputeDisplayScale(mode, zoom, size.width, size.height);
+    const rx::player::ViewportSize screen{size.width, size.height};
+    return rx::player::ComputeViewport(screen, {}, rx::player::ScaledSize(rx::player::ContainedSize(size.width, size.height), scale), offset);
 }
 
 UIView* MetalView(UIView* view) {
@@ -1310,6 +1319,99 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
 
 @end
 
+@interface RxViewportAdjustController : UIViewController <UIGestureRecognizerDelegate>
+@property(nonatomic, strong) UILabel* hint;
+@property(nonatomic, strong) UIButton* resetButton;
+@property(nonatomic, strong) UIButton* doneButton;
+@property(nonatomic, assign) CGPoint lastTranslation;
+@property(nonatomic, copy) void (^dragged)(double dx, double dy);
+@property(nonatomic, copy) void (^zoomed)(double factor);
+@property(nonatomic, copy) void (^zoomEnded)(void);
+@property(nonatomic, copy) void (^finished)(void);
+@property(nonatomic, copy) void (^reset)(void);
+@end
+
+@implementation RxViewportAdjustController
+
+- (UIButton*)buttonTitled:(NSString*)title action:(SEL)action {
+    UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
+    [button setTitle:title forState:UIControlStateNormal];
+    button.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+    button.tintColor = UIColor.whiteColor;
+    button.backgroundColor = [UIColor colorWithWhite:0 alpha:0.72];
+    button.layer.cornerRadius = 12;
+    button.clipsToBounds = YES;
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:button];
+    return button;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = UIColor.clearColor;
+    self.view.multipleTouchEnabled = YES;
+    self.hint = [[UILabel alloc] init];
+    self.hint.text = @"拖移画面，捏合缩放";
+    self.hint.textColor = UIColor.whiteColor;
+    self.hint.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+    self.hint.textAlignment = NSTextAlignmentCenter;
+    self.hint.backgroundColor = [UIColor colorWithWhite:0 alpha:0.72];
+    self.hint.layer.cornerRadius = 12;
+    self.hint.clipsToBounds = YES;
+    [self.view addSubview:self.hint];
+    [self performSelector:@selector(hideHint) withObject:nil afterDelay:4.0];
+    self.resetButton = [self buttonTitled:@"恢复默认" action:@selector(resetTapped)];
+    self.doneButton = [self buttonTitled:@"完成" action:@selector(doneTapped)];
+    UIPanGestureRecognizer* pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(panned:)];
+    pan.delegate = self;
+    [self.view addGestureRecognizer:pan];
+    UIPinchGestureRecognizer* pinch = [[UIPinchGestureRecognizer alloc] initWithTarget:self action:@selector(pinched:)];
+    pinch.delegate = self;
+    [self.view addGestureRecognizer:pinch];
+}
+
+- (void)hideHint {
+    self.hint.hidden = YES;
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    const CGRect bounds = self.view.bounds;
+    const UIEdgeInsets safe = self.view.safeAreaInsets;
+    self.hint.frame = CGRectMake(std::floor(bounds.size.width / 2 - 130), ceil(safe.top) + 12, 260, 40);
+    const CGFloat barY = bounds.size.height - safe.bottom - 56;
+    self.resetButton.frame = CGRectMake(24, barY, 160, 44);
+    self.doneButton.frame = CGRectMake(bounds.size.width - 184, barY, 160, 44);
+}
+
+- (void)panned:(UIPanGestureRecognizer*)pan {
+    const CGPoint translation = [pan translationInView:self.view];
+    if (pan.state == UIGestureRecognizerStateBegan) self.lastTranslation = CGPointZero;
+    const double dx = translation.x - self.lastTranslation.x;
+    const double dy = translation.y - self.lastTranslation.y;
+    self.lastTranslation = translation;
+    if (pan.state == UIGestureRecognizerStateChanged && self.dragged) self.dragged(dx, dy);
+}
+
+- (void)pinched:(UIPinchGestureRecognizer*)pinch {
+    if (self.zoomed) self.zoomed(pinch.scale);
+    if ((pinch.state == UIGestureRecognizerStateEnded || pinch.state == UIGestureRecognizerStateCancelled) && self.zoomEnded) self.zoomEnded();
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer*)gestureRecognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer*)other {
+    return YES;
+}
+
+- (void)doneTapped {
+    if (self.finished) self.finished();
+}
+
+- (void)resetTapped {
+    if (self.reset) self.reset();
+}
+
+@end
+
 @interface RxPlayerDelegate : UIResponder <UIApplicationDelegate, UIGestureRecognizerDelegate>
 @property(nonatomic, strong) UIWindow* window;
 @property(nonatomic, strong) UILabel* status;
@@ -1320,8 +1422,17 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
 @property(nonatomic, strong) NSHashTable<UIWindow*>* watchedWindows;
 @property(nonatomic, strong) UIView* displayParent;
 @property(nonatomic, strong) UIView* displayMetal;
+@property(nonatomic, strong) UIView* displayBackdrop;
 @property(nonatomic, copy) NSString* displayReport;
 @property(nonatomic, assign) NSInteger displayAttempts;
+@property(nonatomic, strong) UIWindow* adjustWindow;
+@property(nonatomic, strong) RxViewportAdjustController* adjustController;
+@property(nonatomic, assign) BOOL adjusting;
+@property(nonatomic, assign) rx::player::DisplayMode previewMode;
+@property(nonatomic, assign) double previewZoom;
+@property(nonatomic, assign) rx::player::ViewportOffset previewOffset;
+@property(nonatomic, assign) double pinchBase;
+@property(nonatomic, assign) BOOL pinching;
 @end
 
 @implementation RxPlayerDelegate
@@ -1383,14 +1494,28 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
 
 - (double)displayZoom {
     NSNumber* saved = [NSUserDefaults.standardUserDefaults objectForKey:DisplayKey(DisplayZoomKey, self.game.titleId)];
-    return [saved isKindOfClass:[NSNumber class]] ? rx::player::ClampZoom(saved.doubleValue) : rx::player::MinimumZoom;
+    return [saved isKindOfClass:[NSNumber class]] ? rx::player::ClampZoom(saved.doubleValue) : rx::player::DefaultZoom;
+}
+
+- (rx::player::ViewportOffset)displayOffset {
+    NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
+    NSNumber* x = [defaults objectForKey:DisplayKey(DisplayOffsetXKey, self.game.titleId)];
+    NSNumber* y = [defaults objectForKey:DisplayKey(DisplayOffsetYKey, self.game.titleId)];
+    return rx::player::ClampOffset({[x isKindOfClass:[NSNumber class]] ? x.doubleValue : 0.0, [y isKindOfClass:[NSNumber class]] ? y.doubleValue : 0.0});
 }
 
 - (void)saveDisplayMode:(rx::player::DisplayMode)mode zoom:(double)zoom {
+    [self saveDisplayMode:mode zoom:zoom offset:[self displayOffset]];
+}
+
+- (void)saveDisplayMode:(rx::player::DisplayMode)mode zoom:(double)zoom offset:(rx::player::ViewportOffset)offset {
     const auto name = rx::player::DisplayModeName(mode);
+    const auto bounded = rx::player::ClampOffset(offset);
     NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
     [defaults setObject:[[NSString alloc] initWithBytes:name.data() length:name.size() encoding:NSUTF8StringEncoding] forKey:DisplayKey(DisplayModeKey, self.game.titleId)];
     [defaults setObject:@(rx::player::ClampZoom(zoom)) forKey:DisplayKey(DisplayZoomKey, self.game.titleId)];
+    [defaults setObject:@(bounded.x) forKey:DisplayKey(DisplayOffsetXKey, self.game.titleId)];
+    [defaults setObject:@(bounded.y) forKey:DisplayKey(DisplayOffsetYKey, self.game.titleId)];
     [self applyDisplay];
 }
 
@@ -1401,6 +1526,13 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
     [self.displayMetal.layer removeObserver:self forKeyPath:@"position"];
     self.displayParent = container;
     self.displayMetal = metal;
+    [self.displayBackdrop removeFromSuperview];
+    UIView* backdrop = [[UIView alloc] initWithFrame:container.bounds];
+    backdrop.backgroundColor = UIColor.blackColor;
+    backdrop.userInteractionEnabled = NO;
+    backdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [container insertSubview:backdrop belowSubview:metal];
+    self.displayBackdrop = backdrop;
     [container.layer addObserver:self forKeyPath:@"bounds" options:0 context:nil];
     [metal.layer addObserver:self forKeyPath:@"bounds" options:0 context:nil];
     [metal.layer addObserver:self forKeyPath:@"position" options:0 context:nil];
@@ -1421,19 +1553,21 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
     }
     [self observeDisplayContainer:container metal:metal];
     const CGRect bounds = container.bounds;
-    const auto mode = [self displayMode];
-    const double zoom = [self displayZoom];
+    const auto mode = self.adjusting ? self.previewMode : [self displayMode];
+    const double zoom = self.adjusting ? self.previewZoom : [self displayZoom];
+    const auto offset = self.adjusting ? self.previewOffset : [self displayOffset];
     const auto scale = rx::player::ComputeDisplayScale(mode, zoom, bounds.size.width, bounds.size.height);
+    const auto layout = ViewportLayoutFor(mode, zoom, offset, bounds.size);
     const CGRect metalBounds = CGRectMake(0, 0, bounds.size.width, bounds.size.height);
-    const CGPoint center = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
+    const CGPoint center = CGPointMake(CGRectGetMidX(bounds) + layout.shift.x, CGRectGetMidY(bounds) + layout.shift.y);
     const CGAffineTransform transform = CGAffineTransformMakeScale(scale.x, scale.y);
     if (!container.clipsToBounds) container.clipsToBounds = YES;
     if (metal.autoresizingMask != UIViewAutoresizingNone) metal.autoresizingMask = UIViewAutoresizingNone;
     if (!CGRectEqualToRect(metal.bounds, metalBounds)) metal.bounds = metalBounds;
     if (!CGPointEqualToPoint(metal.center, center)) metal.center = center;
     if (!CGAffineTransformEqualToTransform(metal.transform, transform)) metal.transform = transform;
-    NSString* text = [NSString stringWithFormat:@"display %@: scale %.3f x %.3f in %@ (%@ in %@)", DisplayTitle(mode, zoom), scale.x, scale.y,
-        NSStringFromCGSize(bounds.size), NSStringFromClass([metal class]), NSStringFromClass([container class])];
+    NSString* text = [NSString stringWithFormat:@"display %@: scale %.3f x %.3f offset %.2f %.2f in %@ (%@ in %@)", DisplayTitle(mode, zoom), scale.x, scale.y,
+        offset.x, offset.y, NSStringFromCGSize(bounds.size), NSStringFromClass([metal class]), NSStringFromClass([container class])];
     if (![text isEqualToString:self.displayReport]) {
         self.displayReport = text;
         Report(text);
