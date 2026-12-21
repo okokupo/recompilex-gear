@@ -302,6 +302,7 @@ static void Pro2SessionClosed(Pro2Session* s) {
         _link->handshaken ? ", it was in use" : ", it never completed its handshake");
     else PRO2_LOG("Pro Controller 2 disconnected (%.1f s after it was first asked for)%s", after, _link->handshaken ? ", it was in use" : ", it never completed its handshake");
     if (_link->handshaken) PRO2_TEXT("the Pro Controller 2's virtual game controller is detached; press a button on the controller right away to pair it again, or hold its Sync button");
+    if (_peripheral.state != CBPeripheralStateDisconnected) [g_central cancelPeripheralConnection:_peripheral];
     Pro2SessionClosed(self);
 }
 
@@ -720,6 +721,10 @@ static void Pro2SessionClosed(Pro2Session* s) {
     if (c != g_central) return;
     Pro2Session* s = _sessions[p.identifier];
     if (s) [s connected];
+    else {
+        PRO2_LOG("Pro Controller 2: connected without a request of this client: let go again");
+        [c cancelPeripheralConnection:p];
+    }
 }
 
 - (void)centralManager:(CBCentralManager*)c didFailToConnectPeripheral:(CBPeripheral*)p error:(NSError*)e {
