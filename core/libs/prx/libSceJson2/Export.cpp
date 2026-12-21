@@ -2341,7 +2341,7 @@ void AppendLegacyReal(String& output, double value) {
 class CallbackSerializer {
 public:
     CallbackSerializer(String& buffer, String* destination, SerializationCallback callback, void* context, bool collect)
-        : buffer(buffer), destination(destination), callback(callback), context(context), collect(collect) {}
+        : buffer(buffer), destination(destination), callback(GuestFunction(callback)), context(context), collect(collect) {}
     int SerializeValue(const Value& value, const Value* parent = nullptr) {
         if (!ModernValues()) PrepareValueAdmission(const_cast<Value&>(value), parent);
         if (value.type == TypeReal && !std::isfinite(value.real) && FloatConfiguration().enabled) {
@@ -2522,7 +2522,7 @@ double ParseDecimal(std::string_view text) {
 class Parser {
 public:
     Parser(const char* text, std::size_t size) : text(text), remaining(size) {}
-    Parser(ParserReadCallback read, void* context) : read(read), context(context) {}
+    Parser(ParserReadCallback read, void* context) : read(GuestFunction(read)), context(context) {}
 
     bool Parse(Node& out) { return value(out); }
 
