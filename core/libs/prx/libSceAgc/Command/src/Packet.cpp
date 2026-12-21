@@ -1,5 +1,8 @@
 #include "prx/libSceAgcDriver/Execution/include/Driver.hpp"
 #include "prx/libSceAgc/Command/include/Packet.hpp"
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -43,6 +46,12 @@ std::uint32_t Header(std::uint32_t opcode, std::uint32_t count, std::uint32_t fl
 }
 
 namespace {
+
+#if defined(APS5_RX_GUEST)
+template<typename T> T GuestFunction(T function) { return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function)); }
+#else
+template<typename T> T GuestFunction(T function) { return function; }
+#endif
 
 template <typename T, std::size_t N>
 class SmallSnapshot {
@@ -185,7 +194,7 @@ void Reserve(CommandBuffer* buffer, std::uint32_t count, const char* function) {
         bool grew = false;
         {
             const GrowScope growing(stripe, serialized, buffer);
-            grew = buffer->callback(buffer, count + buffer->reserved_dw, buffer->user_data);
+            grew = GuestFunction(buffer->callback)(buffer, count + buffer->reserved_dw, buffer->user_data);
         }
         Require(grew, function, "command buffer allocation callback failed");
         Require(available(*buffer, function) >= count, function, "command buffer allocation callback returned insufficient space");
@@ -206,7 +215,7 @@ std::uint32_t* Allocate(CommandBuffer* buffer, std::uint32_t count, const char* 
         bool grew = false;
         {
             const GrowScope growing(stripe, serialized, buffer);
-            grew = buffer->callback(buffer, count + buffer->reserved_dw, buffer->user_data);
+            grew = GuestFunction(buffer->callback)(buffer, count + buffer->reserved_dw, buffer->user_data);
         }
         Require(grew, function, "command buffer allocation callback failed");
         Require(available(*buffer, function) >= count, function, "command buffer allocation callback returned insufficient space");
@@ -228,7 +237,7 @@ std::uint32_t* TryAllocateQueuePacket(CommandBuffer* buffer, std::uint32_t requi
         if (required > std::numeric_limits<std::uint32_t>::max() - buffer->reserved_dw) return nullptr;
         {
             const GrowScope growing(stripe, serialized, buffer);
-            buffer->callback(buffer, required + buffer->reserved_dw, buffer->user_data);
+            GuestFunction(buffer->callback)(buffer, required + buffer->reserved_dw, buffer->user_data);
         }
         if (available(*buffer, function) < required) return nullptr;
     }

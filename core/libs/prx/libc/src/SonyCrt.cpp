@@ -1,7 +1,26 @@
 #include "prx/libc/include/SonyCrt.hpp"
 
 #include <climits>
+#include <cstdint>
 #include <mutex>
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
+
+namespace {
+
+#if defined(APS5_RX_GUEST)
+template<typename T> T GuestFunction(T function) { return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function)); }
+#else
+template<typename T> T GuestFunction(T function) { return function; }
+#endif
+
+void*& SonyConstraintHandlerAddress() {
+    static void* address = nullptr;
+    return address;
+}
+
+}
 
 std::mutex& SonyConstraintMutex() {
     static std::mutex mutex;
@@ -29,8 +48,10 @@ extern "C" void SonyIgnoreHandlerS_nid_no_patch(const char* message, void* point
 
 extern "C" void* SonySetConstraintHandlerS_nid_no_patch(void* handler) {
     std::lock_guard<std::mutex> lock(SonyConstraintMutex());
-    void* previous = reinterpret_cast<void*>(SonyConstraintHandlerSlot());
-    SonyConstraintHandlerSlot() = handler ? reinterpret_cast<SonyConstraintHandler>(handler) : SonyDefaultConstraintHandler;
+    void* previous = SonyConstraintHandlerAddress();
+    if (previous == nullptr) previous = reinterpret_cast<void*>(SonyConstraintHandlerSlot());
+    SonyConstraintHandlerAddress() = handler;
+    SonyConstraintHandlerSlot() = handler ? GuestFunction(reinterpret_cast<SonyConstraintHandler>(handler)) : SonyDefaultConstraintHandler;
     return previous;
 }
 

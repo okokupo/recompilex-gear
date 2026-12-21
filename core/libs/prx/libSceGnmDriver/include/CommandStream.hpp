@@ -9,7 +9,7 @@
 namespace GnmDriver {
 
 std::span<const std::uint32_t> PacketAt(std::span<const std::uint32_t> words, std::size_t at, const char* stream);
-std::vector<std::uint32_t> MergeEngines(std::span<const std::uint32_t> dcb, std::span<const std::uint32_t> ccb);
+int MergeEngines(std::span<const std::uint32_t> dcb, std::span<const std::uint32_t> ccb, std::vector<std::uint32_t>& out);
 
 }
 

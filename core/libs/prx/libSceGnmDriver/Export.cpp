@@ -236,12 +236,14 @@ std::span<const std::uint32_t> PacketAt(std::span<const std::uint32_t> words, st
     const auto header = words[at];
     if (IsFiller(header)) return words.subspan(at, 1);
     if (const auto type = header >> 30; type != 3) {
-        char what[256];
-        std::snprintf(what, sizeof(what), "GnmDriver: unsupported PM4 packet type %u in the %s: header 0x%08x at dword %zu of %zu", type, stream, header, at, words.size());
-        throw std::runtime_error(what);
+        APS5_LOG_ERR("GnmDriver: unsupported PM4 packet type %u in the %s: header 0x%08x at dword %zu of %zu", type, stream, header, at, words.size());
+        return {};
     }
     const std::size_t total = ((header >> 16) & 0x3fffu) + 2;
-    if (total > words.size() - at) throw std::runtime_error(std::string("GnmDriver: truncated packet in the ") + stream);
+    if (total > words.size() - at) {
+        APS5_LOG_ERR("GnmDriver: truncated packet in the %s: header 0x%08x at dword %zu of %zu", stream, header, at, words.size());
+        return {};
+    }
     return words.subspan(at, total);
 }
 
@@ -265,24 +267,26 @@ void Lower(std::vector<std::uint32_t>& out, std::span<const std::uint32_t> packe
     }
 }
 
-void LowerCompute(std::vector<std::uint32_t>& out, std::span<const std::uint32_t> packet, std::uint32_t level) {
+bool LowerCompute(std::vector<std::uint32_t>& out, std::span<const std::uint32_t> packet, std::uint32_t level) {
     if (Opcode(packet[0]) != OpIndirectBuffer || packet.size() != 4 || (packet[0] & 1u) != 0 || (packet[3] & IndirectBufferChain) != 0) {
         Lower(out, packet);
-        return;
+        return true;
     }
     if (level == CalledBufferLevels) NotImplemented_nid_no_patch("a compute command buffer called more than two levels below the ring");
     const std::size_t count = packet[3] & IndirectBufferWords;
-    if (count == 0) return;
+    if (count == 0) return true;
     const auto* target = reinterpret_cast<const std::uint32_t*>(static_cast<std::uintptr_t>(packet[1] & ~3u) | (static_cast<std::uintptr_t>(packet[2] & 0xffffu) << 32));
     AgcDriverCheckGuestMemory_nid_postfix(target, count * sizeof(std::uint32_t), alignof(std::uint32_t));
     const std::vector<std::uint32_t> words(target, target + count);
     for (std::size_t at = 0; at < words.size();) {
         const auto called = GnmDriver::PacketAt(words, at, "called compute command buffer");
+        if (called.empty()) return false;
         at += called.size();
         if (IsFiller(called[0])) continue;
         if (Opcode(called[0]) == OpRewind) NotImplemented_nid_no_patch("a REWIND packet in a command buffer a compute ring calls");
-        LowerCompute(out, called, level + 1);
+        if (!LowerCompute(out, called, level + 1)) return false;
     }
+    return true;
 }
 
 std::uint64_t g_constantCounter = 0;
@@ -292,13 +296,14 @@ std::uint64_t g_drawCounter = 0;
 
 namespace GnmDriver {
 
-std::vector<std::uint32_t> MergeEngines(std::span<const std::uint32_t> dcb, std::span<const std::uint32_t> ccb) {
-    std::vector<std::uint32_t> out;
+int MergeEngines(std::span<const std::uint32_t> dcb, std::span<const std::uint32_t> ccb, std::vector<std::uint32_t>& out) {
+    out.clear();
     out.reserve(dcb.size() + ccb.size());
     std::size_t constant = 0;
     const auto runConstant = [&](bool untilAhead) {
         while (constant < ccb.size() && !(untilAhead && g_constantCounter > g_drawCounter)) {
             const auto packet = PacketAt(ccb, constant, "constant command buffer");
+            if (packet.empty()) return false;
             constant += packet.size();
             if (IsFiller(packet[0])) continue;
             switch (Opcode(packet[0])) {
@@ -306,7 +311,10 @@ std::vector<std::uint32_t> MergeEngines(std::span<const std::uint32_t> dcb, std:
                     ++g_constantCounter;
                     break;
                 case OpWaitOnDeCounterDiff:
-                    if (packet.size() != 2) throw std::runtime_error("GnmDriver: invalid WAIT_ON_DE_COUNTER_DIFF size");
+                    if (packet.size() != 2) {
+                        APS5_LOG_ERR("GnmDriver: invalid WAIT_ON_DE_COUNTER_DIFF size %zu at dword %zu of the constant command buffer", packet.size(), constant - packet.size());
+                        return false;
+                    }
                     if (g_constantCounter - g_drawCounter >= packet[1]) NotImplemented_nid_no_patch("a constant engine wait on draw engine progress that has not happened yet");
                     break;
                 case OpLoadConstRam: case OpWriteConstRam: case OpDumpConstRam: case OpNop:
@@ -316,15 +324,20 @@ std::vector<std::uint32_t> MergeEngines(std::span<const std::uint32_t> dcb, std:
                     throw std::runtime_error("GnmDriver: constant engine packet " + std::to_string(Opcode(packet[0])) + " is not implemented");
             }
         }
+        return true;
     };
     for (std::size_t draw = 0; draw < dcb.size();) {
         const auto packet = PacketAt(dcb, draw, "draw command buffer");
+        if (packet.empty()) return GNM_ERROR_SUBMISSION_FAILED_INVALID_ARGUMENT;
         draw += packet.size();
         if (IsFiller(packet[0])) continue;
         switch (Opcode(packet[0])) {
             case OpWaitOnCeCounter:
-                runConstant(true);
-                if (g_constantCounter <= g_drawCounter) throw std::runtime_error("GnmDriver: the draw engine waits on a constant engine counter that is never incremented");
+                if (!runConstant(true)) return GNM_ERROR_SUBMISSION_FAILED_INVALID_ARGUMENT;
+                if (g_constantCounter <= g_drawCounter) {
+                    APS5_LOG_ERR("GnmDriver: WAIT_ON_CE_COUNTER at dword %zu of %zu in the draw command buffer waits on a counter the constant command buffer never increments", draw - packet.size(), dcb.size());
+                    return GNM_ERROR_SUBMISSION_FAILED_INVALID_ARGUMENT;
+                }
                 break;
             case OpIncrementDeCounter:
                 ++g_drawCounter;
@@ -335,8 +348,8 @@ std::vector<std::uint32_t> MergeEngines(std::span<const std::uint32_t> dcb, std:
                 Lower(out, packet);
         }
     }
-    runConstant(false);
-    return out;
+    if (!runConstant(false)) return GNM_ERROR_SUBMISSION_FAILED_INVALID_ARGUMENT;
+    return 0;
 }
 
 }
@@ -369,7 +382,7 @@ ComputeRing& MappedRing(std::uint32_t id, const char* unmapped) {
     return g_rings[id - 1];
 }
 
-void SubmitLocked(std::uint32_t count, std::uint32_t* const* dcbs, const std::uint32_t* dcbBytes, std::uint32_t* const* ccbs, const std::uint32_t* ccbBytes) {
+int SubmitLocked(std::uint32_t count, std::uint32_t* const* dcbs, const std::uint32_t* dcbBytes, std::uint32_t* const* ccbs, const std::uint32_t* ccbBytes) {
     static FrameStart frameStart;
     static const bool waitIdle = std::getenv("APS5_GNM_SUBMIT_WAIT_IDLE") != nullptr;
     static const bool orderCompute = std::getenv("APS5_GNM_ORDER_COMPUTE_GRAPHICS") != nullptr;
@@ -378,7 +391,8 @@ void SubmitLocked(std::uint32_t count, std::uint32_t* const* dcbs, const std::ui
     std::vector<std::vector<std::uint32_t>> merged;
     for (std::uint32_t i = 0; i < count; ++i) {
         const auto constantWords = ccbBytes ? ccbBytes[i] / 4 : 0;
-        merged.push_back(GnmDriver::MergeEngines({dcbs[i], dcbBytes[i] / 4}, {constantWords != 0 ? ccbs[i] : nullptr, constantWords}));
+        merged.emplace_back();
+        if (const int error = GnmDriver::MergeEngines({dcbs[i], dcbBytes[i] / 4}, {constantWords != 0 ? ccbs[i] : nullptr, constantWords}, merged.back())) return error;
     }
     if (!g_frameStarted) {
         UseGcnShaders();
@@ -387,14 +401,18 @@ void SubmitLocked(std::uint32_t count, std::uint32_t* const* dcbs, const std::ui
     }
     for (auto& commands : merged) AgcDriverSubmitGraphics_nid_postfix(commands.data(), static_cast<std::uint32_t>(commands.size()));
     g_workQueued.store(true, std::memory_order_release);
+    return 0;
 }
 
 std::uintptr_t BufferLabel(std::uint32_t handle, std::uint32_t index) {
     return (VideoOutBufferLabelAddress_nid_postfix(static_cast<int>(handle)) + index * sizeof(std::uint64_t)) & ~std::uintptr_t{3};
 }
 
-void PatchFlip(std::uint32_t* reserve, std::uint32_t handle, std::uint32_t index, std::uint32_t flipMode, std::int64_t flipArg) {
-    if (reserve[0] != PrepareFlipHeader) throw std::runtime_error("GnmDriver: the command buffer does not end with a flip reservation");
+bool PatchFlip(std::uint32_t* reserve, std::uint32_t handle, std::uint32_t index, std::uint32_t flipMode, std::int64_t flipArg) {
+    if (reserve[0] != PrepareFlipHeader) {
+        APS5_LOG_ERR("GnmDriver: the last command buffer does not end with a flip reservation: header 0x%08x", reserve[0]);
+        return false;
+    }
     const std::uint32_t kind = reserve[1];
     const std::uint32_t labelLow = reserve[2];
     const std::uint32_t labelHigh = reserve[3];
@@ -411,6 +429,7 @@ void PatchFlip(std::uint32_t* reserve, std::uint32_t handle, std::uint32_t index
     *at++ = static_cast<std::uint32_t>(argument >> 32);
     if (kind == PrepareFlipLabel) at = Emit(at, OpWriteData, {WriteDataToMemory, labelLow & ~3u, labelHigh, labelValue});
     Nop(at, static_cast<std::uint32_t>(reserve + FlipReserveWords - at) - 1);
+    return true;
 }
 
 std::uint32_t MarkerWords(const char* marker, std::size_t extra) {
@@ -644,19 +663,20 @@ int APS5_VABI sceGnmSubmitCommandBuffers(std::uint32_t count, std::uint32_t* con
     if (!dcbs || !dcbBytes) return GNM_ERROR_SUBMISSION_FAILED_INVALID_ARGUMENT;
     if (const int error = CheckSubmission(count, dcbs, dcbBytes, ccbs, ccbBytes)) return error;
     std::lock_guard lock(g_submitMutex);
-    SubmitLocked(count, dcbs, dcbBytes, ccbs, ccbBytes);
-    return 0;
+    return SubmitLocked(count, dcbs, dcbBytes, ccbs, ccbBytes);
 }
 
 int APS5_VABI sceGnmSubmitAndFlipCommandBuffers(std::uint32_t count, std::uint32_t* const* dcbs, const std::uint32_t* dcbBytes, std::uint32_t* const* ccbs, const std::uint32_t* ccbBytes,
     std::uint32_t handle, std::uint32_t index, std::uint32_t flipMode, std::int64_t flipArg) {
     if (count == 0) return GNM_ERROR_SUBMISSION_FAILED_INVALID_ARGUMENT;
     if (const int error = CheckSubmission(count, dcbs, dcbBytes, ccbs, ccbBytes)) return error;
-    if (dcbBytes[count - 1] < FlipReserveWords * 4) throw std::runtime_error("GnmDriver: the last command buffer has no room for a flip reservation");
+    if (dcbBytes[count - 1] < FlipReserveWords * 4) {
+        APS5_LOG_ERR("GnmDriver: sceGnmSubmitAndFlipCommandBuffers: the last command buffer has %u bytes, below the %u byte flip reservation", dcbBytes[count - 1], FlipReserveWords * 4);
+        return GNM_ERROR_SUBMISSION_FAILED_INVALID_ARGUMENT;
+    }
     std::lock_guard lock(g_submitMutex);
-    PatchFlip(dcbs[count - 1] + dcbBytes[count - 1] / 4 - FlipReserveWords, handle, index, flipMode, flipArg);
-    SubmitLocked(count, dcbs, dcbBytes, ccbs, ccbBytes);
-    return 0;
+    if (!PatchFlip(dcbs[count - 1] + dcbBytes[count - 1] / 4 - FlipReserveWords, handle, index, flipMode, flipArg)) return GNM_ERROR_SUBMISSION_FAILED_INVALID_ARGUMENT;
+    return SubmitLocked(count, dcbs, dcbBytes, ccbs, ccbBytes);
 }
 
 int APS5_VABI sceGnmSubmitDone() {
@@ -774,9 +794,10 @@ int APS5_VABI sceGnmDingDong(std::uint32_t id, std::uint32_t nextOffsetInDwords)
         if (!IsFiller(words[at]) && (words[at] >> 30) == 3 && ((words[at] >> 16) & 0x3fffu) + 2 > words.size() - at)
             NotImplemented_nid_no_patch("sceGnmDingDong with an offset inside a packet");
         const auto packet = GnmDriver::PacketAt(words, at, "compute ring");
+        if (packet.empty()) return GNM_ERROR_SUBMISSION_FAILED_INVALID_ARGUMENT;
         if (!IsFiller(packet[0]) && Opcode(packet[0]) == OpRewind) NotImplemented_nid_no_patch("sceGnmDingDong with a REWIND packet in the ring");
         at += packet.size();
-        if (!IsFiller(packet[0])) LowerCompute(lowered, packet, 0);
+        if (!IsFiller(packet[0]) && !LowerCompute(lowered, packet, 0)) return GNM_ERROR_SUBMISSION_FAILED_INVALID_ARGUMENT;
     }
     if (!lowered.empty()) {
         static const bool orderCompute = std::getenv("APS5_GNM_ORDER_COMPUTE_GRAPHICS") != nullptr;
