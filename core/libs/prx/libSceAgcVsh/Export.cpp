@@ -1,6 +1,9 @@
 #include "prx/libSceAgcVsh/include/Api.hpp"
 
 #include "prx/libSceAgcDriver/Execution/include/Driver.hpp"
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
 
 #include <algorithm>
 #include <cstddef>
@@ -8,6 +11,12 @@
 #include <initializer_list>
 
 namespace {
+
+#if defined(APS5_RX_GUEST)
+template<typename T> T GuestFunction(T function) { return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function)); }
+#else
+template<typename T> T GuestFunction(T function) { return function; }
+#endif
 
 std::uint32_t StreamAvailable(const CommandBuffer* buffer) {
     const auto dwords = static_cast<std::uint64_t>(
@@ -18,8 +27,9 @@ std::uint32_t StreamAvailable(const CommandBuffer* buffer) {
 
 bool StreamEnsure(CommandBuffer* buffer, std::uint32_t need) {
     if (StreamAvailable(buffer) >= need) return true;
-    return buffer->callback != nullptr && buffer->callback(buffer, buffer->reserved_dw + need, buffer->user_data) &&
-           StreamAvailable(buffer) >= need;
+    if (buffer->callback == nullptr) return false;
+    const auto callback = GuestFunction(buffer->callback);
+    return callback(buffer, buffer->reserved_dw + need, buffer->user_data) && StreamAvailable(buffer) >= need;
 }
 
 std::uint32_t* StreamTake(CommandBuffer* buffer, std::uint32_t count) {
