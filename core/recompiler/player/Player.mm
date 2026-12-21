@@ -820,7 +820,7 @@ BOOL AttachWindow(UIWindow* window) {
     RXLauncherSettingsViewController* page = [[RXLauncherSettingsViewController alloc] initWithTitleId:game.titleId name:[game displayTitle] root:root];
     page.launch = ^{ if (weakSelf.launch) weakSelf.launch(game); };
     UINavigationController* navigation = [[UINavigationController alloc] initWithRootViewController:page];
-    navigation.modalPresentationStyle = UIModalPresentationStyleFullScreen;
+    navigation.modalPresentationStyle = UIModalPresentationFullScreen;
     [self presentViewController:navigation animated:YES completion:nil];
 }
 
