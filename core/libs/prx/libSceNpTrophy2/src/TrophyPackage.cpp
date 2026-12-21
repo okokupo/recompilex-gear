@@ -749,7 +749,8 @@ std::string_view LanguageTag(int consoleLanguage) {
         "zh-Hans", "fi-FI", "sv-SE", "da-DK", "no-NO", "pl-PL", "pt-BR", "en-GB", "tr-TR", "es-419", "ar-AE",
         "fr-CA", "cs-CZ", "hu-HU", "el-GR", "ro-RO", "th-TH", "vi-VN", "id-ID", "uk-UA"};
     if (consoleLanguage < 0 || consoleLanguage >= static_cast<int>(tags.size())) {
-        throw std::out_of_range("console language " + std::to_string(consoleLanguage) + " has no locale tag");
+        std::fprintf(stderr, "[trophy] console language %d has no locale tag, so en-US is used\n", consoleLanguage);
+        return tags[1];
     }
     return tags[static_cast<std::size_t>(consoleLanguage)];
 }

@@ -25,13 +25,7 @@ void CheckFailedRename(const fs::path& directory) {
     fs::rename(record, backup);
     Require(fs::create_directory(record), "could not block the destination path");
 
-    bool renameFailed = false;
-    try {
-        store.Unlock(userId, serviceLabel, 1, 2000);
-    } catch (const fs::filesystem_error& error) {
-        renameFailed = error.path2() == record;
-    }
-    Require(renameFailed, "publishing the trophy record did not fail at rename");
+    Require(!store.Unlock(userId, serviceLabel, 1, 2000), "publishing the trophy record did not fail at rename");
     Require(!store.UnlockTick(userId, serviceLabel, 1), "a failed write published an unlock in memory");
     for (const auto& entry : fs::directory_iterator(directory)) {
         Require(entry.path() == record || entry.path() == backup, "failed trophy record rename left a staging file");

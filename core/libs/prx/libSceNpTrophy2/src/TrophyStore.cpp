@@ -37,10 +37,16 @@ std::map<TKey, std::uint64_t> readRecord(const std::filesystem::path& path, cons
     std::map<TKey, std::uint64_t> values;
     std::error_code error;
     const bool exists = std::filesystem::exists(path, error);
-    if (error) throw std::filesystem::filesystem_error("cannot check the " + what, path, error);
+    if (error) {
+        WriteLogLine(stderr, "[trophy] cannot check the %s %s: %s, so it is treated as empty\n", what.c_str(), path.string().c_str(), error.message().c_str());
+        return values;
+    }
     if (!exists) return values;
     std::ifstream file(path, std::ios::binary);
-    if (!file) throw std::runtime_error("cannot read the " + what + " " + path.string());
+    if (!file) {
+        WriteLogLine(stderr, "[trophy] cannot read the %s %s, so it is treated as empty\n", what.c_str(), path.string().c_str());
+        return values;
+    }
     std::string line;
     std::size_t number = 0;
     while (std::getline(file, line)) {
@@ -50,18 +56,25 @@ std::map<TKey, std::uint64_t> readRecord(const std::filesystem::path& path, cons
         std::uint64_t value = 0;
         const std::string_view text(line);
         if (space == std::string::npos || !parseNumber(text.substr(0, space), key) || negative(key) || !parseNumber(text.substr(space + 1), value) || !values.emplace(key, value).second) {
-            throw std::runtime_error("the " + what + " " + path.string() + " has a line " + std::to_string(number) + " that is not a new '" + pair + "' pair");
+            WriteLogLine(stderr, "[trophy] the %s %s has a line %zu that is not a new '%s' pair, so it is treated as empty\n", what.c_str(), path.string().c_str(), number, pair);
+            return {};
         }
     }
-    if (file.bad()) throw std::runtime_error("cannot read the " + what + " " + path.string());
+    if (file.bad()) {
+        WriteLogLine(stderr, "[trophy] cannot read the %s %s, so it is treated as empty\n", what.c_str(), path.string().c_str());
+        return {};
+    }
     return values;
 }
 
 template <typename TKey>
-void writeRecord(const std::filesystem::path& directory, const std::filesystem::path& path, const std::map<TKey, std::uint64_t>& values, const std::string& what) {
+bool writeRecord(const std::filesystem::path& directory, const std::filesystem::path& path, const std::map<TKey, std::uint64_t>& values, const std::string& what) {
     std::error_code error;
     if (std::filesystem::create_directories(directory, error)) RecordWrittenPath_nid_no_patch(directory);
-    if (error) throw std::filesystem::filesystem_error("cannot create the trophy directory", directory, error);
+    if (error) {
+        WriteLogLine(stderr, "[trophy] cannot create the trophy directory %s: %s\n", directory.string().c_str(), error.message().c_str());
+        return false;
+    }
     auto temporary = path;
     temporary += ".tmp";
     struct StagedRecord {
@@ -81,11 +94,19 @@ void writeRecord(const std::filesystem::path& directory, const std::filesystem::
             for (const auto& [key, value] : values) file << key << ' ' << value << '\n';
             file.close();
         }
-        if (!file) throw std::runtime_error("cannot write the " + what + " " + temporary.string());
+        if (!file) {
+            WriteLogLine(stderr, "[trophy] cannot write the %s %s\n", what.c_str(), temporary.string().c_str());
+            return false;
+        }
     }
-    std::filesystem::rename(temporary, path);
+    std::filesystem::rename(temporary, path, error);
+    if (error) {
+        WriteLogLine(stderr, "[trophy] cannot publish the %s %s: %s\n", what.c_str(), path.string().c_str(), error.message().c_str());
+        return false;
+    }
     staged.pending = false;
     RecordWrittenPath_nid_no_patch(path);
+    return true;
 }
 
 std::string recordName(std::int32_t userId, std::uint32_t serviceLabel) {
@@ -134,19 +155,22 @@ TrophyStore::Unlocks& TrophyStore::record(const Key& key) {
     return records.emplace(key, std::move(unlocks)).first->second;
 }
 
-void TrophyStore::save(const Key& key, const Unlocks& unlocks) const {
-    writeRecord(directory, RecordPath(key.first, key.second), unlocks, "trophy record");
+bool TrophyStore::save(const Key& key, const Unlocks& unlocks) const {
+    return writeRecord(directory, RecordPath(key.first, key.second), unlocks, "trophy record");
 }
 
 bool TrophyStore::Unlock(std::int32_t userId, std::uint32_t serviceLabel, std::int32_t trophyId, std::uint64_t tick) {
-    if (trophyId < 0) throw std::invalid_argument("trophy " + std::to_string(trophyId) + " cannot be unlocked: trophy ids are not negative");
+    if (trophyId < 0) {
+        WriteLogLine(stderr, "[trophy] trophy %d cannot be unlocked: trophy ids are not negative\n", trophyId);
+        return false;
+    }
     std::lock_guard lock(mutex);
     const Key key{userId, serviceLabel};
     auto& unlocks = record(key);
     if (unlocks.contains(trophyId)) return false;
     auto updated = unlocks;
     updated.emplace(trophyId, tick);
-    save(key, updated);
+    if (!save(key, updated)) return false;
     unlocks = std::move(updated);
     return true;
 }
@@ -188,7 +212,7 @@ void StatStore::Set(std::int32_t userId, std::uint32_t serviceLabel, std::uint64
     if (const auto found = stats.find(statId); found != stats.end() && found->second == value) return;
     auto updated = stats;
     updated[statId] = value;
-    writeRecord(directory, RecordPath(userId, serviceLabel), updated, "stat record");
+    if (!writeRecord(directory, RecordPath(userId, serviceLabel), updated, "stat record")) return;
     stats = std::move(updated);
 }
 
@@ -199,7 +223,7 @@ std::uint64_t StatStore::Raise(std::int32_t userId, std::uint32_t serviceLabel, 
     if (const auto found = stats.find(statId); found != stats.end() && found->second >= value) return found->second;
     auto updated = stats;
     updated[statId] = value;
-    writeRecord(directory, RecordPath(userId, serviceLabel), updated, "stat record");
+    if (!writeRecord(directory, RecordPath(userId, serviceLabel), updated, "stat record")) return stats.contains(statId) ? stats.at(statId) : value;
     stats = std::move(updated);
     return value;
 }
@@ -213,7 +237,7 @@ std::uint64_t StatStore::Increment(std::int32_t userId, std::uint32_t serviceLab
     if (found != stats.end() && found->second == value) return value;
     auto updated = stats;
     updated[statId] = value;
-    writeRecord(directory, RecordPath(userId, serviceLabel), updated, "stat record");
+    if (!writeRecord(directory, RecordPath(userId, serviceLabel), updated, "stat record")) return previous;
     stats = std::move(updated);
     return value;
 }
