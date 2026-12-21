@@ -642,6 +642,7 @@ static void Pro2SessionClosed(Pro2Session* s) {
 
 - (void)sessionClosed:(Pro2Session*)session {
     [_sessions removeObjectForKey:session.peripheral.identifier];
+    _tried[session.peripheral.identifier] = @(NowNs());
     if (_sessions.count == 0) [self stopTick];
 }
 
@@ -709,7 +710,6 @@ static void Pro2SessionClosed(Pro2Session* s) {
     }
     NSNumber* tried = _tried[p.identifier];
     if (tried != nil && NowNs() - tried.unsignedLongLongValue < RetryDelayNs) return;
-    _tried[p.identifier] = @(NowNs());
     Pro2Session* s = [[Pro2Session alloc] initWithPeripheral:p];
     _sessions[p.identifier] = s;
     [self startTick];
