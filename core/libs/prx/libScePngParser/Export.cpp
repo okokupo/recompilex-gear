@@ -463,13 +463,12 @@ int APS5_VABI _ZN23sceMetadataReaderWriter9pngParser25pngParserExtractThumbnailE
 
 }
 
-PngWriter::Allocator PngWriter::GetAllocator_nid_no_patch() {
+bool PngWriter::GetAllocator_nid_no_patch(Allocator& allocator) {
     const std::lock_guard lock(g_configMutex);
-    Allocator allocator{};
     std::memcpy(&allocator.allocate, g_config.data(), sizeof(allocator.allocate));
     std::memcpy(&allocator.release, g_config.data() + 0x18, sizeof(allocator.release));
-    if (!allocator.allocate || !allocator.release) throw std::logic_error("PNG writer: missing configured allocator");
+    if (!allocator.allocate || !allocator.release) return false;
     allocator.allocate = GuestFunction(allocator.allocate);
     allocator.release = GuestFunction(allocator.release);
-    return allocator;
+    return true;
 }
