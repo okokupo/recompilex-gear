@@ -405,6 +405,8 @@ int APS5_VABI sceNgs2SystemCreateWithAllocator(const Ngs2SystemOption* option, c
     if (allocator == nullptr) return SCE_NGS2_ERROR_INVALID_BUFFER_ALLOCATOR;
     Ngs2BufferAllocator localAllocator{};
     if (!ReadGuest(allocator, localAllocator) || localAllocator.alloc_handler == nullptr) return SCE_NGS2_ERROR_INVALID_BUFFER_ALLOCATOR;
+    localAllocator.alloc_handler = Ngs2GuestFunction(localAllocator.alloc_handler);
+    localAllocator.free_handler = Ngs2GuestFunction(localAllocator.free_handler);
     if (handle == nullptr) return SCE_NGS2_ERROR_INVALID_OUT_ADDRESS;
     Ngs2SystemOption checked{};
     const int result = CheckSystemOption(option, checked);

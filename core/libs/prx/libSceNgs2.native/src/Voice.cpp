@@ -968,7 +968,7 @@ static void ApplyCommonParam(Ngs2Voice& voice, const Ngs2VoiceParamHeader& param
         case SCE_NGS2_VOICE_PARAM_EVENT: SendEvent(voice, ParamAs<Ngs2VoiceEventParam>(param).event_id); break;
         case SCE_NGS2_VOICE_PARAM_CALLBACK: {
             const auto& callback = ParamAs<Ngs2VoiceCallbackParam>(param);
-            voice.callback = callback.callback;
+            voice.callback = Ngs2GuestFunction(callback.callback);
             voice.callbackData = callback.callback_data;
             voice.callbackFlags = callback.flags;
             break;
