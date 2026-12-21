@@ -40,6 +40,16 @@
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/FileStream.hpp"
 #include "prx/libc/include/General.hpp"
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
+template <typename T> T GuestFunction(T function) {
+#if defined(APS5_RX_GUEST)
+    return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function));
+#else
+    return function;
+#endif
+}
 #include "prx/libc/include/GuestArena.hpp"
 
 #include <atomic>
@@ -67,7 +77,7 @@ TFunction Slot(PrintStream* stream, Jsc::WtfAbi::PrintStreamSlot slot) {
     if (!stream || !stream->vtable) throw std::invalid_argument("WTF::PrintStream: null stream or vtable");
     const void* entry = stream->vtable[slot];
     if (!entry) throw std::invalid_argument("WTF::PrintStream: null virtual function");
-    return reinterpret_cast<TFunction>(const_cast<void*>(entry));
+    return GuestFunction(reinterpret_cast<TFunction>(const_cast<void*>(entry)));
 }
 
 FilePrintStream* RequireFile(FilePrintStream* stream) {

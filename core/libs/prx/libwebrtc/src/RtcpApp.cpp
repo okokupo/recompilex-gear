@@ -58,6 +58,9 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdint>
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
 #include <cstring>
 #include <stdexcept>
 #include <vector>
@@ -213,6 +216,12 @@ void APS5_VABI _ZN6webrtc4rtcp3AppC1Ev_nid_postfix(WebRtcRtcpApp* app) {
     if (!app || !GuestWritableWithHostWrite(app, sizeof(*app)))
         throw std::invalid_argument("App constructor requires a writable packet object");
     WebRtcRtcpApp host{};
+#if defined(APS5_RX_GUEST)
+    static const bool vtableBridged = (
+        rx::RegisterBridge<&_ZN6webrtc4rtcp3AppD1Ev_nid_postfix>(), rx::RegisterBridge<&DeleteApp_nid_no_patch>(), rx::RegisterBridge<&AppBlockLength_nid_no_patch>(),
+        rx::RegisterBridge<&AppCreate_nid_no_patch>(), true);
+    (void)vtableBridged;
+#endif
     host.vtable = Vtable + 2;
     WriteGuest(app, host, "App constructor requires a writable packet object");
 }

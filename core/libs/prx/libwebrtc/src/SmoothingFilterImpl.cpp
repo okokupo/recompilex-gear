@@ -42,6 +42,9 @@
  */
 
 #include "prx/libwebrtc/libwebrtc.hpp"
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
 #include "prx/libc/libc.hpp"
 #include "prx/libc/include/General.hpp"
 
@@ -146,6 +149,12 @@ extern "C" {
 
 void APS5_VABI _ZN6webrtc19SmoothingFilterImplC1Ei_nid_postfix(WebRtcSmoothingFilterImpl* filter, int initTimeMilliseconds) {
     auto local = LoadFilter(filter, "SmoothingFilterImpl::SmoothingFilterImpl");
+#if defined(APS5_RX_GUEST)
+    static const bool vtableBridged = (
+        rx::RegisterBridge<&_ZN6webrtc19SmoothingFilterImplD1Ev_nid_postfix>(), rx::RegisterBridge<&DeleteSmoothingFilterImpl_nid_no_patch>(), rx::RegisterBridge<&AddSample_nid_no_patch>(),
+        rx::RegisterBridge<&GetAverage_nid_no_patch>(), rx::RegisterBridge<&SetTimeConstantMs_nid_no_patch>(), true);
+    (void)vtableBridged;
+#endif
     local.vtable = Vtable + 2;
     local.initTimeMilliseconds = initTimeMilliseconds;
     local.initFactor = initTimeMilliseconds == 0 ? 0.0f : powf_nid_postfix(static_cast<float>(initTimeMilliseconds), -1.0f / initTimeMilliseconds);

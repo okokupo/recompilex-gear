@@ -76,7 +76,7 @@ NodeListState* ClaimOwnedBlock(void* block, const XmlHandle* owner, NodeListStat
 void FreeClaimedBlock(void* block, NodeListState* state) {
     if (state == nullptr) return;
     std::unique_ptr<NodeListState> ownedState(state);
-    state->allocator->vtable->deallocate(state->allocator, block, state->userData);
+    GuestFunction(state->allocator->vtable->deallocate)(state->allocator, block, state->userData);
 }
 
 template <typename T>
@@ -157,7 +157,7 @@ struct BlockGuard {
 
     ~BlockGuard() {
         if (block != nullptr) {
-            allocator->vtable->deallocate(allocator, block, userData);
+            GuestFunction(allocator->vtable->deallocate)(allocator, block, userData);
         }
     }
 
@@ -200,7 +200,7 @@ void Attach(XmlHandle* self, XmlMemAllocator* allocator, void* userData, const s
     state->allocator = allocator;
     state->userData = userData;
     if (initialItems != nullptr) state->items = *initialItems;
-    void* block = allocator->vtable->allocate(allocator, BlockSize, userData);
+    void* block = GuestFunction(allocator->vtable->allocate)(allocator, BlockSize, userData);
     if (block == nullptr) throw std::logic_error("sce::Xml::Dom::NodeList: an allocation failure while initializing a node list was not measured");
     NodeListState* rawState = state.get();
     BlockGuard blockGuard(allocator, userData, block);

@@ -33,6 +33,9 @@
 #include "ComputeProgress.hpp"
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/GuestArena.hpp"
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
 
 namespace {
 
@@ -543,7 +546,13 @@ void Sequence::SubmitCompute(const Item& item) {
             encoded = encoded && sceAgcAcbDispatchIndirect(&buffer, item.gpu.indirectArguments, modifier) != nullptr;
         }
         if (item.name != nullptr) encoded = encoded && sceAgcAcbPopMarker(&buffer) != nullptr;
-        if (!encoded) throw std::runtime_error("libSceJobManager: a compute dispatch did not fit its command buffer");
+        if (!encoded) {
+            --outstanding;
+            --activeCompute;
+            APS5_LOG_CHARS_ERR("libSceJobManager: a compute dispatch did not fit its command buffer");
+            static_cast<void>(Latch(SequenceInvalid));
+            return;
+        }
     }
     batchStarted = true;
     reclaimSyncTail = false;
@@ -629,7 +638,10 @@ void Sequence::CollectCompute() {
 int Sequence::AppendCompute(Item item) {
     const std::lock_guard guard(manager->lock);
     RequireOpen();
-    if (!compute) throw std::runtime_error("libSceJobManager: a compute dispatch was made on a CPU sequence");
+    if (!compute) {
+        APS5_LOG_CHARS_ERR("libSceJobManager: a compute dispatch was made on a CPU sequence");
+        return SequenceInvalid;
+    }
     if (error != 0) return SequenceInvalid;
     if (submitted.dispatches++ >= limits.dispatches) return Latch(SequenceLimitExceeded);
     Item* stored = TakeNode(*manager);
@@ -922,6 +934,10 @@ public:
 };
 
 void StartWorkers(Manager& manager, const ConfigParams& config, std::uint32_t workers) {
+#if defined(APS5_RX_GUEST)
+    static const bool workerEntryBridged = (rx::RegisterBridge<&WorkerEntry>(), true);
+    (void)workerEntryBridged;
+#endif
     std::uint32_t remaining = config.threadFlags & 0x1fff;
     for (std::uint32_t index = 0; index < workers; ++index) {
         KernelCpumask affinity = config.threadFlags & 0x1fff;
@@ -968,6 +984,10 @@ void StartCompute(Manager& manager, const WorkLayout& layout, std::uint32_t comp
         scePthreadAttrSetstacksize(&attributes.value, 0x4000) != 0 || scePthreadAttrSetaffinity(&attributes.value, affinity) != 0) {
         throw std::runtime_error("libSceJobManager: a compute handler thread attribute was rejected");
     }
+#if defined(APS5_RX_GUEST)
+    static const bool computeHandlerEntryBridged = (rx::RegisterBridge<&ComputeHandlerEntry>(), true);
+    (void)computeHandlerEntryBridged;
+#endif
     const int created = scePthreadCreate(&manager.computeHandler, &attributes.value, ComputeHandlerEntry, &manager, "SceJobManagerComputeEventHdlr");
     if (created != 0) throw std::runtime_error("libSceJobManager: scePthreadCreate failed for the compute handler");
 }

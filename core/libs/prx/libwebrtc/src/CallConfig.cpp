@@ -49,6 +49,16 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
+template <typename T> T GuestFunction(T function) {
+#if defined(APS5_RX_GUEST)
+    return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function));
+#else
+    return function;
+#endif
+}
 #include <limits>
 #include <stdexcept>
 
@@ -175,17 +185,17 @@ void APS5_VABI _ZN6webrtc10CallConfigD1Ev_nid_postfix(WebRtcCallConfig* config) 
 
     if (local.perCallNetworkControllerFactory) {
         CopyOutChecked(base + offsetof(WebRtcCallConfig, perCallNetworkControllerFactory), &nullPointer, sizeof(nullPointer), message);
-        reinterpret_cast<DeletingDestructor>(perCallSlot)(local.perCallNetworkControllerFactory);
+        GuestFunction(reinterpret_cast<DeletingDestructor>(perCallSlot))(local.perCallNetworkControllerFactory);
     }
     if (local.audioState) {
         CopyOutChecked(base + offsetof(WebRtcCallConfig, audioState), &nullPointer, sizeof(nullPointer), message);
-        reinterpret_cast<ReleaseFunction>(audioStateSlot)(local.audioState);
+        GuestFunction(reinterpret_cast<ReleaseFunction>(audioStateSlot))(local.audioState);
     }
     if (local.env.storage) {
         CopyOutChecked(base + offsetof(WebRtcCallConfig, env) + offsetof(WebRtcEnvironment, storage), &nullPointer, sizeof(nullPointer), message);
         std::atomic_ref<std::int32_t> refCount(*RefCountField(local.env.storage));
         if (refCount.fetch_sub(1, std::memory_order_acq_rel) - 1 == 0)
-            reinterpret_cast<DeletingDestructor>(storageSlot)(local.env.storage);
+            GuestFunction(reinterpret_cast<DeletingDestructor>(storageSlot))(local.env.storage);
     }
 }
 

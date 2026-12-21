@@ -51,6 +51,9 @@
 #include <cstring>
 #include <vector>
 #include <cstdint>
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
 #include <stdexcept>
 
 namespace {
@@ -341,6 +344,12 @@ void APS5_VABI _ZN6webrtc4rtcp17TransportFeedbackC1Ev_nid_postfix(WebRtcRtcpTran
     if (!feedback || !GuestWritable_nid_no_patch(feedback, sizeof(*feedback)))
         throw std::invalid_argument("TransportFeedback constructor requires an object");
     WebRtcRtcpTransportFeedback host{};
+#if defined(APS5_RX_GUEST)
+    static const bool vtableBridged = (
+        rx::RegisterBridge<&_ZN6webrtc4rtcp17TransportFeedbackD1Ev_nid_postfix>(), rx::RegisterBridge<&DeleteFeedback_nid_no_patch>(), rx::RegisterBridge<&TransportFeedbackBlockLength_nid_no_patch>(),
+        rx::RegisterBridge<&TransportFeedbackCreate_nid_no_patch>(), true);
+    (void)vtableBridged;
+#endif
     host.vtable = Vtable + 2;
     host.includeTimestamps = true;
     host.lastChunk.allSame = true;

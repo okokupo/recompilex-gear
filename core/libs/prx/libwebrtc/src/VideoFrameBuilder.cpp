@@ -47,6 +47,16 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
+template <typename T> T GuestFunction(T function) {
+#if defined(APS5_RX_GUEST)
+    return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function));
+#else
+    return function;
+#endif
+}
 #include <cstring>
 #include <stdexcept>
 
@@ -72,7 +82,7 @@ const void* VirtualFunction(const void* object, std::size_t slot, const char* fu
 
 void CallReference(void* buffer, std::size_t slot, const char* function) {
     using Reference = void(APS5_VABI*)(const void*);
-    reinterpret_cast<Reference>(const_cast<void*>(VirtualFunction(buffer, slot, function)))(buffer);
+    GuestFunction(reinterpret_cast<Reference>(const_cast<void*>(VirtualFunction(buffer, slot, function))))(buffer);
 }
 
 template<typename TObject> void* Field(TObject* object, std::size_t offset) {
@@ -98,7 +108,7 @@ void ReleaseVideoFrameBuffer(void* buffer) {
     if (!buffer)
         return;
     const void* release = VirtualFunction(buffer, ReleaseSlot, "VideoFrame::Builder destructor requires a buffer virtual function");
-    reinterpret_cast<BufferRelease>(const_cast<void*>(release))(buffer);
+    GuestFunction(reinterpret_cast<BufferRelease>(const_cast<void*>(release)))(buffer);
 }
 
 }

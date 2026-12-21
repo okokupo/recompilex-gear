@@ -73,6 +73,12 @@ typedef int64_t (APS5_VABI *JxrGuestStreamWrite)(struct WMPStream*, const void*,
 typedef int64_t (APS5_VABI *JxrGuestStreamSetPos)(struct WMPStream*, size_t);
 typedef int64_t (APS5_VABI *JxrGuestStreamGetPos)(struct WMPStream*, size_t*);
 typedef int64_t (APS5_VABI *JxrGuestDecodeGetPixelFormat)(PKImageDecode*, PKPixelFormatGUID*);
+int64_t JxrCallStreamClose_nid_no_patch(JxrGuestStreamClose function, struct WMPStream** me);
+int32_t JxrCallStreamEos_nid_no_patch(JxrGuestStreamEos function, struct WMPStream* me);
+int64_t JxrCallStreamRead_nid_no_patch(JxrGuestStreamRead function, struct WMPStream* me, void* pv, size_t cb);
+int64_t JxrCallStreamWrite_nid_no_patch(JxrGuestStreamWrite function, struct WMPStream* me, const void* pv, size_t cb);
+int64_t JxrCallStreamSetPos_nid_no_patch(JxrGuestStreamSetPos function, struct WMPStream* me, size_t offPos);
+int64_t JxrCallStreamGetPos_nid_no_patch(JxrGuestStreamGetPos function, struct WMPStream* me, size_t* poffPos);
 typedef int64_t (APS5_VABI *JxrGuestDecodeGetResolution)(PKImageDecode*, Float*, Float*);
 typedef int64_t (APS5_VABI *JxrGuestDecodeGetRawStream)(PKImageDecode*, struct WMPStream**);
 typedef int64_t (APS5_VABI *JxrGuestEncodeSetPixelFormat)(PKImageEncode*, PKPixelFormatGUID);
@@ -116,32 +122,32 @@ static struct WMPStream* Callback(struct WMPStream* me, size_t offset, const cha
 static ERR ProxyClose(struct WMPStream** me) {
     struct WMPStream* guest = Callback(*me, offsetof(struct WMPStream, Close), "Close");
     *me = guest;
-    return (ERR)((JxrGuestStreamClose)guest->Close)(me);
+    return (ERR)JxrCallStreamClose_nid_no_patch((JxrGuestStreamClose)guest->Close, me);
 }
 
 static Bool ProxyEos(struct WMPStream* me) {
     struct WMPStream* guest = Callback(me, offsetof(struct WMPStream, EOS), "EOS");
-    return (Bool)((JxrGuestStreamEos)guest->EOS)(guest);
+    return (Bool)JxrCallStreamEos_nid_no_patch((JxrGuestStreamEos)guest->EOS, guest);
 }
 
 static ERR ProxyRead(struct WMPStream* me, void* pv, size_t cb) {
     struct WMPStream* guest = Callback(me, offsetof(struct WMPStream, Read), "Read");
-    return (ERR)((JxrGuestStreamRead)guest->Read)(guest, pv, cb);
+    return (ERR)JxrCallStreamRead_nid_no_patch((JxrGuestStreamRead)guest->Read, guest, pv, cb);
 }
 
 static ERR ProxyWrite(struct WMPStream* me, const void* pv, size_t cb) {
     struct WMPStream* guest = Callback(me, offsetof(struct WMPStream, Write), "Write");
-    return (ERR)((JxrGuestStreamWrite)guest->Write)(guest, pv, cb);
+    return (ERR)JxrCallStreamWrite_nid_no_patch((JxrGuestStreamWrite)guest->Write, guest, pv, cb);
 }
 
 static ERR ProxySetPos(struct WMPStream* me, size_t offPos) {
     struct WMPStream* guest = Callback(me, offsetof(struct WMPStream, SetPos), "SetPos");
-    return (ERR)((JxrGuestStreamSetPos)guest->SetPos)(guest, offPos);
+    return (ERR)JxrCallStreamSetPos_nid_no_patch((JxrGuestStreamSetPos)guest->SetPos, guest, offPos);
 }
 
 static ERR ProxyGetPos(struct WMPStream* me, size_t* poffPos) {
     struct WMPStream* guest = Callback(me, offsetof(struct WMPStream, GetPos), "GetPos");
-    return (ERR)((JxrGuestStreamGetPos)guest->GetPos)(guest, poffPos);
+    return (ERR)JxrCallStreamGetPos_nid_no_patch((JxrGuestStreamGetPos)guest->GetPos, guest, poffPos);
 }
 
 static void Bind(JxrWmpProxy* proxy, struct WMPStream* guest) {

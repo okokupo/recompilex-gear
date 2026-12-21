@@ -122,17 +122,17 @@ DocumentRef* RefOf(const XmlHandle* document) {
 
 void Attach(XmlHandle* document, XmlMemAllocator* allocator, void* userData, std::shared_ptr<Generation> generation) {
     auto ref = std::make_unique<DocumentRef>(DocumentRef{std::move(generation), allocator, userData});
-    void* impl = allocator->vtable->allocate(allocator, ImplSize, userData);
+    void* impl = GuestFunction(allocator->vtable->allocate)(allocator, ImplSize, userData);
     if (impl == nullptr) AllocationFailed();
     std::array<void*, ScratchSizes.size()> scratch{};
     for (std::size_t k = 0; k < ScratchSizes.size(); ++k) {
-        scratch[k] = allocator->vtable->allocate(allocator, ScratchSizes[k], userData);
+        scratch[k] = GuestFunction(allocator->vtable->allocate)(allocator, ScratchSizes[k], userData);
         if (scratch[k] != nullptr) continue;
-        for (std::size_t j = k; j-- > 0;) allocator->vtable->deallocate(allocator, scratch[j], userData);
-        allocator->vtable->deallocate(allocator, impl, userData);
+        for (std::size_t j = k; j-- > 0;) GuestFunction(allocator->vtable->deallocate)(allocator, scratch[j], userData);
+        GuestFunction(allocator->vtable->deallocate)(allocator, impl, userData);
         AllocationFailed();
     }
-    for (std::size_t k = ScratchSizes.size(); k-- > 0;) allocator->vtable->deallocate(allocator, scratch[k], userData);
+    for (std::size_t k = ScratchSizes.size(); k-- > 0;) GuestFunction(allocator->vtable->deallocate)(allocator, scratch[k], userData);
     DocumentRef* owned = ref.release();
     std::memcpy(impl, &owned, sizeof(owned));
     document->impl = impl;
@@ -264,13 +264,13 @@ int DocumentInitialize(XmlHandle* document, const XmlHandle* initializer) {
     generation->allocator = parameter->allocator;
     generation->userData = parameter->userData;
     auto ref = std::make_unique<DocumentRef>(DocumentRef{std::move(generation), parameter->allocator, parameter->userData});
-    void* impl = parameter->allocator->vtable->allocate(parameter->allocator, ImplSize, parameter->userData);
+    void* impl = GuestFunction(parameter->allocator->vtable->allocate)(parameter->allocator, ImplSize, parameter->userData);
     if (impl == nullptr) return ErrorNoMemory;
     DocumentRef* owned = ref.release();
     std::memcpy(impl, &owned, sizeof(owned));
     localDoc.impl = impl;
     if (!CopyOutGuest(document, localDoc)) {
-        parameter->allocator->vtable->deallocate(parameter->allocator, impl, parameter->userData);
+        GuestFunction(parameter->allocator->vtable->deallocate)(parameter->allocator, impl, parameter->userData);
         delete owned;
         throw std::logic_error("sce::Xml::Dom::Document::initialize: unwritable document");
     }
@@ -310,7 +310,7 @@ void DocumentDestroy(XmlHandle* document) {
     if (document == nullptr) throw std::invalid_argument("sce::Xml::Dom::Document: null object");
     if (document->impl == nullptr) return;
     DocumentRef* ref = RefOf(document);
-    ref->allocator->vtable->deallocate(ref->allocator, document->impl, ref->userData);
+    GuestFunction(ref->allocator->vtable->deallocate)(ref->allocator, document->impl, ref->userData);
     delete ref;
     document->impl = nullptr;
 }

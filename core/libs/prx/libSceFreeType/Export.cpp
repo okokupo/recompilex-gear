@@ -4,6 +4,16 @@
 #include FT_SYNTHESIS_H
 #include "prx/libc/include/FilesystemError.hpp"
 #include "prx/libc/include/General.hpp"
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
+template <typename T> T GuestCallback(T function) {
+#if defined(APS5_RX_GUEST)
+    return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function));
+#else
+    return function;
+#endif
+}
 
 #include FT_GASP_H
 #include FT_CID_H
@@ -138,17 +148,17 @@ static bool CopyGuestOut(void* dst, const void* src, std::size_t size) {
 
 void* GuestAlloc(FT_Memory memory, long size) {
     auto* guest = static_cast<GuestMemoryRec*>(memory->user);
-    return guest->alloc(guest, size);
+    return GuestCallback(guest->alloc)(guest, size);
 }
 
 void GuestFree(FT_Memory memory, void* block) {
     auto* guest = static_cast<GuestMemoryRec*>(memory->user);
-    guest->free(guest, block);
+    GuestCallback(guest->free)(guest, block);
 }
 
 void* GuestRealloc(FT_Memory memory, long current, long size, void* block) {
     auto* guest = static_cast<GuestMemoryRec*>(memory->user);
-    return guest->realloc(guest, current, size, block);
+    return GuestCallback(guest->realloc)(guest, current, size, block);
 }
 
 bool BindGuestStream(GuestStreamBridge& bridge, GuestStreamRec* guest) {

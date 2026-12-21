@@ -45,6 +45,16 @@
 #include "prx/libc/include/General.hpp"
 
 #include <cstdint>
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
+template <typename T> T GuestFunction(T function) {
+#if defined(APS5_RX_GUEST)
+    return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function));
+#else
+    return function;
+#endif
+}
 #include <stdexcept>
 
 namespace {
@@ -59,7 +69,7 @@ void CallBuffer(void* buffer, std::size_t slot, const char* function) {
     const void* const* vtable;
     if (!GuestCopyIn_nid_no_patch(&vtable, buffer, sizeof(vtable)) || !vtable || !vtable[slot])
         throw std::invalid_argument(function);
-    reinterpret_cast<BufferReference>(const_cast<void*>(vtable[slot]))(buffer);
+    GuestFunction(reinterpret_cast<BufferReference>(const_cast<void*>(vtable[slot])))(buffer);
 }
 
 }

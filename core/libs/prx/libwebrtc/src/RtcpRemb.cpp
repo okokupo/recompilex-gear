@@ -71,6 +71,16 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
+template <typename T> T GuestFunction(T function) {
+#if defined(APS5_RX_GUEST)
+    return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function));
+#else
+    return function;
+#endif
+}
 #include <stdexcept>
 
 namespace {
@@ -111,7 +121,7 @@ std::size_t APS5_VABI RembBlockLength_nid_no_patch(const WebRtcRtcpRemb* remb) {
 
 std::size_t BlockLength(const WebRtcRtcpRemb* remb) {
     using Function = std::size_t (APS5_VABI*)(const WebRtcRtcpRemb*);
-    return reinterpret_cast<Function>(static_cast<void* const*>(const_cast<void*>(remb->vtable))[BlockLengthSlot])(remb);
+    return GuestFunction(reinterpret_cast<Function>(static_cast<void* const*>(const_cast<void*>(remb->vtable))[BlockLengthSlot]))(remb);
 }
 
 bool APS5_VABI RembCreate_nid_no_patch(const WebRtcRtcpRemb* remb, std::uint8_t* packet, std::size_t* index, std::size_t maxLength, void* function, PacketReady call) {
@@ -234,6 +244,12 @@ bool APS5_VABI _ZN6webrtc4rtcp4Remb5ParseERKNS0_12CommonHeaderE_nid_postfix(WebR
 void APS5_VABI _ZN6webrtc4rtcp4RembC1Ev_nid_postfix(WebRtcRtcpRemb* remb) {
     if (!remb)
         throw std::invalid_argument("Remb constructor requires a packet object");
+#if defined(APS5_RX_GUEST)
+    static const bool vtableBridged = (
+        rx::RegisterBridge<&_ZN6webrtc4rtcp4RembD1Ev_nid_postfix>(), rx::RegisterBridge<&DeleteRemb_nid_no_patch>(), rx::RegisterBridge<&RembBlockLength_nid_no_patch>(),
+        rx::RegisterBridge<&RembCreate_nid_no_patch>(), true);
+    (void)vtableBridged;
+#endif
     remb->vtable = Vtable + 2;
     remb->senderSsrc = 0;
     remb->mediaSsrc = 0;

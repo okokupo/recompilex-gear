@@ -44,6 +44,16 @@
 
 #include <cstddef>
 #include <cstdint>
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
+template <typename T> T GuestFunction(T function) {
+#if defined(APS5_RX_GUEST)
+    return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function));
+#else
+    return function;
+#endif
+}
 #include <stdexcept>
 #include <string>
 
@@ -71,7 +81,7 @@ void CallUplinkBandwidth(WebRtcAudioEncoder* encoder, int targetAudioBitrateBps,
     if (!slot)
         throw std::invalid_argument(std::string("AudioEncoder::") + name + " requires an encoder with OnReceivedUplinkBandwidth");
     using UplinkBandwidth = void(APS5_VABI*)(WebRtcAudioEncoder*, int, WebRtcOptionalInt64);
-    reinterpret_cast<UplinkBandwidth>(const_cast<void*>(slot))(encoder, targetAudioBitrateBps, bwePeriodMs);
+    GuestFunction(reinterpret_cast<UplinkBandwidth>(const_cast<void*>(slot)))(encoder, targetAudioBitrateBps, bwePeriodMs);
 }
 
 void ClearOptional(WebRtcOptionalUint32& optional) {

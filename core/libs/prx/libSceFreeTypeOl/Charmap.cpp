@@ -1,6 +1,16 @@
 #include "prx/libSceFreeTypeOl/libSceFreeTypeOl.hpp"
 #include "prx/libSceFreeType/include/GuestObjects.hpp"
 #include "prx/libc/include/General.hpp"
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
+template <typename T> T GuestCallback(T function) {
+#if defined(APS5_RX_GUEST)
+    return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function));
+#else
+    return function;
+#endif
+}
 #include "prx/libc/include/GuestArena.hpp"
 #include "SceTypes.hpp"
 
@@ -92,14 +102,14 @@ FT_Error Initialize(FT_CMap native, FT_Pointer data) {
     auto& bridge = *reinterpret_cast<Bridge*>(native);
     bridge.owner = &source.owner;
     const auto memory = source.owner.host->memory;
-    void* storage = memory->alloc(memory, source.size);
+    void* storage = GuestCallback(memory->alloc)(memory, source.size);
     if (!storage) return FT_Err_Out_Of_Memory;
     std::memset(storage, 0, static_cast<std::size_t>(source.size));
     auto* guest = new (storage) GuestCMap{source.info, source.clazz};
     try {
         bridge.owner->customCharmaps.emplace(&native->charmap, &guest->charmap);
     } catch (const std::bad_alloc&) {
-        memory->free(memory, storage);
+        GuestCallback(memory->free)(memory, storage);
         return FT_Err_Out_Of_Memory;
     }
     bridge.guest = guest;
@@ -107,7 +117,7 @@ FT_Error Initialize(FT_CMap native, FT_Pointer data) {
     bridge.initializationException = &source.exception;
     try {
         const auto init = bridge.guest->clazz->init;
-        const auto error = init ? init(bridge.guest, source.data) : FT_Err_Ok;
+        const auto error = init ? GuestCallback(init)(bridge.guest, source.data) : FT_Err_Ok;
         native->charmap.encoding = static_cast<FT_Encoding>(bridge.guest->charmap.encoding);
         native->charmap.platform_id = bridge.guest->charmap.platform_id;
         native->charmap.encoding_id = bridge.guest->charmap.encoding_id;
@@ -128,7 +138,7 @@ FT_Error Initialize(FT_CMap native, FT_Pointer data) {
 void Destroy(FT_CMap native) {
     auto& bridge = *reinterpret_cast<Bridge*>(native);
     if (!bridge.guest) return;
-    const auto release = [memory = bridge.owner->host->memory](GuestCMap* guest) { memory->free(memory, guest); };
+    const auto release = [memory = bridge.owner->host->memory](GuestCMap* guest) { GuestCallback(memory->free)(memory, guest); };
     const std::unique_ptr<GuestCMap, decltype(release)> storage(bridge.guest, release);
     bridge.owner->customCharmaps.erase(&native->charmap);
     auto* pending = bridge.initializationException;

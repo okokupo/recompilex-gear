@@ -141,12 +141,12 @@ int BuildWords(const FontMemory* memory, FontTextSource* source, FontWords** wor
     if (const int rc = ReadWords(source, levels); rc != SCE_FONT_OK) return rc;
     const std::size_t nodeCount = CountNodes(levels);
     if (nodeCount > MAX_WORD_NODES) return SCE_FONT_ERROR_FUNCTIONAL_LIMIT;
-    void* raw = memory->iface->alloc(memory->mspace_handle, sizeof(WordsData));
+    void* raw = Font::BridgeInterface(memory->iface)->alloc(memory->mspace_handle, sizeof(WordsData));
     if (!raw) return SCE_FONT_ERROR_ALLOCATION_FAILED;
     auto* data = new (raw) WordsData{};
-    auto* nodes = static_cast<WordNode*>(memory->iface->alloc(memory->mspace_handle, static_cast<std::uint32_t>(nodeCount * sizeof(WordNode))));
+    auto* nodes = static_cast<WordNode*>(Font::BridgeInterface(memory->iface)->alloc(memory->mspace_handle, static_cast<std::uint32_t>(nodeCount * sizeof(WordNode))));
     if (!nodes) {
-        memory->iface->dealloc(memory->mspace_handle, raw);
+        Font::BridgeInterface(memory->iface)->dealloc(memory->mspace_handle, raw);
         return SCE_FONT_ERROR_ALLOCATION_FAILED;
     }
     StoreNodes(levels, nodes);
@@ -155,8 +155,8 @@ int BuildWords(const FontMemory* memory, FontTextSource* source, FontWords** wor
     data->memory = memory;
     data->nodes = nodes;
     if (!Font::CopyOutGuest(words, reinterpret_cast<FontWords*>(data))) {
-        memory->iface->dealloc(memory->mspace_handle, nodes);
-        memory->iface->dealloc(memory->mspace_handle, raw);
+        Font::BridgeInterface(memory->iface)->dealloc(memory->mspace_handle, nodes);
+        Font::BridgeInterface(memory->iface)->dealloc(memory->mspace_handle, raw);
         return SCE_FONT_ERROR_INVALID_PARAMETER;
     }
     return SCE_FONT_OK;
@@ -279,8 +279,8 @@ int Font::DestroyWords(FontWords** words) {
     if (data->magic != WORDS_MAGIC || !data->memory || !data->memory->iface || !data->memory->iface->dealloc) return SCE_FONT_ERROR_INVALID_WORDS;
     const FontMemory* memory = data->memory;
     data->magic = 0;
-    if (data->nodes) memory->iface->dealloc(memory->mspace_handle, data->nodes);
-    memory->iface->dealloc(memory->mspace_handle, data);
+    if (data->nodes) Font::BridgeInterface(memory->iface)->dealloc(memory->mspace_handle, data->nodes);
+    Font::BridgeInterface(memory->iface)->dealloc(memory->mspace_handle, data);
     *words = nullptr;
     return SCE_FONT_OK;
 }

@@ -48,6 +48,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
 #include <stdexcept>
 
 namespace {
@@ -151,6 +154,12 @@ extern "C" {
 void APS5_VABI _ZN6webrtc4rtcp14ReceiverReportC1Ev_nid_postfix(WebRtcRtcpReceiverReport* report) {
     if (!report)
         throw std::invalid_argument("ReceiverReport constructor requires a packet object");
+#if defined(APS5_RX_GUEST)
+    static const bool vtableBridged = (
+        rx::RegisterBridge<&DestroyReceiverReport_nid_no_patch>(), rx::RegisterBridge<&DeleteReceiverReport_nid_no_patch>(), rx::RegisterBridge<&ReceiverReportBlockLength_nid_no_patch>(),
+        rx::RegisterBridge<&ReceiverReportCreate_nid_no_patch>(), true);
+    (void)vtableBridged;
+#endif
     report->vtable = Vtable + 2;
     report->senderSsrc = 0;
     report->reportBlocksBegin = nullptr;
