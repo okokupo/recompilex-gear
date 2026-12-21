@@ -1,4 +1,14 @@
 #include "prx/libc/include/General.hpp"
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
+template <typename T> T GuestCallback(T function) {
+#if defined(APS5_RX_GUEST)
+    return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function));
+#else
+    return function;
+#endif
+}
 
 #if defined(ANYPS5_FREETYPEOL_SYSTEM_DEPS)
 extern "C" {
@@ -500,10 +510,10 @@ int APS5_VABI sceFreeTypeOlAlloc_nid_postfix(GuestMemoryRec* memory, std::int64_
     errno = savedErrno;
     if (!copiedMemory || !guestMemory.alloc || size < 0) return 6;
     if (size == 0) return 0;
-    void* allocated = guestMemory.alloc(memory, size);
+    void* allocated = GuestCallback(guestMemory.alloc)(memory, size);
     const bool copied = GuestCopyOut_nid_no_patch(output, &allocated, sizeof(allocated));
     if (!copied) {
-        if (allocated && guestMemory.free) guestMemory.free(memory, allocated);
+        if (allocated && guestMemory.free) GuestCallback(guestMemory.free)(memory, allocated);
         errno = savedErrno;
         return 6;
     }
@@ -525,7 +535,7 @@ void APS5_VABI sceFreeTypeOlFree_nid_postfix(GuestMemoryRec* memory, void** bloc
     const bool clearedBlock = GuestCopyOut_nid_no_patch(block, &cleared, sizeof(cleared));
     errno = savedErrno;
     if (!clearedBlock) return;
-    guestMemory.free(memory, guestBlock);
+    GuestCallback(guestMemory.free)(memory, guestBlock);
 }
 APS5_EXPORT("fHMsRluEMfI", sceFreeTypeOlFree_nid_postfix);
 
