@@ -4422,13 +4422,7 @@ int main(int argc, char** argv) {
         Require(std::fclose(counter) == 0);
         Require(NetCtlReadByteCounter_nid_no_patch(counterPath) == 1099511627776ull);
         Require(std::remove(counterPath) == 0);
-        bool missing = false;
-        try {
-            NetCtlReadByteCounter_nid_no_patch(counterPath);
-        } catch (const std::runtime_error&) {
-            missing = true;
-        }
-        Require(missing);
+        Require(NetCtlReadByteCounter_nid_no_patch(counterPath) == 0);
     }
     {
         std::array<std::uint32_t, 3> dns{};

@@ -347,9 +347,15 @@ extern "C" std::size_t NetCtlDefaultRoutes_nid_no_patch(const char* table, std::
 static std::vector<HostDefaultRoute> HostDefaultRoutes() {
     int name[] = {CTL_NET, PF_ROUTE, 0, AF_INET, NET_RT_FLAGS, RTF_GATEWAY};
     std::size_t size = 0;
-    if (sysctl(name, 6, nullptr, &size, nullptr, 0) != 0) throw std::runtime_error("sceNetCtlGetInfo: the host routing table is unavailable");
+    if (sysctl(name, 6, nullptr, &size, nullptr, 0) != 0) {
+        APS5_LOG_ERR("sceNetCtlGetInfo: the host routing table is unavailable (errno %d)", errno);
+        return {};
+    }
     std::vector<char> table(size);
-    if (sysctl(name, 6, table.data(), &size, nullptr, 0) != 0) throw std::runtime_error("sceNetCtlGetInfo: the host routing table is unavailable");
+    if (sysctl(name, 6, table.data(), &size, nullptr, 0) != 0) {
+        APS5_LOG_ERR("sceNetCtlGetInfo: the host routing table is unavailable (errno %d)", errno);
+        return {};
+    }
     std::vector<NetCtlDefaultRoute> found(NetCtlDefaultRoutes_nid_no_patch(table.data(), size, nullptr, 0));
     found.resize(NetCtlDefaultRoutes_nid_no_patch(table.data(), size, found.data(), found.size()));
     std::vector<HostDefaultRoute> routes;
@@ -359,7 +365,10 @@ static std::vector<HostDefaultRoute> HostDefaultRoutes() {
 #else
 static std::vector<HostDefaultRoute> HostDefaultRoutes() {
     std::ifstream table("/proc/net/route");
-    if (!table) throw std::runtime_error("sceNetCtlGetInfo: the host routing table is unavailable");
+    if (!table) {
+        APS5_LOG_ERR("sceNetCtlGetInfo: the host routing table is unavailable (errno %d)", errno);
+        return {};
+    }
     std::vector<HostDefaultRoute> routes;
     std::string line;
     std::getline(table, line);
@@ -383,12 +392,18 @@ static std::vector<HostDefaultRoute> HostDefaultRoutes() {
 
 static std::uint32_t HostInterfaceMtu(const char* name) {
     const int descriptor = socket(AF_INET, SOCK_DGRAM, 0);
-    if (descriptor < 0) throw std::runtime_error("sceNetCtlGetInfo: no socket to read the host interface MTU");
+    if (descriptor < 0) {
+        APS5_LOG_ERR("sceNetCtlGetInfo: no socket to read the host interface MTU (errno %d)", errno);
+        return 1500;
+    }
     ifreq request{};
     std::strncpy(request.ifr_name, name, IFNAMSIZ - 1);
     const int result = ioctl(descriptor, SIOCGIFMTU, &request);
     close(descriptor);
-    if (result != 0) throw std::runtime_error(std::string("sceNetCtlGetInfo: no MTU for host interface ") + name);
+    if (result != 0) {
+        APS5_LOG_ERR("sceNetCtlGetInfo: no MTU for host interface %s (errno %d)", name, errno);
+        return 1500;
+    }
     return static_cast<std::uint32_t>(request.ifr_mtu);
 }
 
@@ -977,7 +992,7 @@ static bool WriteInfoV6Address(NetCtlInfoV6* info, const HostIpv6Address& addres
 extern "C" std::uint64_t NetCtlReadByteCounter_nid_no_patch(const char* path) {
     std::ifstream file(path);
     std::uint64_t value = 0;
-    if (!(file >> value)) throw std::runtime_error(std::string("sceNetCtlGetIfStat: no byte counter in ") + path);
+    if (!(file >> value)) APS5_LOG_ERR("sceNetCtlGetIfStat: no byte counter in %s", path);
     return value;
 }
 
@@ -986,7 +1001,10 @@ static void HostTraffic(std::uint64_t& sent, std::uint64_t& received) {
     received = 0;
 #ifdef _WIN32
     MIB_IF_TABLE2* table = nullptr;
-    if (GetIfTable2(&table) != NO_ERROR) throw std::runtime_error("sceNetCtlGetIfStat: the host interface table is unavailable");
+    if (GetIfTable2(&table) != NO_ERROR) {
+        APS5_LOG_ERR("sceNetCtlGetIfStat: the host interface table is unavailable (error %lu)", GetLastError());
+        return;
+    }
     for (ULONG index = 0; index < table->NumEntries; ++index) {
         const auto& row = table->Table[index];
         if (row.OperStatus != IfOperStatusUp || row.Type == IF_TYPE_SOFTWARE_LOOPBACK || !row.InterfaceAndOperStatusFlags.HardwareInterface) continue;
@@ -996,7 +1014,10 @@ static void HostTraffic(std::uint64_t& sent, std::uint64_t& received) {
     FreeMibTable(table);
 #elif defined(__linux__)
     ifaddrs* interfaces = nullptr;
-    if (getifaddrs(&interfaces) != 0) throw std::runtime_error("sceNetCtlGetIfStat: the host interface list is unavailable");
+    if (getifaddrs(&interfaces) != 0) {
+        APS5_LOG_ERR("sceNetCtlGetIfStat: the host interface list is unavailable (errno %d)", errno);
+        return;
+    }
     for (auto* item = interfaces; item; item = item->ifa_next) {
         if (!item->ifa_addr || item->ifa_addr->sa_family != AF_PACKET) continue;
         if (!(item->ifa_flags & IFF_UP) || (item->ifa_flags & IFF_LOOPBACK)) continue;
@@ -1007,7 +1028,10 @@ static void HostTraffic(std::uint64_t& sent, std::uint64_t& received) {
     freeifaddrs(interfaces);
 #elif defined(__APPLE__)
     ifaddrs* interfaces = nullptr;
-    if (getifaddrs(&interfaces) != 0) throw std::runtime_error("sceNetCtlGetIfStat: the host interface list is unavailable");
+    if (getifaddrs(&interfaces) != 0) {
+        APS5_LOG_ERR("sceNetCtlGetIfStat: the host interface list is unavailable (errno %d)", errno);
+        return;
+    }
     for (auto* item = interfaces; item; item = item->ifa_next) {
         if (!item->ifa_addr || item->ifa_addr->sa_family != AF_LINK || !item->ifa_data) continue;
         if (!(item->ifa_flags & IFF_UP) || (item->ifa_flags & IFF_LOOPBACK)) continue;
@@ -1017,7 +1041,7 @@ static void HostTraffic(std::uint64_t& sent, std::uint64_t& received) {
     }
     freeifaddrs(interfaces);
 #else
-    throw std::runtime_error("sceNetCtlGetIfStat: host interface byte counters are not implemented on this platform");
+    APS5_LOG_ERR("sceNetCtlGetIfStat: host interface byte counters are not implemented on this platform (errno %d)", errno);
 #endif
 }
 
@@ -1106,7 +1130,9 @@ int APS5_VABI sceNetCtlGetInfo(int code, NetCtlInfo* info) {
         case NET_CTL_INFO_RSSI_PERCENTAGE:
         case NET_CTL_INFO_CHANNEL:
         case NET_CTL_INFO_HTTP_PROXY_PORT: copied = WriteInfoWord(info, 0); break;
-        default: throw std::runtime_error("sceNetCtlGetInfo: info code " + std::to_string(code) + " is not implemented");
+        default:
+            APS5_LOG_ERR("sceNetCtlGetInfo: info code %d is not implemented", code);
+            return SCE_NET_CTL_ERROR_INVALID_CODE;
     }
     if (!copied) return SCE_NET_CTL_ERROR_INVALID_ADDR;
     return 0;
@@ -1162,7 +1188,8 @@ int APS5_VABI sceNetCtlGetResult(int event, int* result) {
     if (event == NET_CTL_EVENT_DISCONNECT_REQ_FINISHED || event == NET_CTL_EVENT_IPOBTAINED) return SCE_NET_CTL_ERROR_RESULT_EVENT_REFUSED;
     if (!GuestWritable_nid_no_patch(result, sizeof(*result))) return SCE_NET_CTL_ERROR_INVALID_ADDR;
     if (event != NET_CTL_EVENT_DISCONNECTED) {
-        throw std::runtime_error("sceNetCtlGetResult: event type " + std::to_string(event) + " is not implemented");
+        APS5_LOG_ERR("sceNetCtlGetResult: event type %d is not implemented", event);
+        return SCE_NET_CTL_ERROR_INVALID_CODE;
     }
     const int val = 0;
     if (!GuestCopyOut_nid_no_patch(result, &val, sizeof(val))) return SCE_NET_CTL_ERROR_INVALID_ADDR;
@@ -1238,7 +1265,8 @@ int APS5_VABI sceNetCtlGetInfoV6(std::uint32_t code, NetCtlInfoV6* info) {
         if (!WriteInfoV6Address(info, chosen)) return SCE_NET_CTL_ERROR_INVALID_ADDR;
         return 0;
     }
-    throw std::runtime_error("sceNetCtlGetInfoV6: info code " + std::to_string(code) + " is not implemented");
+    APS5_LOG_ERR("sceNetCtlGetInfoV6: info code %u is not implemented", code);
+    return SCE_NET_CTL_ERROR_INVALID_CODE;
 }
 
 void APS5_VABI sceNetCtlTerm(void) {
@@ -1399,7 +1427,8 @@ int APS5_VABI sceNetCtlGetResultV6(int event_type, int* error_code) {
     if (!error_code) return SCE_NET_CTL_ERROR_INVALID_ADDR;
     if (!GuestWritable_nid_no_patch(error_code, sizeof(*error_code))) return SCE_NET_CTL_ERROR_INVALID_ADDR;
     if (event_type < NET_CTL_EVENT_DISCONNECTED || event_type > NET_CTL_EVENT_IPOBTAINED) {
-        throw std::runtime_error("sceNetCtlGetResultV6: event type " + std::to_string(event_type) + " is not implemented");
+        APS5_LOG_ERR("sceNetCtlGetResultV6: event type %d is not implemented", event_type);
+        return SCE_NET_CTL_ERROR_INVALID_CODE;
     }
     const int val = 0;
     const bool copied = GuestCopyOut_nid_no_patch(error_code, &val, sizeof(val));
