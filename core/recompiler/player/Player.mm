@@ -908,6 +908,306 @@ BOOL AttachWindow(UIWindow* window) {
 
 @end
 
+// The right-hand text of the Stick deadzones row: each stick's deadzone, or why the file's is not one.
+NSString* DeadzoneSummary(const rx::player::InputProfile& profile) {
+    NSString* text = @"";
+    for (std::size_t stick = 0; stick < rx::player::StickDeadzoneNames.size(); ++stick) {
+        const auto assignment = profile.StickDeadzone(stick);
+        NSString* value = @"默认";
+        if (assignment.present) {
+            if (assignment.valid) value = [NSString stringWithFormat:@"%d%%", assignment.percent];
+            else value = @"无效";
+        }
+        if (stick != 0) text = [text stringByAppendingString:@"，"];
+        text = [text stringByAppendingString:[NSString stringWithFormat:@"%@ %@", InputText(rx::player::StickDeadzoneLabels[stick]), value]];
+    }
+    return text;
+}
+
+// The right-hand text of the Chords row on the Button Settings page.
+NSString* ChordStatus(const rx::player::InputProfile& profile) {
+    std::size_t counted = 0;
+    bool invalid = false;
+    for (std::size_t action = 0; action < rx::player::ChordActionNames.size(); ++action) {
+        const auto chord = profile.Chord(action);
+        if (!chord.present) continue;
+        if (chord.value.valid) ++counted;
+        else invalid = true;
+    }
+    if (invalid) return @"有无效的组合键行";
+    if (counted == 0) return @"未设置";
+    return [NSString stringWithFormat:@"已设置 %lu 组", static_cast<unsigned long>(counted)];
+}
+
+// The right-hand text of a Chords row: the buttons to hold together, in the menu's symbols.
+NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t action) {
+    const auto chord = profile.Chord(action);
+    if (!chord.present) return @"未设置";
+    if (!chord.value.valid) return @"无效";
+    NSString* text = @"";
+    for (std::size_t index = 0; index < rx::player::PadButtons.size(); ++index) {
+        if ((chord.value.bits & rx::player::PadButtonBit(index)) == 0) continue;
+        if (text.length != 0) text = [text stringByAppendingString:@" + "];
+        text = [text stringByAppendingString:InputText(rx::player::PadButtonLabels[index])];
+    }
+    return text;
+}
+
+// Stick deadzones: one section per stick, one row per level. 0 is the built-in deadzone and takes the line out of the file.
+@interface RxStickDeadzoneController : UITableViewController
+@property(nonatomic, copy) NSString* profilePath;
+@property(nonatomic, copy) NSString* fileDescription;
+@property(nonatomic, strong) NSData* profileData;
+@end
+
+@implementation RxStickDeadzoneController
+
+- (instancetype)init {
+    return [super initWithStyle:UITableViewStyleInsetGrouped];
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"摇杆死区";
+    [self.tableView registerClass:[UITableViewCell class] forCellReuseIdentifier:@"deadzone"];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    self.profileData = [NSData dataWithContentsOfFile:self.profilePath];
+    [self.tableView reloadData];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView*)tableView {
+    return static_cast<NSInteger>(rx::player::StickDeadzoneNames.size());
+}
+
+- (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
+    return static_cast<NSInteger>(rx::player::StickDeadzoneLevels.size());
+}
+
+- (NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
+    return InputText(rx::player::StickDeadzoneLabels[static_cast<std::size_t>(section)]);
+}
+
+- (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
+    if (section + 1 < static_cast<NSInteger>(rx::player::StickDeadzoneNames.size())) return nil;
+    return [NSString stringWithFormat:@"死区是摇杆读作未推动的行程范围，调大可减轻漂移。保存到 %@，运行中的游戏会在一两秒内应用更改。", self.fileDescription];
+}
+
+- (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
+    const auto stick = static_cast<std::size_t>(indexPath.section);
+    const int level = rx::player::StickDeadzoneLevels[static_cast<std::size_t>(indexPath.row)];
+    UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:@"deadzone" forIndexPath:indexPath];
+    const rx::player::InputProfile profile(DataBytes(self.profileData));
+    const auto assignment = profile.StickDeadzone(stick);
+    const int current = assignment.present && assignment.valid ? assignment.percent : 0;
+    UIListContentConfiguration* content = [UIListContentConfiguration valueCellConfiguration];
+    if (level == 0) content.text = @"0（默认）";
+    else content.text = [NSString stringWithFormat:@"%d%%", level];
+    cell.accessoryType = (!assignment.present || assignment.valid) && current == level ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+    if (assignment.present && !assignment.valid) content.secondaryText = @"文件里的这一行无效";
+    cell.contentConfiguration = content;
+    return cell;
+}
+
+- (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    const auto stick = static_cast<std::size_t>(indexPath.section);
+    const auto level = static_cast<std::size_t>(indexPath.row);
+    if (stick >= rx::player::StickDeadzoneNames.size() || level >= rx::player::StickDeadzoneLevels.size()) return;
+    const int percent = rx::player::StickDeadzoneLevels[level];
+    const rx::player::InputProfile profile(ReadFileBytes(self.profilePath));
+    NSString* failure = WriteFileAtomically(self.profilePath, profile.WithStickDeadzone(stick, percent));
+    if (failure != nil) {
+        Report([NSString stringWithFormat:@"stick deadzone: %@", failure]);
+        UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"未保存" message:failure preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
+        AnchorPopover(alert, self.view);
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+    Report([NSString stringWithFormat:@"stick deadzone: %@ = %d", InputText(rx::player::StickDeadzoneNames[stick]), percent]);
+    self.profileData = [NSData dataWithContentsOfFile:self.profilePath];
+    [self.tableView reloadData];
+}
+
+@end
+
+// Chords, the second level: the controller buttons to hold together for one action. Every tap saves.
+@interface RxChordEditController : UITableViewController
+@property(nonatomic, copy) NSString* profilePath;
+@property(nonatomic, assign) NSInteger action;
+@property(nonatomic, assign) std::size_t selected;
+@end
+
+@implementation RxChordEditController
+
+- (instancetype)init {
+    return [super initWithStyle:UITableViewStyleInsetGrouped];
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = [NSString stringWithFormat:@"%@的组合键", InputText(rx::player::ChordActionLabels[static_cast<std::size_t>(self.action)])];
+    [self.tableView registerClass:[UITableViewCell class] forCellReuseIdentifier:@"chordButton"];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    const rx::player::InputProfile profile(ReadFileBytes(self.profilePath));
+    self.selected = profile.Chord(static_cast<std::size_t>(self.action)).value.bits;
+    [self.tableView reloadData];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView*)tableView {
+    return 2;
+}
+
+- (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
+    return section == 0 ? static_cast<NSInteger>(rx::player::PadButtons.size()) : 1;
+}
+
+- (NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
+    return section == 0 ? @"同时按住的手柄键" : nil;
+}
+
+- (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
+    if (section == 0) return @"至少勾选 2 个键才会生效，少于 2 个等于没有设置。点选后立即保存，运行中的游戏会在一两秒内应用。";
+    return @"清除会删掉这个功能的组合键行。";
+}
+
+- (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
+    UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:@"chordButton" forIndexPath:indexPath];
+    UIListContentConfiguration* content = [UIListContentConfiguration valueCellConfiguration];
+    cell.accessoryType = UITableViewCellAccessoryNone;
+    if (indexPath.section != 0) {
+        content.text = @"清除";
+        content.textProperties.color = UIColor.systemRedColor;
+    } else {
+        const auto index = static_cast<std::size_t>(indexPath.row);
+        content.text = InputText(rx::player::PadButtonLabels[index]);
+        if ((self.selected & rx::player::PadButtonBit(index)) != 0) cell.accessoryType = UITableViewCellAccessoryCheckmark;
+    }
+    cell.contentConfiguration = content;
+    return cell;
+}
+
+- (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    const auto action = static_cast<std::size_t>(self.action);
+    if (action >= rx::player::ChordActionNames.size()) return;
+    if (indexPath.section == 0) {
+        if (static_cast<std::size_t>(indexPath.row) >= rx::player::PadButtons.size()) return;
+        self.selected ^= rx::player::PadButtonBit(static_cast<std::size_t>(indexPath.row));
+    } else {
+        self.selected = 0;
+    }
+    const rx::player::InputProfile profile(ReadFileBytes(self.profilePath));
+    NSString* failure = WriteFileAtomically(self.profilePath, profile.WithChord(action, static_cast<rx::player::ChordMask>(self.selected)));
+    if (failure != nil) {
+        self.selected = profile.Chord(action).value.bits;
+        Report([NSString stringWithFormat:@"pad chord: %@", failure]);
+        UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"未保存" message:failure preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
+        AnchorPopover(alert, self.view);
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+    Report([NSString stringWithFormat:@"pad chord: %@ bits = %lu", InputText(rx::player::ChordActionNames[action]), static_cast<unsigned long>(self.selected)]);
+    [self.tableView reloadData];
+}
+
+@end
+
+// Chords, the first level: one row per emulator action with the buttons that trigger it, and Restore default.
+@interface RxChordListController : UITableViewController
+@property(nonatomic, copy) NSString* profilePath;
+@property(nonatomic, copy) NSString* fileDescription;
+@property(nonatomic, strong) NSData* profileData;
+@end
+
+@implementation RxChordListController
+
+- (instancetype)init {
+    return [super initWithStyle:UITableViewStyleInsetGrouped];
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"组合键";
+    [self.tableView registerClass:[UITableViewCell class] forCellReuseIdentifier:@"chord"];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    self.profileData = [NSData dataWithContentsOfFile:self.profilePath];
+    [self.tableView reloadData];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView*)tableView {
+    return 2;
+}
+
+- (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
+    return section == 0 ? static_cast<NSInteger>(rx::player::ChordActionNames.size()) : 1;
+}
+
+- (NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
+    return section == 0 ? @"同时按住一组手柄键时触发的功能" : nil;
+}
+
+- (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
+    if (section == 0) return @"全部按住时触发一次，参与的手柄键仍会照常传入游戏，只在第一个手柄上判定。";
+    return [NSString stringWithFormat:@"恢复默认会删掉上面这些功能在本文件里的全部组合键行，其它行不动。保存到 %@，运行中的游戏会在一两秒内应用更改。", self.fileDescription];
+}
+
+- (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
+    UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:@"chord" forIndexPath:indexPath];
+    UIListContentConfiguration* content = [UIListContentConfiguration valueCellConfiguration];
+    cell.accessoryType = UITableViewCellAccessoryNone;
+    if (indexPath.section != 0) {
+        content.text = @"恢复默认";
+        content.textProperties.color = UIColor.systemRedColor;
+    } else {
+        const auto action = static_cast<std::size_t>(indexPath.row);
+        const rx::player::InputProfile profile(DataBytes(self.profileData));
+        content.text = [NSString stringWithFormat:@"%lu. %@", static_cast<unsigned long>(action + 1), InputText(rx::player::ChordActionLabels[action])];
+        content.secondaryText = ChordButtonsText(profile, action);
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    }
+    cell.contentConfiguration = content;
+    return cell;
+}
+
+- (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    const auto action = static_cast<std::size_t>(indexPath.row);
+    if (action >= rx::player::ChordActionNames.size()) return;
+    if (indexPath.section == 0) {
+        RxChordEditController* editor = [[RxChordEditController alloc] init];
+        editor.profilePath = self.profilePath;
+        editor.action = static_cast<NSInteger>(action);
+        [self.navigationController pushViewController:editor animated:YES];
+        return;
+    }
+    const rx::player::InputProfile profile(ReadFileBytes(self.profilePath));
+    NSString* failure = WriteFileAtomically(self.profilePath, profile.WithoutChords());
+    if (failure != nil) {
+        Report([NSString stringWithFormat:@"pad chords: %@", failure]);
+        UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"未保存" message:failure preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
+        AnchorPopover(alert, self.view);
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+    Report(@"pad chords: restored default");
+    self.profileData = [NSData dataWithContentsOfFile:self.profilePath];
+    [self.tableView reloadData];
+}
+
+@end
+
 // Button Settings, the first level: one row per controller button with the PlayStation button it sends now.
 @interface RxButtonListController : UITableViewController
 @property(nonatomic, copy) NSString* profilePath;
@@ -946,29 +1246,40 @@ BOOL AttachWindow(UIWindow* window) {
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView*)tableView {
-    return 1;
+    return 2;
 }
 
 - (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
-    return static_cast<NSInteger>(rx::player::ControllerButtons.size());
+    return section == 0 ? static_cast<NSInteger>(rx::player::ControllerButtons.size()) : 2;
 }
 
 - (NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
-    return @"手柄按键及其发送的 PlayStation 按键";
+    return section == 0 ? @"手柄按键及其发送的 PlayStation 按键" : @"摇杆与组合键";
 }
 
 - (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
+    if (section != 0) return nil;
     return [NSString stringWithFormat:@"保存到 %@。运行中的游戏会在一两秒内应用更改。", self.fileDescription];
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
-    const auto index = static_cast<std::size_t>(indexPath.row);
     UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:@"button" forIndexPath:indexPath];
     const rx::player::InputProfile profile(DataBytes(self.profileData));
     const rx::player::InputProfile shared(DataBytes(self.sharedData));
     UIListContentConfiguration* content = [UIListContentConfiguration valueCellConfiguration];
-    content.text = ButtonLabel(index);
-    content.secondaryText = TargetText(profile, shared, index);
+    if (indexPath.section != 0) {
+        if (indexPath.row == 0) {
+            content.text = @"摇杆死区";
+            content.secondaryText = DeadzoneSummary(profile);
+        } else {
+            content.text = @"组合键";
+            content.secondaryText = ChordStatus(profile);
+        }
+    } else {
+        const auto index = static_cast<std::size_t>(indexPath.row);
+        content.text = ButtonLabel(index);
+        content.secondaryText = TargetText(profile, shared, index);
+    }
     cell.contentConfiguration = content;
     cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     return cell;
@@ -977,6 +1288,22 @@ BOOL AttachWindow(UIWindow* window) {
 - (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     const auto index = static_cast<std::size_t>(indexPath.row);
+    if (indexPath.section != 0) {
+        UIViewController* page = nil;
+        if (index == 0) {
+            RxStickDeadzoneController* deadzones = [[RxStickDeadzoneController alloc] init];
+            deadzones.profilePath = self.profilePath;
+            deadzones.fileDescription = self.fileDescription;
+            page = deadzones;
+        } else if (index == 1) {
+            RxChordListController* chords = [[RxChordListController alloc] init];
+            chords.profilePath = self.profilePath;
+            chords.fileDescription = self.fileDescription;
+            page = chords;
+        }
+        if (page != nil) [self.navigationController pushViewController:page animated:YES];
+        return;
+    }
     if (index >= rx::player::ControllerButtons.size()) return;
     const rx::player::InputProfile profile(DataBytes(self.profileData));
     const rx::player::InputProfile shared(DataBytes(self.sharedData));
