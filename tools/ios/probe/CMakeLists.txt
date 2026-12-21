@@ -78,7 +78,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
         target_link_libraries(RxProbe PRIVATE rx_convert)
         target_compile_definitions(RxProbe PRIVATE RXPROBE_CONVERT=1)
         set(rx_player_dir "${rx_root}/core/recompiler/player")
-        add_executable(RxPlayerUpdate MACOSX_BUNDLE "${rx_player_dir}/Player.mm" "${rx_player_dir}/GearMenu.mm")
+        add_executable(RxPlayerUpdate MACOSX_BUNDLE "${rx_player_dir}/Player.mm" "${rx_player_dir}/GearMenu.mm" "${rx_player_dir}/LauncherSettingsVC.mm")
         set_target_properties(RxPlayerUpdate PROPERTIES
             OUTPUT_NAME RxPlayer
             MACOSX_BUNDLE_INFO_PLIST "${rx_player_dir}/Info.plist"

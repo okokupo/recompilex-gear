@@ -7,6 +7,7 @@
 #include "LiveContainerTweaks.hpp"
 #include "ViewportLayout.hpp"
 #import "GearMenu.h"
+#import "LauncherSettingsVC.h"
 
 #include <cerrno>
 #include <crt_externs.h>
@@ -790,9 +791,37 @@ BOOL AttachWindow(UIWindow* window) {
             [self confirmRemove:game];
             done(YES);
         }];
-    UISwipeActionsConfiguration* actions = [UISwipeActionsConfiguration configurationWithActions:@[remove]];
+    __weak RxLibraryController* weakSelf = self;
+    UIContextualAction* settings = game.data ? [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal title:@"设置"
+        handler:^(UIContextualAction*, UIView*, void (^done)(BOOL)) {
+            [weakSelf showLauncherSettings:game];
+            done(YES);
+        }] : nil;
+    UISwipeActionsConfiguration* actions = [UISwipeActionsConfiguration configurationWithActions:game.data ? @[settings, remove] : @[remove]];
     actions.performsFirstActionWithFullSwipe = NO;
     return actions;
+}
+
+- (UIContextMenuConfiguration*)tableView:(UITableView*)tableView contextMenuConfigurationForRowAtIndexPath:(NSIndexPath*)indexPath point:(CGPoint)point {
+    if (indexPath.section != 0 || self.games.count == 0) return nil;
+    RxGame* game = self.games[static_cast<NSUInteger>(indexPath.row)];
+    if (game.data == nil) return nil;
+    __weak RxLibraryController* weakSelf = self;
+    UIAction* settings = [UIAction actionWithTitle:@"启动前设置" image:nil identifier:nil handler:^(UIAction*) { [weakSelf showLauncherSettings:game]; }];
+    return [UIContextMenuConfiguration configurationWithIdentifier:nil previewProvider:nil
+        actionProvider:^UIMenu*(NSArray<UIMenuElement*>*) { return [UIMenu menuWithTitle:[game displayTitle] children:@[settings]]; }];
+}
+
+- (void)showLauncherSettings:(RxGame*)game {
+    __weak RxLibraryController* weakSelf = self;
+    NSString* failure = nil;
+    NSString* root = [RxLibrary prepareRootForGame:game error:&failure];
+    if (root == nil) Report(failure);
+    RXLauncherSettingsViewController* page = [[RXLauncherSettingsViewController alloc] initWithTitleId:game.titleId name:[game displayTitle] root:root];
+    page.launch = ^{ if (weakSelf.launch) weakSelf.launch(game); };
+    UINavigationController* navigation = [[UINavigationController alloc] initWithRootViewController:page];
+    navigation.modalPresentationStyle = UIModalPresentationStyleFullScreen;
+    [self presentViewController:navigation animated:YES completion:nil];
 }
 
 - (void)confirmRemove:(RxGame*)game {
@@ -1962,6 +1991,7 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
     NSString* vulkan = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libMoltenVK.dylib"];
     setenv("ANYPS5_VULKAN_LIBRARY", vulkan.fileSystemRepresentation, 1);
     setenv("SDL_VULKAN_LIBRARY", vulkan.fileSystemRepresentation, 1);
+    RXLApplyLauncherEnvironment(game.titleId, root);
     [self prepareInputMapping];
     if (chdir(root.fileSystemRepresentation) != 0) {
         [self report:@"无法打开游戏文件夹。"];

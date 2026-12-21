@@ -34,8 +34,8 @@ target_compile_options(rx_runtime INTERFACE $<$<COMPILE_LANGUAGE:CXX>:-ffp-contr
 set_target_properties(rx_runtime PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-    add_executable(rx_player MACOSX_BUNDLE player/Player.mm player/GearMenu.mm)
-    set_source_files_properties(player/Player.mm player/GearMenu.mm PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "-xobjective-c++;-fobjc-arc")
+    add_executable(rx_player MACOSX_BUNDLE player/Player.mm player/GearMenu.mm player/LauncherSettingsVC.mm)
+    set_source_files_properties(player/Player.mm player/GearMenu.mm player/LauncherSettingsVC.mm PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "-xobjective-c++;-fobjc-arc")
     set_target_properties(rx_player PROPERTIES
         OUTPUT_NAME RxPlayer
         LINKER_LANGUAGE CXX
