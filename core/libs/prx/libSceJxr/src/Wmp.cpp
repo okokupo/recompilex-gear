@@ -2,6 +2,16 @@
 #include "prx/libSceJxr/src/EncoderMetadata.hpp"
 #include "prx/libSceJxr/src/WmpBridge.h"
 #include "prx/libc/include/General.hpp"
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
+template <typename T> T GuestFunction(T function) {
+#if defined(APS5_RX_GUEST)
+    return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function));
+#else
+    return function;
+#endif
+}
 #include "prx/libc/include/GuestArena.hpp"
 #include <algorithm>
 #include <array>
@@ -354,6 +364,17 @@ void* JxrWmpRetainProxy_nid_no_patch(void* record, std::size_t size) {
 
 void JxrWmpMissingCallback_nid_no_patch(const char* name) {
     throw std::invalid_argument(std::string("JXR WMP stream has no ") + name + " callback");
+}
+
+extern "C" {
+
+std::int64_t JxrCallStreamClose_nid_no_patch(std::int64_t (APS5_VABI* function)(struct WMPStream**), struct WMPStream** me) { return GuestFunction(function)(me); }
+std::int32_t JxrCallStreamEos_nid_no_patch(std::int32_t (APS5_VABI* function)(struct WMPStream*), struct WMPStream* me) { return GuestFunction(function)(me); }
+std::int64_t JxrCallStreamRead_nid_no_patch(std::int64_t (APS5_VABI* function)(struct WMPStream*, void*, std::size_t), struct WMPStream* me, void* pv, std::size_t cb) { return GuestFunction(function)(me, pv, cb); }
+std::int64_t JxrCallStreamWrite_nid_no_patch(std::int64_t (APS5_VABI* function)(struct WMPStream*, const void*, std::size_t), struct WMPStream* me, const void* pv, std::size_t cb) { return GuestFunction(function)(me, pv, cb); }
+std::int64_t JxrCallStreamSetPos_nid_no_patch(std::int64_t (APS5_VABI* function)(struct WMPStream*, std::size_t), struct WMPStream* me, std::size_t offPos) { return GuestFunction(function)(me, offPos); }
+std::int64_t JxrCallStreamGetPos_nid_no_patch(std::int64_t (APS5_VABI* function)(struct WMPStream*, std::size_t*), struct WMPStream* me, std::size_t* poffPos) { return GuestFunction(function)(me, poffPos); }
+
 }
 
 std::int64_t APS5_VABI PKImageEncode_Create_WMP_nid_postfix(Jxr::ImageEncode** encoder) {
