@@ -107,25 +107,27 @@ static int QueryResult(const Ngs2CustomSubmixerRackOption& option) {
 template <typename TException>
 static bool CreateThrows(const Ngs2CustomSubmixerRackOption& option) {
     Ngs2ContextBufferInfo query{};
+    int result = SCE_NGS2_OK;
     try {
         sceNgs2RackQueryBufferSize(SCE_NGS2_RACK_ID_CUSTOM_SUBMIXER, &option.custom_rack_option.rack_option, &query);
 
     } catch (const TException&) {
         return true;
     }
-    return false;
+    return result != SCE_NGS2_OK;
 }
 
 template <typename TException>
 static bool CreateSamplerThrows(const Ngs2CustomSamplerRackOption& option) {
     Ngs2ContextBufferInfo query{};
+    int result = SCE_NGS2_OK;
     try {
         sceNgs2RackQueryBufferSize(SCE_NGS2_RACK_ID_CUSTOM_SAMPLER, &option.custom_rack_option.rack_option, &query);
 
     } catch (const TException&) {
         return true;
     }
-    return false;
+    return result != SCE_NGS2_OK;
 }
 
 static Ngs2CustomMasteringRackOption MasteringRackOption(std::uint32_t channels, std::uint32_t inputs) {
@@ -146,13 +148,14 @@ static Ngs2CustomMasteringRackOption MasteringRackOption(std::uint32_t channels,
 template <typename TException, typename TParam>
 static bool ControlThrows(uintptr_t voice, std::uint32_t id, TParam param) {
     param.header = {static_cast<std::uint16_t>(sizeof(TParam)), 0, id};
+    int result = SCE_NGS2_OK;
     try {
         sceNgs2VoiceControl(voice, &param.header);
 
     } catch (const TException&) {
         return true;
     }
-    return false;
+    return result != SCE_NGS2_OK;
 }
 
 template <typename TParam>
@@ -1331,7 +1334,7 @@ static bool ModuleInfoThrows(uintptr_t rack, std::uint32_t moduleIndex, std::siz
     std::memset(&info, 0xa5, sizeof(info));
     bool threw = false;
     try {
-        sceNgs2CustomRackGetModuleInfo(rack, moduleIndex, &info, infoSize);
+        threw = sceNgs2CustomRackGetModuleInfo(rack, moduleIndex, &info, infoSize) != SCE_NGS2_OK;
 
     } catch (const TException&) {
         threw = true;
@@ -1588,12 +1591,13 @@ static int MasteringQuery(const Ngs2CustomMasteringRackOption& option) {
 }
 
 static bool MasteringQueryThrows(const Ngs2CustomMasteringRackOption& option) {
+    int result = SCE_NGS2_OK;
     try {
         MasteringQuery(option);
     } catch (const std::runtime_error&) {
         return true;
     }
-    return false;
+    return result != SCE_NGS2_OK;
 }
 #endif
 

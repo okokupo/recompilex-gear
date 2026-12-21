@@ -12,7 +12,7 @@ std::size_t Ngs2PcmSampleBytes(std::uint32_t waveformType) {
         case SCE_NGS2_WAVEFORM_TYPE_PCM_I32L:
         case SCE_NGS2_WAVEFORM_TYPE_PCM_F32L: return 4;
         case SCE_NGS2_WAVEFORM_TYPE_PCM_F64L: return 8;
-        default: throw std::runtime_error("NGS2: PCM waveform type " + Ngs2Hex(waveformType) + " is not implemented");
+        default: Ngs2Reject("NGS2: PCM waveform type " + Ngs2Hex(waveformType) + " is not implemented", SCE_NGS2_ERROR_UNKNOWN_WAVEFORM_FORMAT);
     }
 }
 
@@ -37,7 +37,7 @@ static float ReadSample(std::uint32_t waveformType, const std::uint8_t* sample, 
             return std::bit_cast<float>(static_cast<std::uint32_t>(value));
         case SCE_NGS2_WAVEFORM_TYPE_PCM_F64L:
             return static_cast<float>(std::bit_cast<double>(value));
-        default: throw std::runtime_error("NGS2: PCM sample conversion is not implemented");
+        default: Ngs2Reject("NGS2: PCM sample conversion is not implemented", SCE_NGS2_ERROR_UNKNOWN_WAVEFORM_FORMAT);
     }
 }
 

@@ -72,7 +72,9 @@ static void TestGenerator() {
     Install(voice, state);
     state.result = -5;
     bool rejected = false;
-    try { Render(system, 8); } catch (const std::runtime_error&) { rejected = true; }
+    std::vector<float> failedOutput(Grain * 8, -1.0f);
+    const Ngs2RenderBufferInfo failedBuffer{failedOutput.data(), failedOutput.size() * sizeof(float), SCE_NGS2_WAVEFORM_TYPE_PCM_F32L, 8};
+    try { rejected = sceNgs2SystemRender(system, &failedBuffer, 1) != SCE_NGS2_OK; } catch (const std::runtime_error&) { rejected = true; }
     Require(rejected);
     state.result = 0;
     Render(system, 8);

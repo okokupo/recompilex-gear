@@ -115,7 +115,7 @@ static void ConfigureMasteringLfe(Ngs2MasteringLfe& filter, std::uint32_t design
 
 void Ngs2ApplyMasteringLfe(Ngs2Voice& voice, std::uint32_t grain, std::uint32_t sampleRate) {
     auto& filter = voice.masteringLfe;
-    if (voice.channels < 4) throw std::runtime_error("NGS2: mastering LFE on a voice without channel 3 is not implemented");
+    if (voice.channels < 4) Ngs2Reject("NGS2: mastering LFE on a voice without channel 3 is not implemented", SCE_NGS2_ERROR_INVALID_NUM_CHANNELS);
     const auto designRate = sampleRate == 96000 ? 88200u : sampleRate;
     if (filter.designRate != designRate) ConfigureMasteringLfe(filter, designRate);
     float* samples = voice.samples.data() + 3 * grain;
@@ -158,7 +158,7 @@ void Ngs2ApplyFilter(Ngs2Voice& voice, Ngs2Filter& filter, std::uint32_t grain) 
         const std::size_t target = filter.location - 2;
         if (target >= voice.ports.size() || voice.ports[target].dest == nullptr) return;
         for (std::size_t port = 0; port < voice.ports.size(); port++) {
-            if (port != target && voice.ports[port].dest != nullptr) throw std::runtime_error("NGS2: a PRE_SEND sampler filter on a voice with another patched port is not implemented");
+            if (port != target && voice.ports[port].dest != nullptr) Ngs2Reject("NGS2: a PRE_SEND sampler filter on a voice with another patched port is not implemented", SCE_NGS2_ERROR_INVALID_MODULE_LOCATION);
         }
     }
     Ngs2FilterChannels(filter, voice.samples.data(), voice.channels, grain);

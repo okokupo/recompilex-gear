@@ -84,9 +84,15 @@ static void StopHostJobs(Ngs2HostJobPool& pool) {
 static int APS5_VABI InitHostJobs(const Ngs2JobSchedulerOption* option, std::uint32_t, Ngs2ContextBufferInfo* buffer, std::uintptr_t* handle) {
     const int checked = CheckHostJobs(option);
     if (checked != SCE_NGS2_OK) return checked;
-    if (handle == nullptr) throw std::invalid_argument("NGS2: a job manager requires an output handle");
+    if (handle == nullptr) {
+        APS5_LOG_CHARS_ERR("NGS2: the job manager init requires an output handle");
+        return SCE_NGS2_ERROR_INVALID_OUT_ADDRESS;
+    }
     auto* const place = Ngs2Place(buffer, sizeof(Ngs2HostJobPool), alignof(Ngs2HostJobPool));
-    if (place == nullptr) throw std::invalid_argument("NGS2: a job manager requires a buffer for its pool");
+    if (place == nullptr) {
+        APS5_LOG_CHARS_ERR("NGS2: the job manager init requires a buffer for its pool");
+        return SCE_NGS2_ERROR_INVALID_BUFFER_INFO;
+    }
     auto* pool = new (place) Ngs2HostJobPool{};
     pool->capacity = option->max_jobs;
     PthreadAttr attr = nullptr;

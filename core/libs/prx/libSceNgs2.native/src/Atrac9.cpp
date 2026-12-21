@@ -70,7 +70,7 @@ static Ngs2WaveformBlock VagBlock(std::uint32_t channels, std::uint32_t pos, std
 static Ngs2WaveformBlock Atrac9Block(std::uint32_t config, std::uint32_t pos, std::uint32_t count) {
     const std::uint32_t rateIndex = (config >> 20) & 0xfu;
     const std::uint32_t frameSamples = ATRAC9_FRAME_SAMPLES[rateIndex];
-    if (frameSamples == 0) throw std::runtime_error("NGS2: ATRAC9 waveform blocks at sampling rate index " + std::to_string(rateIndex) + " are not implemented");
+    if (frameSamples == 0) Ngs2Reject("NGS2: ATRAC9 waveform blocks at sampling rate index " + std::to_string(rateIndex) + " are not implemented", SCE_NGS2_ERROR_INVALID_WAVEFORM_FORMAT);
     const std::uint32_t superframeShift = (config >> 3) & 3u;
     const std::uint32_t superframeBytes = (((config >> 5) & 0x7ffu) + 1u) << superframeShift;
     const std::uint32_t superframeSamples = frameSamples << superframeShift;
@@ -111,7 +111,7 @@ static bool MatchingCodecInfo(const Ngs2WaveformFormat& format, Atrac9CodecInfo&
 
 void Ngs2SetupAtrac9(Ngs2Voice& voice, const Ngs2WaveformFormat& format) {
     Atrac9CodecInfo info{};
-    if (!MatchingCodecInfo(format, info)) throw std::invalid_argument("NGS2: the ATRAC9 config does not match the waveform format");
+    if (!MatchingCodecInfo(format, info)) Ngs2Reject("NGS2: the ATRAC9 config does not match the waveform format", SCE_NGS2_ERROR_INVALID_WAVEFORM_FORMAT);
     ConfigBytes(format.config_data, voice.atrac9.config);
     voice.atrac9.frameSamples = static_cast<std::uint32_t>(info.frameSamples);
     voice.atrac9.framesInSuperframe = static_cast<std::uint32_t>(info.framesInSuperframe);
@@ -141,7 +141,7 @@ std::size_t Ngs2Atrac9BlockBytes(const Ngs2Voice& voice, const Ngs2WaveformBlock
 void Ngs2RestartAtrac9(Ngs2Voice& voice) {
     auto& atrac9 = voice.atrac9;
     atrac9.decoder.reset(Atrac9GetHandle());
-    if (atrac9.decoder == nullptr || Atrac9InitDecoder(atrac9.decoder.get(), atrac9.config) != 0) throw std::runtime_error("NGS2: ATRAC9 decoder init failed");
+    if (atrac9.decoder == nullptr || Atrac9InitDecoder(atrac9.decoder.get(), atrac9.config) != 0) Ngs2Reject("NGS2: ATRAC9 decoder init failed", SCE_NGS2_ERROR_INVALID_WAVEFORM_FORMAT);
     atrac9.window.clear();
     atrac9.windowCursor = 0;
     atrac9.input.clear();
@@ -162,7 +162,7 @@ static bool GatherSuperframe(Ngs2Voice& voice) {
         Ngs2FinishBlock(voice);
     }
     if (voice.blocks.empty()) {
-        if (!voice.acceptsBlocks && codec.remainingSamples != 0) throw std::invalid_argument("NGS2: the ATRAC9 stream ends before its declared samples");
+        if (!voice.acceptsBlocks && codec.remainingSamples != 0) Ngs2Reject("NGS2: the ATRAC9 stream ends before its declared samples", SCE_NGS2_ERROR_INVALID_WAVEFORM_DATA);
         return false;
     }
     auto& first = voice.blocks.front();
@@ -180,13 +180,13 @@ static bool GatherSuperframe(Ngs2Voice& voice) {
     codec.input.clear();
     const auto needed = codec.superframeBytes - codec.inputCursor;
     for (const auto& block : voice.blocks) {
-        if (&block != &first && block.info.num_samples != 0) throw std::invalid_argument("NGS2: a new ATRAC9 waveform interrupts a codec frame");
+        if (&block != &first && block.info.num_samples != 0) Ngs2Reject("NGS2: a new ATRAC9 waveform interrupts a codec frame", SCE_NGS2_ERROR_INVALID_WAVEFORM_DATA);
         if (block.dataCursor >= block.info.data_size) continue;
         const auto count = std::min<std::size_t>(needed - codec.input.size(), block.info.data_size - block.dataCursor);
         codec.input.insert(codec.input.end(), block.data + block.dataCursor, block.data + block.dataCursor + count);
         if (codec.input.size() == needed) return true;
     }
-    if (!voice.acceptsBlocks) throw std::invalid_argument("NGS2: the ATRAC9 stream ends before a complete codec frame");
+    if (!voice.acceptsBlocks) Ngs2Reject("NGS2: the ATRAC9 stream ends before a complete codec frame", SCE_NGS2_ERROR_INVALID_WAVEFORM_DATA);
     return false;
 }
 
@@ -215,13 +215,13 @@ static bool DecodeFrame(Ngs2Voice& voice) {
     int used = 0;
     const int status = Atrac9DecodeF32(codec.decoder.get(), codec.input.data(), static_cast<int>(codec.input.size()), codec.window.data(), &used, 0);
     if (status != 0 || used <= 0 || static_cast<std::size_t>(used) > codec.input.size()) {
-        throw std::runtime_error("NGS2: ATRAC9 decode failed with " + Ngs2Hex(static_cast<std::uint32_t>(status)));
+        Ngs2Reject("NGS2: ATRAC9 decode failed with " + Ngs2Hex(static_cast<std::uint32_t>(status)), SCE_NGS2_ERROR_INVALID_WAVEFORM_DATA);
     }
     for (auto& sample : codec.window) sample = std::clamp(sample * (32767.0f / 32768.0f), -1.0f, 1.0f);
     codec.inputCursor += static_cast<std::uint32_t>(used);
     if (++codec.frameIndex == codec.framesInSuperframe) {
         if (!std::all_of(codec.input.begin() + used, codec.input.end(), [](std::uint8_t byte) { return byte == 1; })) {
-            throw std::runtime_error("NGS2: ATRAC9 decode failed with invalid superframe padding");
+            Ngs2Reject("NGS2: ATRAC9 decode failed with invalid superframe padding", SCE_NGS2_ERROR_INVALID_WAVEFORM_DATA);
         }
         used += static_cast<int>(codec.superframeBytes - codec.inputCursor);
         codec.inputCursor = 0;
@@ -310,7 +310,7 @@ static int ParseVag(std::size_t size, TRead&& read, Ngs2WaveformInfo& info) {
     info.format = {SCE_NGS2_WAVEFORM_TYPE_VAG, channels, ReadBe32(header + 0x10), 0, 0, 0};
     info.data_offset = VAG_HEADER_SIZE;
     info.data_size = dataSize;
-    if (dataSize / frameBytes > UINT32_MAX / VAG_FRAME_SAMPLES) throw std::runtime_error("NGS2: a VAG waveform of more than 2^32 samples is not implemented");
+    if (dataSize / frameBytes > UINT32_MAX / VAG_FRAME_SAMPLES) Ngs2Reject("NGS2: a VAG waveform of more than 2^32 samples is not implemented", SCE_NGS2_ERROR_INVALID_WAVEFORM_DATA);
     info.num_samples = dataSize / frameBytes * VAG_FRAME_SAMPLES;
     info.audio_unit_size = frameBytes;
     info.num_audio_unit_samples = VAG_FRAME_SAMPLES;
@@ -318,7 +318,7 @@ static int ParseVag(std::size_t size, TRead&& read, Ngs2WaveformInfo& info) {
     info.audio_frame_size = frameBytes;
     info.num_audio_frame_samples = VAG_FRAME_SAMPLES;
     if (dropsFrame) {
-        if (info.num_samples < VAG_FRAME_SAMPLES) throw std::runtime_error("NGS2: a VAG waveform shorter than one frame is not implemented");
+        if (info.num_samples < VAG_FRAME_SAMPLES) Ngs2Reject("NGS2: a VAG waveform shorter than one frame is not implemented", SCE_NGS2_ERROR_INVALID_WAVEFORM_DATA);
         info.num_samples -= VAG_FRAME_SAMPLES;
     } else if (dataSize != 0) {
         const auto* frames = read(VAG_HEADER_SIZE, static_cast<std::size_t>(scanBytes));
@@ -334,7 +334,7 @@ static int ParseVag(std::size_t size, TRead&& read, Ngs2WaveformInfo& info) {
         AddVagBlock(info, 0, info.num_samples, 0);
         return SCE_NGS2_OK;
     }
-    if (end > info.num_samples) throw std::runtime_error("NGS2: a VAG loop ending past the last whole frame is not implemented");
+    if (end > info.num_samples) Ngs2Reject("NGS2: a VAG loop ending past the last whole frame is not implemented", SCE_NGS2_ERROR_INVALID_WAVEFORM_DATA);
     if (begin != 0) AddVagBlock(info, 0, begin, 0);
     AddVagBlock(info, begin, end - begin, UINT32_MAX);
     if (end != info.num_samples) AddVagBlock(info, end, info.num_samples - end, 0);
@@ -391,7 +391,7 @@ static int ReadChunks(std::size_t size, TRead&& read, RiffChunks& chunks) {
 static void AddAtrac9Block(Ngs2WaveformInfo& info, std::uint32_t begin, std::uint32_t samples, std::uint32_t repeats) {
     auto block = Atrac9Block(info.format.config_data, begin, samples);
     if (block.data_offset > info.data_size || block.data_size > info.data_size - block.data_offset)
-        throw std::runtime_error("NGS2: an ATRAC9 loop block reaching past the data chunk is not implemented");
+        Ngs2Reject("NGS2: an ATRAC9 loop block reaching past the data chunk is not implemented", SCE_NGS2_ERROR_INVALID_WAVEFORM_DATA);
     block.data_offset += info.data_offset;
     block.num_repeats = repeats;
     info.block[info.num_blocks++] = block;
@@ -399,16 +399,16 @@ static void AddAtrac9Block(Ngs2WaveformInfo& info, std::uint32_t begin, std::uin
 
 static int ParseAtrac9Loop(const RiffChunks& chunks, Ngs2WaveformInfo& info) {
     if (chunks.sampler == nullptr) return SCE_NGS2_OK;
-    if (chunks.samplerSize < 32) throw std::runtime_error("NGS2: a smpl chunk too short for its loop count is not implemented");
+    if (chunks.samplerSize < 32) Ngs2Reject("NGS2: a smpl chunk too short for its loop count is not implemented", SCE_NGS2_ERROR_INVALID_WAVEFORM_DATA);
     if (ReadLe32(chunks.sampler + 28) == 0) return SCE_NGS2_OK;
-    if (chunks.samplerSize < 52) throw std::runtime_error("NGS2: a smpl chunk too short for its first loop is not implemented");
-    if (ReadLe32(chunks.sampler + 44) < info.num_delay_samples) throw std::runtime_error("NGS2: an ATRAC9 loop starting inside the decoder delay is not implemented");
+    if (chunks.samplerSize < 52) Ngs2Reject("NGS2: a smpl chunk too short for its first loop is not implemented", SCE_NGS2_ERROR_INVALID_WAVEFORM_DATA);
+    if (ReadLe32(chunks.sampler + 44) < info.num_delay_samples) Ngs2Reject("NGS2: an ATRAC9 loop starting inside the decoder delay is not implemented", SCE_NGS2_ERROR_INVALID_WAVEFORM_DATA);
     const std::uint32_t begin = ReadLe32(chunks.sampler + 44) - info.num_delay_samples;
     const std::uint32_t end = ReadLe32(chunks.sampler + 48) - info.num_delay_samples + 1u;
     info.loop_begin_position = begin;
     info.loop_end_position = end;
     if (end <= begin) return SCE_NGS2_OK;
-    if (end > info.num_samples) throw std::runtime_error("NGS2: a waveform loop ending past the last sample is not implemented");
+    if (end > info.num_samples) Ngs2Reject("NGS2: a waveform loop ending past the last sample is not implemented", SCE_NGS2_ERROR_INVALID_WAVEFORM_DATA);
     info.num_blocks = 0;
     if (begin != 0) AddAtrac9Block(info, 0, begin, 0);
     AddAtrac9Block(info, begin, end - begin, UINT32_MAX);
@@ -453,15 +453,15 @@ static void AddPcmBlock(Ngs2WaveformInfo& info, std::uint32_t begin, std::uint32
 
 static int ParsePcmLoop(const RiffChunks& chunks, Ngs2WaveformInfo& info) {
     if (chunks.sampler == nullptr) return SCE_NGS2_OK;
-    if (chunks.samplerSize < 32) throw std::runtime_error("NGS2: a smpl chunk too short for its loop count is not implemented");
+    if (chunks.samplerSize < 32) Ngs2Reject("NGS2: a smpl chunk too short for its loop count is not implemented", SCE_NGS2_ERROR_INVALID_WAVEFORM_DATA);
     if (ReadLe32(chunks.sampler + 28) == 0) return SCE_NGS2_OK;
-    if (chunks.samplerSize < 52) throw std::runtime_error("NGS2: a smpl chunk too short for its first loop is not implemented");
+    if (chunks.samplerSize < 52) Ngs2Reject("NGS2: a smpl chunk too short for its first loop is not implemented", SCE_NGS2_ERROR_INVALID_WAVEFORM_DATA);
     const std::uint32_t begin = ReadLe32(chunks.sampler + 44);
     const std::uint32_t end = ReadLe32(chunks.sampler + 48) + 1u;
     info.loop_begin_position = begin;
     info.loop_end_position = end;
     if (end <= begin) return SCE_NGS2_OK;
-    if (end > info.num_samples) throw std::runtime_error("NGS2: a waveform loop ending past the last sample is not implemented");
+    if (end > info.num_samples) Ngs2Reject("NGS2: a waveform loop ending past the last sample is not implemented", SCE_NGS2_ERROR_INVALID_WAVEFORM_DATA);
     info.num_blocks = 0;
     if (begin != 0) AddPcmBlock(info, 0, begin, 0);
     AddPcmBlock(info, begin, end - begin, UINT32_MAX);
@@ -512,8 +512,8 @@ static int ParseWaveform(const RiffChunks& chunks, std::size_t size, Ngs2Wavefor
         const auto* guid = chunks.format + FMT_GUID_OFFSET;
         if (std::memcmp(guid, PCM_GUID, sizeof(PCM_GUID)) == 0) return ParsePcm(chunks, size, info, false);
         if (std::memcmp(guid, ATRAC9_GUID, sizeof(ATRAC9_GUID)) == 0) return ParseAtrac9(chunks, size, info);
-        if (chunks.formatSize == FMT_ATRAC9_SIZE) throw std::runtime_error("NGS2: parsing an extensible waveform of format size 0x34 without the ATRAC9 GUID is not implemented");
-        if (std::memcmp(guid, TYPE_43_GUID, sizeof(TYPE_43_GUID)) == 0) throw std::runtime_error("NGS2: parsing waveform type 0x43 is not implemented");
+        if (chunks.formatSize == FMT_ATRAC9_SIZE) Ngs2Reject("NGS2: parsing an extensible waveform of format size 0x34 without the ATRAC9 GUID is not implemented", SCE_NGS2_ERROR_INVALID_WAVEFORM_FORMAT);
+        if (std::memcmp(guid, TYPE_43_GUID, sizeof(TYPE_43_GUID)) == 0) Ngs2Reject("NGS2: parsing waveform type 0x43 is not implemented", SCE_NGS2_ERROR_UNKNOWN_WAVEFORM_FORMAT);
         return SCE_NGS2_ERROR_UNKNOWN_WAVEFORM_FORMAT;
     }
     if (tag == WAVE_FORMAT_PCM) return ParsePcm(chunks, size, info, false);
@@ -533,12 +533,16 @@ int APS5_VABI sceNgs2ParseWaveformData(const void* data, size_t data_size, Ngs2W
     const auto* bytes = static_cast<const std::uint8_t*>(data);
     const auto readBytes = [bytes](std::size_t at, std::size_t) { return bytes + at; };
     int result;
+    try {
     if (IsVag(data_size, bytes)) {
         result = ParseVag(data_size, readBytes, local);
     } else {
         RiffChunks chunks;
         result = ReadChunks(data_size, readBytes, chunks);
         if (result == SCE_NGS2_OK) result = ParseWaveform(chunks, data_size, local);
+    }
+    } catch (const Ngs2ReturnCode& rejected) {
+        return rejected.code;
     }
     return WriteGuest(info, local) ? result : SCE_NGS2_ERROR_INVALID_OUT_ADDRESS;
 }
@@ -552,11 +556,11 @@ int APS5_VABI sceNgs2ParseWaveformFile(const char* path, uint32_t offset, Ngs2Wa
     AppArchiveNode archived{};
     const bool fromArchive = AppArchiveOnly_nid_no_patch(host);
     if (fromArchive && !AppArchiveLookup_nid_no_patch(host, &archived)) throw std::logic_error(std::string(__func__) + ": " + host.string() + " left app0.zar while opening");
-    if (fromArchive && archived.Directory) throw std::runtime_error(std::string(__func__) + ": cannot open " + host.string());
+    if (fromArchive && archived.Directory) Ngs2Reject(std::string(__func__) + ": cannot open " + host.string(), SCE_NGS2_ERROR_INVALID_WAVEFORM_DATA);
     std::ifstream file;
     if (!fromArchive) {
         file.open(host, std::ios::binary | std::ios::ate);
-        if (!file) throw std::runtime_error(std::string(__func__) + ": cannot open " + host.string());
+        if (!file) Ngs2Reject(std::string(__func__) + ": cannot open " + host.string(), SCE_NGS2_ERROR_INVALID_WAVEFORM_DATA);
     }
     const auto fileSize = fromArchive ? archived.Size : static_cast<std::uint64_t>(file.tellg());
     if (offset > fileSize) return SCE_NGS2_ERROR_INVALID_WAVEFORM_DATA;
@@ -566,20 +570,24 @@ int APS5_VABI sceNgs2ParseWaveformFile(const char* path, uint32_t offset, Ngs2Wa
     const auto readBytes = [&](std::size_t at, std::size_t count) {
         auto& piece = pieces.emplace_back(std::max<std::size_t>(count, 1));
         if (fromArchive) {
-            if (AppArchiveRead_nid_no_patch(archived.Handle, offset + at, piece.data(), count) != count) throw std::runtime_error(function + ": read failed for " + host.string());
+            if (AppArchiveRead_nid_no_patch(archived.Handle, offset + at, piece.data(), count) != count) Ngs2Reject(function + ": read failed for " + host.string(), SCE_NGS2_ERROR_INVALID_WAVEFORM_DATA);
             return static_cast<const std::uint8_t*>(piece.data());
         }
         file.seekg(static_cast<std::streamoff>(offset + at));
-        if (!file.read(reinterpret_cast<char*>(piece.data()), static_cast<std::streamsize>(count))) throw std::runtime_error(function + ": read failed for " + host.string());
+        if (!file.read(reinterpret_cast<char*>(piece.data()), static_cast<std::streamsize>(count))) Ngs2Reject(function + ": read failed for " + host.string(), SCE_NGS2_ERROR_INVALID_WAVEFORM_DATA);
         return static_cast<const std::uint8_t*>(piece.data());
     };
     int result;
+    try {
     if (IsVag(length, length >= 4 ? readBytes(0, 4) : nullptr)) {
         result = ParseVag(length, readBytes, local);
     } else {
         RiffChunks chunks;
         result = ReadChunks(length, readBytes, chunks);
         if (result == SCE_NGS2_OK) result = ParseWaveform(chunks, length, local);
+    }
+    } catch (const Ngs2ReturnCode& rejected) {
+        return rejected.code;
     }
     if (result == SCE_NGS2_OK) {
         local.data_offset += offset;
