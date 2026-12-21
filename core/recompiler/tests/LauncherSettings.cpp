@@ -1,5 +1,3 @@
-// Host test for LauncherSettings.hpp: the key rules (each sample cites the library line it mirrors), then the model.
-// Build and run: ./run_tests.sh (g++ -std=c++20 -O0 -Wall -Wextra -Werror, one target at a time).
 #include "LauncherSettings.hpp"
 
 #include <cstdio>
@@ -24,30 +22,25 @@ int failures = 0;
 
 struct Sample {
     SettingId id;
-    const char* raw;        // as typed (or as read from a store)
+    const char* raw;
     bool ok;
-    const char* canonical;  // what the model stores when ok
+    const char* canonical;
 };
 
 const Sample kValid[]{
-    // ANYPS5_LANGUAGE — SystemService.hpp:59-73, ENVIRONMENT.md:872
     {SettingId::Language, "0", true, "0"}, {SettingId::Language, "1", true, "1"}, {SettingId::Language, "30", true, "30"},
     {SettingId::Language, "21", true, "21"}, {SettingId::Language, "auto", true, "auto"}, {SettingId::Language, "AUTO", true, "auto"},
     {SettingId::Language, "Auto", true, "auto"}, {SettingId::Language, "01", true, "1"}, {SettingId::Language, "-0", true, "0"},
     {SettingId::Language, "", true, "1"}, {SettingId::Language, " 11 ", true, "11"},
-    // ANYPS5_RUMBLE — PadRumbleIntensity.hpp:47-59, ENVIRONMENT.md:839
     {SettingId::Rumble, "0", true, "0"}, {SettingId::Rumble, "100", true, "100"}, {SettingId::Rumble, "50", true, "50"},
     {SettingId::Rumble, "007", true, "7"}, {SettingId::Rumble, "000", true, "0"}, {SettingId::Rumble, " 60 ", true, "60"},
-    // ANYPS5_FPS_LIMIT — FrameLimit.hpp:21-50, ENVIRONMENT.md:134
     {SettingId::FpsLimit, "0", true, "0"}, {SettingId::FpsLimit, "0.000", true, "0"}, {SettingId::FpsLimit, "0.00", true, "0"},
     {SettingId::FpsLimit, "", true, "0"}, {SettingId::FpsLimit, "0.5", true, "0.5"}, {SettingId::FpsLimit, "30", true, "30"},
     {SettingId::FpsLimit, "59.94", true, "59.94"}, {SettingId::FpsLimit, "60.0", true, "60"}, {SettingId::FpsLimit, "060", true, "60"},
     {SettingId::FpsLimit, "1000000", true, "1000000"}, {SettingId::FpsLimit, "1000000.000", true, "1000000"},
     {SettingId::FpsLimit, "1000000.0", true, "1000000"}, {SettingId::FpsLimit, "1.234", true, "1.234"},
     {SettingId::FpsLimit, "59.940", true, "59.94"}, {SettingId::FpsLimit, "1.5", true, "1.5"}, {SettingId::FpsLimit, "120.5", true, "120.5"},
-    // ANYPS5_UPSCALE — UpscaleMode.hpp:18-21, ENVIRONMENT.md:150
     {SettingId::Upscale, "", true, ""}, {SettingId::Upscale, "fsr", true, "fsr"},
-    // ANYPS5_FSR_SHARPNESS — UpscaleMode.hpp:22-27, DecimalFloat.hpp:80-98, ENVIRONMENT.md:135
     {SettingId::FsrSharpness, "", true, "0.2"}, {SettingId::FsrSharpness, "0", true, "0"}, {SettingId::FsrSharpness, "0.0", true, "0"},
     {SettingId::FsrSharpness, "2", true, "2"}, {SettingId::FsrSharpness, "2.0", true, "2"}, {SettingId::FsrSharpness, "0.5", true, "0.5"},
     {SettingId::FsrSharpness, ".5", true, "0.5"}, {SettingId::FsrSharpness, "1.", true, "1"}, {SettingId::FsrSharpness, "0.20", true, "0.2"},
@@ -55,12 +48,9 @@ const Sample kValid[]{
     {SettingId::FsrSharpness, "0.5E0", true, "0.5E0"}, {SettingId::FsrSharpness, "1.5e+0", true, "1.5e+0"},
     {SettingId::FsrSharpness, "0.333333", true, "0.333333"}, {SettingId::FsrSharpness, "2.0000001", true, "2.0000001"},
     {SettingId::FsrSharpness, "-0", true, "0"}, {SettingId::FsrSharpness, "0.", true, "0"},
-    // ANYPS5_PRESENT_MODE — PresentMode.hpp:14-25, ENVIRONMENT.md:143
     {SettingId::PresentMode, "fifo", true, "fifo"}, {SettingId::PresentMode, "fifo_latest_ready", true, "fifo_latest_ready"},
     {SettingId::PresentMode, "mailbox", true, "mailbox"}, {SettingId::PresentMode, "immediate", true, "immediate"},
-    // ANYPS5_ASPECT — AspectFit.cpp:24-29, ENVIRONMENT.md:133
     {SettingId::Aspect, "", true, "keep"}, {SettingId::Aspect, "keep", true, "keep"}, {SettingId::Aspect, "stretch", true, "stretch"},
-    // ANYPS5_SHADER_CACHE_DIR — ShaderDiskCache.cpp:70-71, ENVIRONMENT.md:53
     {SettingId::ShaderCacheDir, "", true, ""}, {SettingId::ShaderCacheDir, "/var/mobile/Documents/shader_cache", true, "/var/mobile/Documents/shader_cache"},
     {SettingId::ShaderCacheDir, "relative/dir", true, "relative/dir"}, {SettingId::ShaderCacheDir, "/缓存/目录", true, "/缓存/目录"},
     {SettingId::ShaderCacheDir, "has=equals", true, "has=equals"}, {SettingId::ShaderCacheDir, "with#hash", true, "with#hash"},
@@ -118,14 +108,13 @@ void TestKeyTable() {
             CHECK(!preset.label.empty());
         }
     }
-    // Names, display names and variables are unique: a row can be told from another on the page and in storage.
     for (std::size_t i = 0; i < kSettingCount; ++i) {
         for (std::size_t j = i + 1; j < kSettingCount; ++j) {
             CHECK(detail::kKeys[i].name != detail::kKeys[j].name);
             CHECK(detail::kKeys[i].label != detail::kKeys[j].label);
             CHECK(detail::kKeys[i].env != detail::kKeys[j].env);
         }
-        CHECK(Info(static_cast<SettingId>(i)).env != kUiOnly);  // every key here has a variable
+        CHECK(Info(static_cast<SettingId>(i)).env != kUiOnly);
     }
     CHECK(FindSettingByName("nope") == std::nullopt);
     CHECK(FindSettingByEnv("") == std::nullopt);
@@ -150,20 +139,17 @@ void TestSamples() {
         CHECK(!checked.ok);
         CHECK(!checked.error.empty());
         CHECK(checked.value.empty());
-        CHECK(checked.error.find(Info(sample.id).label) != std::string::npos);  // the message names the key
+        CHECK(checked.error.find(Info(sample.id).label) != std::string::npos);
     }
-    // Surrounding whitespace is trimmed before the rule sees it (the library itself would refuse it).
     CHECK(Validate(SettingId::Language, "auto ").value == "auto");
     CHECK(Validate(SettingId::Rumble, "\t60\n").value == "60");
-    // The library parsers, for the boundaries that matter most:
     CHECK(Validate(SettingId::Rumble, "100").ok && !Validate(SettingId::Rumble, "101").ok);
     CHECK(Validate(SettingId::FpsLimit, "0.5").ok && !Validate(SettingId::FpsLimit, "0.499").ok);
     CHECK(Validate(SettingId::FpsLimit, "1000000").ok && !Validate(SettingId::FpsLimit, "1000000.001").ok);
     CHECK(Validate(SettingId::FsrSharpness, "2").ok && !Validate(SettingId::FsrSharpness, "2.1").ok);
-    CHECK(!Validate(SettingId::PresentMode, "").ok && !Validate(SettingId::Rumble, "").ok);  // empty stops the game for these two
+    CHECK(!Validate(SettingId::PresentMode, "").ok && !Validate(SettingId::Rumble, "").ok);
     CHECK(Validate(SettingId::Aspect, "").ok && Validate(SettingId::Upscale, "").ok && Validate(SettingId::FpsLimit, "").ok);
     CHECK(Validate(SettingId::Aspect, "keep").value == Validate(SettingId::Aspect, "").value);
-    // Length limit of the directory name.
     CHECK(Validate(SettingId::ShaderCacheDir, std::string(4096, 'a')).ok);
     CHECK(!Validate(SettingId::ShaderCacheDir, std::string(4097, 'a')).ok);
 }
@@ -171,7 +157,6 @@ void TestSamples() {
 void TestModel() {
     MemoryStore store;
     Model model(store);
-    // 1. No override: every key reads as its default.
     for (std::size_t i = 0; i < kSettingCount; ++i) {
         const SettingId id = static_cast<SettingId>(i);
         CHECK(model.value("CUSA00001", id) == Default(id));
@@ -183,7 +168,6 @@ void TestModel() {
     CHECK(model.environment("CUSA00001", false).empty());
     CHECK(model.environment("CUSA00001", true).size() == kSettingCount);
 
-    // 2. Set and read back every key.
     struct Change { SettingId id; const char* raw; const char* canonical; };
     const Change changes[]{
         {SettingId::Language, "11", "11"}, {SettingId::Rumble, "007", "7"}, {SettingId::FpsLimit, "60.0", "60"},
@@ -201,17 +185,14 @@ void TestModel() {
     const Table table = model.table("CUSA00001");
     CHECK(table.invalid.empty());
     for (const Entry& entry : table.entries) CHECK(entry.overridden && entry.value != Default(entry.id));
-    // The same value again changes nothing.
     const SetResult again = model.set("CUSA00001", SettingId::Rumble, "7");
     CHECK(again.ok && !again.changed);
     CHECK(model.overrideCount("CUSA00001") == kSettingCount);
-    // A different spelling of the stored value is that same override: nothing to write, still one entry.
     const SetResult respelled = model.set("CUSA00001", SettingId::Rumble, "007");
     CHECK(respelled.ok && !respelled.changed);
     CHECK(store.size("CUSA00001") == kSettingCount);
     CHECK(model.value("CUSA00001", SettingId::Rumble) == "7");
 
-    // 3. The default value removes the override ("与默认不同才存").
     for (std::size_t i = 0; i < kSettingCount; ++i) {
         const SettingId id = static_cast<SettingId>(i);
         const SetResult result = model.set("CUSA00001", id, Info(id).def);
@@ -224,7 +205,6 @@ void TestModel() {
     CHECK(model.overrideCount("CUSA00001") == 0);
     CHECK(store.size("CUSA00001") == 0);
 
-    // 4. An invalid value is refused by the write API and leaves the default.
     for (const Sample& sample : kInvalid) {
         const SetResult result = model.set("CUSA00001", sample.id, sample.raw);
         CHECK(!result.ok && !result.changed && !result.error.empty());
@@ -232,20 +212,17 @@ void TestModel() {
     }
     CHECK(model.overrideCount("CUSA00001") == 0);
     CHECK(store.size("CUSA00001") == 0);
-    CHECK(!model.set("CUSA00001", SettingId::PresentMode, "FIFO").ok);  // the enum case the brief names
+    CHECK(!model.set("CUSA00001", SettingId::PresentMode, "FIFO").ok);
 
-    // 5. Reset forgets every override; a second reset has nothing to do.
     for (const Change& change : changes) model.set("CUSA00001", change.id, change.raw);
     CHECK(model.overrideCount("CUSA00001") == kSettingCount);
     CHECK(model.reset("CUSA00001") == kSettingCount);
     for (std::size_t i = 0; i < kSettingCount; ++i) CHECK(model.value("CUSA00001", static_cast<SettingId>(i)) == Default(static_cast<SettingId>(i)));
     CHECK(model.overrideCount("CUSA00001") == 0 && store.size("CUSA00001") == 0);
     CHECK(model.reset("CUSA00001") == 0);
-    // A stored value that is not valid any more counts as stored: reset removes it too.
     store.put("CUSA00001", "present_mode", "FIFO");
     CHECK(model.reset("CUSA00001") == 1 && store.size("CUSA00001") == 0);
 
-    // 6. Two games do not affect each other.
     CHECK(model.set("CUSA00001", SettingId::Language, "11").ok);
     CHECK(model.set("CUSA00002", SettingId::Language, "0").ok);
     CHECK(model.value("CUSA00001", SettingId::Language) == "11");
@@ -254,10 +231,8 @@ void TestModel() {
     CHECK(model.overrideCount("CUSA00001") == 1 && model.overrideCount("CUSA00002") == 2);
     CHECK(model.reset("CUSA00002") == 2);
     CHECK(model.overrideCount("CUSA00001") == 1 && model.value("CUSA00001", SettingId::Language) == "11");
-    // No title id: a game of its own, as DisplayKey does in Player.mm.
     CHECK(model.overrideCount("") == 0);
 
-    // 7. A stored value that no longer validates is reported, and the default applies.
     store.put("CUSA00003", "rumble", "250");
     store.put("CUSA00003", "upscale", "fsr");
     const Table broken = model.table("CUSA00003");
@@ -271,7 +246,6 @@ void TestModel() {
     for (const EnvEntry& entry : full) CHECK(entry.name != "ANYPS5_RUMBLE" || entry.value == "100");
     CHECK(model.reset("CUSA00003") == 2);
 
-    // 8. The environment list: every variable of the table, defaults included, an empty value meaning "unset".
     model.set("CUSA00004", SettingId::FpsLimit, "30");
     const std::vector<EnvEntry> list = model.environment("CUSA00004", true);
     CHECK(list.size() == kSettingCount);
@@ -282,7 +256,6 @@ void TestModel() {
     CHECK(list[3].name == "ANYPS5_UPSCALE" && list[3].value.empty());
     CHECK(list[2].name == "ANYPS5_FPS_LIMIT" && list[2].value == "30");
 
-    // 9. The model outlives nothing: a new Model over the same store reads the same table.
     MemoryStore fresh;
     Model writer(fresh);
     writer.set("A", SettingId::Aspect, "stretch");
@@ -291,28 +264,24 @@ void TestModel() {
 }
 
 void TestTextBlob() {
-    // Round trip: encode → decode → same map; decode → encode → same text.
     OverrideMap values{{"aspect", "stretch"}, {"language", "11"}, {"shader_cache_dir", "/缓存/a%20b=c#d"}, {"upscale", ""}, {"zz_unknown", "kept"}};
     const std::string text = EncodeOverrides(values);
     const Decoded decoded = DecodeOverrides(text);
     CHECK(decoded.problems.empty());
     CHECK(decoded.values == values);
     CHECK(EncodeOverrides(decoded.values) == text);
-    for (const char c : text) CHECK((c >= 0x20 && c < 0x7F) || c == '\n');  // printable ASCII: safe as an NSUserDefaults string
+    for (const char c : text) CHECK((c >= 0x20 && c < 0x7F) || c == '\n');
     CHECK(DecodeOverrides("").values.empty());
     CHECK(DecodeOverrides("\n\n").values.empty() && DecodeOverrides("\n\n").problems.empty());
     CHECK(EncodeOverrides({}).empty());
-    // CRLF, a final line without a newline, spaces, and a percent-escape.
     const Decoded crlf = DecodeOverrides("aspect = stretch\r\n  rumble=7\r\nfps_limit=59.94");
     CHECK(crlf.problems.empty() && crlf.values.size() == 3);
     CHECK(crlf.values.at("rumble") == "7" && crlf.values.at("fps_limit") == "59.94" && crlf.values.at("aspect") == "stretch");
-    CHECK(DecodeOverrides("a=%20").values.at("a") == " ");  // a space written by the codec is kept
-    // Problems are counted and named, and the good lines still decode.
+    CHECK(DecodeOverrides("a=%20").values.at("a") == " ");
     const Decoded bad = DecodeOverrides("no equal sign\n=present\n1abc=1\na=%ZZ\nb=%\nok=1");
     CHECK(bad.problems.size() == 5 && bad.values.size() == 1 && bad.values.at("ok") == "1");
     CHECK(bad.problems[0].rfind("第 1 行", 0) == 0);
-    CHECK(EncodeOverrides({{"1bad", "x"}, {"ok", "1"}}) == "ok=1\n");  // an unencodable name is dropped
-    // TextBlobStore: the same table through the text codec as through MemoryStore, and it survives a new object.
+    CHECK(EncodeOverrides({{"1bad", "x"}, {"ok", "1"}}) == "ok=1\n");
     MemoryStore memory;
     TextBlobStore blobs;
     Model a(memory);
@@ -329,14 +298,12 @@ void TestTextBlob() {
     const Table right = b.table("G");
     CHECK(left.overrideCount == kSettingCount && right.overrideCount == kSettingCount && right.invalid.empty());
     for (std::size_t i = 0; i < kSettingCount; ++i) CHECK(left.entries[i].value == right.entries[i].value);
-    // The blob goes out and comes back through the upper layer (one string), into a fresh store.
     const std::string blob = *blobs.blob("G");
     TextBlobStore restored;
     restored.setBlob("G", blob);
     Model c(restored);
     CHECK(c.table("G").overrideCount == kSettingCount);
     for (std::size_t i = 0; i < kSettingCount; ++i) CHECK(c.value("G", static_cast<SettingId>(i)) == right.entries[i].value);
-    // Removing one override keeps the others and the unknown name; reset removes the blob.
     CHECK(b.set("G", SettingId::Rumble, "100").ok);
     CHECK(b.overrideCount("G") == kSettingCount - 1);
     restored.setBlob("H", "zz_unknown=kept\nrumble=7\n");
@@ -344,8 +311,7 @@ void TestTextBlob() {
     CHECK(d.set("H", SettingId::Aspect, "stretch").ok);
     CHECK(DecodeOverrides(*restored.blob("H")).values.at("zz_unknown") == "kept");
     CHECK(DecodeOverrides(*restored.blob("H")).values.at("rumble") == "7");
-    CHECK(d.reset("H") == 2 && !restored.blob("H") && restored.gameCount() == 1);  // rumble and aspect: the unknown name is not counted
-    // A blob holding a value the rule refuses is reported like a MemoryStore one.
+    CHECK(d.reset("H") == 2 && !restored.blob("H") && restored.gameCount() == 1);
     restored.setBlob("I", "present_mode=FIFO\n");
     CHECK(d.table("I").invalid.size() == 1 && d.value("I", SettingId::PresentMode) == "fifo");
 }

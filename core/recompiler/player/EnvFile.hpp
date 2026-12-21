@@ -1,26 +1,3 @@
-// RxPlayer: an env.txt — one NAME=VALUE per line, the equivalent of nxnative's Documents/env.txt — parsed and checked
-// against the same rules as LauncherSettings.hpp. Plain C++ with no file access: Player.mm reads the text and makes the
-// `setenv` calls; EnvFile.hpp only produces lists.
-//
-// Priority (nxnative's rule, docs/settings.md:370): a variable the file sets wins over the player's settings page and
-// over the default, and the page shows that row greyed out. Whether to adopt it is the caller's decision; this header
-// offers ApplyFileOverrides for the final list and FileSets for the greyed-out rows.
-//
-// A value the game would refuse is never passed on: its line is reported with its number and the reason
-// (Result::invalid, FormatReport), and the valid lines still apply. A NAME the key table does not know passes on with a
-// warning by default, because the documentation's table may not list every variable.
-//
-// Syntax (nxnative's main.m:164-181 plus the common dotenv forms):
-//  * line breaks are LF, CRLF or CR; a UTF-8 BOM at the very start is skipped; blank lines are ignored.
-//  * `#` and `;` start a comment as the first non-blank character of a line. There are no end-of-line comments: in
-//    `KEY=50 # half` the value is `50 # half`, which the key's rule then refuses and reports.
-//  * spaces and tabs around NAME and VALUE are dropped. An optional `export ` prefix is dropped.
-//  * NAME is letters, digits and underscores, not starting with a digit.
-//  * VALUE may be in single or double quotes (the pair is dropped; what is inside is literal, `=` and `#` included).
-//    A quote that opens and does not close is refused. Nothing else is interpreted: no escapes, no variables.
-//  * A line with no `=`, a line with no NAME, a line over 4 KiB, a line holding NUL or a control character in its
-//    value, and an input over 1 MiB are refused and reported.
-//  * A NAME that appears twice: the later line wins and a warning names both lines.
 #pragma once
 
 #include "LauncherSettings.hpp"
@@ -42,8 +19,6 @@ struct Options {
     std::size_t maxLineBytes = 4096;
 };
 
-// Which NAMEs are known and whether their VALUE is one the game takes. LauncherSettings' table is one implementation
-// (SettingsKeys below); `error` is a sentence for the user when false is returned.
 class KeyValidator {
 public:
     virtual ~KeyValidator() = default;
@@ -66,26 +41,26 @@ public:
 struct Pair {
     std::string name;
     std::string value;
-    std::size_t line;  // the line that set it, 1-based
+    std::size_t line;
 };
 
 struct Problem {
     std::size_t line;
-    std::string text;    // the line as written, CR dropped
-    std::string reason;  // Chinese
+    std::string text;
+    std::string reason;
 };
 
 struct Notice {
     std::size_t line;
     std::string name;
-    std::string reason;  // Chinese
+    std::string reason;
 };
 
 struct Result {
-    std::vector<Pair> pairs;       // valid, in order of first appearance
-    std::vector<Problem> invalid;  // lines refused: syntax, or a value the game would refuse
-    std::vector<Notice> warnings;  // unknown names passed on, duplicates
-    std::size_t lines = 0;         // lines in the input, blank and comment lines included
+    std::vector<Pair> pairs;
+    std::vector<Problem> invalid;
+    std::vector<Notice> warnings;
+    std::size_t lines = 0;
 
     bool ok() const { return invalid.empty(); }
     const Pair* find(std::string_view name) const {
@@ -126,7 +101,7 @@ inline Result Parse(std::string_view text, const KeyValidator& keys, const Optio
         result.invalid.push_back({1, {}, "文件超过 1 MiB，没有读取"});
         return result;
     }
-    std::map<std::string, std::size_t, std::less<>> index;  // NAME → its place in pairs
+    std::map<std::string, std::size_t, std::less<>> index;
     std::size_t position = 0;
     while (position < text.size()) {
         const std::size_t begin = position;
@@ -212,7 +187,6 @@ inline Result Parse(std::string_view text, const KeyValidator& keys, const Optio
     return result;
 }
 
-// The (name, value) list to hand to setenv — the valid lines only; a refused line is never in it.
 inline std::vector<EnvEntry> SetenvList(const Result& result) {
     std::vector<EnvEntry> out;
     for (const Pair& pair : result.pairs) out.push_back({pair.name, pair.value});
@@ -221,8 +195,6 @@ inline std::vector<EnvEntry> SetenvList(const Result& result) {
 
 inline bool FileSets(const Result& file, std::string_view name) { return file.find(name) != nullptr; }
 
-// The page's list with the file's variables put over it: a name the file sets takes the file's value, a name only the
-// file has is appended. This is nxnative's rule (the file wins); the caller decides whether to call it.
 inline std::vector<EnvEntry> ApplyFileOverrides(const Result& file, const std::vector<EnvEntry>& page) {
     std::vector<EnvEntry> out = page;
     for (const Pair& pair : file.pairs) {
@@ -233,7 +205,6 @@ inline std::vector<EnvEntry> ApplyFileOverrides(const Result& file, const std::v
     return out;
 }
 
-// What to show or log: nothing when there is nothing to report.
 inline std::string FormatReport(const Result& result) {
     if (result.invalid.empty() && result.warnings.empty()) return {};
     std::string out = "env.txt：共 " + std::to_string(result.lines) + " 行，" + std::to_string(result.pairs.size()) + " 项生效，" +

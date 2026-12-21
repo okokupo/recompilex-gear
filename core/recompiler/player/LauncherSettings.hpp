@@ -1,19 +1,3 @@
-// RxPlayer: the model behind the pre-launch settings page — one settings set per game — with no UI, no file access and
-// no Apple API, so a host compiler can test it. Player.mm keeps the storage (through SettingsStore) and the `setenv`
-// calls; EnvFile.hpp checks an env.txt against the same rules.
-//
-// Every value is text, exactly what the game's libraries read from the environment. Each rule below mirrors the parser
-// that library runs (the citation is on the key) and its row of docs/dev/ENVIRONMENT.md. A value the library would
-// refuse is refused here too, before the game starts: several of these variables stop the game with an error when they
-// hold anything else.
-//
-// Rules:
-//  * Only values that differ from the default are stored. A game with no override reads as all defaults; Reset forgets
-//    every override of that game.
-//  * A value is stored in one canonical spelling, so 007 and 7 are one override and 60.0 is 60.
-//  * A stored value that no longer validates (Table::invalid) is reported and never passed to the game: the default
-//    applies instead.
-//  * Surrounding ASCII whitespace is trimmed off every value; the libraries themselves accept none.
 #pragma once
 
 #include <algorithm>
@@ -33,38 +17,33 @@
 
 namespace rx::launcher {
 
-// What KeyInfo::env holds for a key that has no environment variable of its own.
 inline constexpr std::string_view kUiOnly = "仅界面";
 
 enum class SettingId : std::uint8_t { Language, Rumble, FpsLimit, Upscale, FsrSharpness, PresentMode, Aspect, ShaderCacheDir, Count };
 inline constexpr std::size_t kSettingCount = static_cast<std::size_t>(SettingId::Count);
 inline constexpr bool Valid(SettingId id) { return static_cast<std::size_t>(id) < kSettingCount; }
 
-// Integer: whole numbers in a range. Decimal: a number with a limited number of decimals in a range. Enum: one of
-// KeyInfo::choices. String: free text. The libraries read every kind as text.
 enum class Kind : std::uint8_t { Integer, Decimal, Enum, String };
 
 struct Choice {
     std::string_view value;
-    std::string_view label;  // Simplified Chinese
+    std::string_view label;
 };
 
 struct KeyInfo {
     SettingId id;
-    std::string_view name;    // stable id, used in storage
-    std::string_view label;   // display name, Simplified Chinese
-    std::string_view env;     // environment variable the game reads; empty = 仅界面
+    std::string_view name;
+    std::string_view label;
+    std::string_view env;
     Kind kind;
-    std::string_view def;     // default value, canonical spelling
-    std::string_view hint;    // what the game accepts, for the UI
-    std::span<const Choice> choices;  // Enum: every value the game takes ("" included where it means the default)
-    std::span<const Choice> presets;  // optional suggested values for a key that also takes other text
+    std::string_view def;
+    std::string_view hint;
+    std::span<const Choice> choices;
+    std::span<const Choice> presets;
 };
 
 namespace detail {
 
-// The language numbers are what SystemService.hpp:45-48 names; the other 27 have no name in the repository
-// (docs/dev/ENVIRONMENT.md:872 only says "from 0 to 30"), so the number stands in until the localization review.
 inline constexpr Choice kLanguageChoices[]{
     {"auto", "跟随系统语言"}, {"0", "日语"}, {"1", "英语（美国）"}, {"2", "语言 2"}, {"3", "语言 3"}, {"4", "语言 4"},
     {"5", "语言 5"}, {"6", "语言 6"}, {"7", "语言 7"}, {"8", "语言 8"}, {"9", "语言 9"}, {"10", "语言 10"},
@@ -81,7 +60,6 @@ inline constexpr Choice kAspectChoices[]{{"keep", "保持原始比例（留黑�
 inline constexpr Choice kFpsPresets[]{{"0", "不限"}, {"30", "每秒 30 帧"}, {"60", "每秒 60 帧"}};
 inline constexpr Choice kRumblePresets[]{{"0", "关闭"}, {"50", "一半"}, {"100", "全强"}};
 
-// In SettingId order, which is also the order of the settings page.
 inline constexpr KeyInfo kKeys[]{
     {SettingId::Language, "language", "游戏语言", "ANYPS5_LANGUAGE", Kind::Enum, "1",
      "0 到 30 的主机语言编号，或 auto（不分大小写，跟随系统语言）", kLanguageChoices, {}},
@@ -124,7 +102,6 @@ inline bool EqualsIgnoreCase(std::string_view left, std::string_view right) {
     return true;
 }
 
-// Unsigned decimal digits; nullopt when a digit is missing or the value does not fit.
 inline std::optional<std::uint64_t> ParseDigits(std::string_view text) {
     if (text.empty()) return std::nullopt;
     std::uint64_t value = 0;
@@ -137,14 +114,12 @@ inline std::optional<std::uint64_t> ParseDigits(std::string_view text) {
     return value;
 }
 
-// A validated value in its canonical spelling, or the reason (Chinese, without the key's name) it was refused.
 struct Checked {
     bool ok = false;
     std::string value;
     std::string_view reason;
 };
 
-// "007.500" → "7.5"; "000" → "0"; "0.000" → "0".
 inline std::string NormalizeDecimal(std::string_view whole, std::string_view fraction) {
     const std::size_t first = whole.find_first_not_of('0');
     const std::size_t last = fraction.find_last_not_of('0');
@@ -156,8 +131,6 @@ inline std::string NormalizeDecimal(std::string_view whole, std::string_view fra
     return out;
 }
 
-// PadRumbleIntensity.hpp:47-59 (ENVIRONMENT.md:839): one to three digits, at most 100. Empty, signed, fractional or
-// longer values stop the game.
 inline Checked CheckRumble(std::string_view text) {
     if (text.empty() || text.size() > 3) return {false, {}, "需要 0 到 100 的整数（不带正负号、小数点或空格）"};
     const std::optional<std::uint64_t> number = ParseDigits(text);
@@ -166,8 +139,6 @@ inline Checked CheckRumble(std::string_view text) {
     return {true, std::to_string(*number), {}};
 }
 
-// SystemService.hpp:59-73 (ENVIRONMENT.md:872): empty is the default; `auto` in any letter case; otherwise
-// std::from_chars on an int — an optional leading minus, no plus, no spaces, the whole text — from 0 to 30.
 inline Checked CheckLanguage(std::string_view text) {
     if (text.empty()) return {true, "1", {}};
     if (EqualsIgnoreCase(text, "auto")) return {true, "auto", {}};
@@ -177,15 +148,13 @@ inline Checked CheckLanguage(std::string_view text) {
         text.remove_prefix(1);
     }
     const std::optional<std::uint64_t> magnitude = ParseDigits(text);
-    constexpr std::uint64_t intLimit = 2147483647ull + 1ull;  // -2147483648 parses; anything longer does not
+    constexpr std::uint64_t intLimit = 2147483647ull + 1ull;
     if (!magnitude || *magnitude > intLimit || (*magnitude == intLimit && !negative)) return {false, {}, "需要 0 到 30 的语言编号或 auto"};
     const std::int64_t value = negative ? -static_cast<std::int64_t>(*magnitude) : static_cast<std::int64_t>(*magnitude);
     if (value < 0 || value > 30) return {false, {}, "需要 0 到 30 的语言编号或 auto"};
     return {true, std::to_string(value), {}};
 }
 
-// FrameLimit.hpp:21-50 (ENVIRONMENT.md:134): digits, then optionally a point and one to three digits, and nothing
-// else. Zero (in any spelling) or empty is no limit; below 0.5 or above 1000000 is refused.
 inline Checked CheckFpsLimit(std::string_view text) {
     constexpr std::string_view reason = "需要 0，或 0.5 到 1000000 之间最多三位小数的数（不带正负号、空格或单位）";
     if (text.empty()) return {true, "0", {}};
@@ -215,9 +184,6 @@ inline Checked CheckFpsLimit(std::string_view text) {
     return {true, NormalizeDecimal(std::to_string(milli / 1000), digits.substr(1)), {}};
 }
 
-// UpscaleMode.hpp:22-27 with DecimalFloat.hpp:80-98 (ENVIRONMENT.md:135): std::from_chars on a float — an optional
-// leading minus (no plus), digits with an optional point, an optional e/E exponent, no spaces — whose value is finite
-// and from 0.0 to 2.0. A value that underflows the float to zero is out of range there too.
 inline Checked CheckSharpness(std::string_view text) {
     constexpr std::string_view reason = "需要 0.0 到 2.0 之间的数";
     if (text.empty()) return {true, "0.2", {}};
@@ -227,11 +193,10 @@ inline Checked CheckSharpness(std::string_view text) {
     const std::size_t start = position;
     std::uint64_t mantissa = 0;
     std::size_t kept = 0;
-    std::size_t dropped = 0;  // digits beyond the seventeenth: each still makes the value ten times larger
+    std::size_t dropped = 0;
     const auto takeDigits = [&] {
         const std::size_t before = position;
         while (position < text.size() && IsDigit(text[position])) {
-            // Leading zeros are not digits of the mantissa, or a long run of them would hide the ones that matter.
             if (mantissa != 0 || text[position] != '0') {
                 if (kept < 17) {
                     mantissa = mantissa * 10 + static_cast<std::uint64_t>(text[position] - '0');
@@ -274,41 +239,33 @@ inline Checked CheckSharpness(std::string_view text) {
     for (std::int64_t i = 0; i < -scale && value != 0.0; ++i) value /= 10.0;
     if (negative) value = -value;
     const float single = static_cast<float>(value);
-    // A mantissa that vanishes (in the double or in the float) is result_out_of_range for from_chars.
     const bool lost = mantissa != 0 && (value == 0.0 || single == 0.0f);
     if (lost || !std::isfinite(value) || !std::isfinite(single)) return {false, {}, reason};
     if (single < 0.0f || single > 2.0f) return {false, {}, reason};
     if (mantissa == 0) return {true, "0", {}};
-    if (exponentWritten) return {true, std::string(text), {}};  // kept as written: 1e-1 and 0.1 are one value, two spellings
+    if (exponentWritten) return {true, std::string(text), {}};
     const std::size_t fractionStart = start + wholeDigits + 1;
     const std::string_view fraction = fractionDigits == 0 ? std::string_view{} : text.substr(fractionStart, fractionDigits);
     return {true, NormalizeDecimal(text.substr(start, wholeDigits), fraction), {}};
 }
 
-// UpscaleMode.hpp:18-21 (ENVIRONMENT.md:150): empty is the bilinear scaler; fsr is FSR 1; anything else throws.
 inline Checked CheckUpscale(std::string_view text) {
     if (text.empty()) return {true, "", {}};
     if (text == "fsr") return {true, "fsr", {}};
     return {false, {}, "需要 fsr 或留空"};
 }
 
-// PresentMode.hpp:14-25 (ENVIRONMENT.md:143): unset is fifo; the four names, in lower case, are taken; anything else,
-// the empty string included, throws. Whether the device supports the mode is only known when the game presents.
 inline Checked CheckPresentMode(std::string_view text) {
     if (text == "fifo" || text == "fifo_latest_ready" || text == "mailbox" || text == "immediate") return {true, std::string(text), {}};
     return {false, {}, "需要 fifo、fifo_latest_ready、mailbox 或 immediate（不能留空）"};
 }
 
-// AspectFit.cpp:24-29 (ENVIRONMENT.md:133): empty or keep keeps the title's aspect ratio; stretch fills the window;
-// the case must match.
 inline Checked CheckAspect(std::string_view text) {
     if (text.empty() || text == "keep") return {true, "keep", {}};
     if (text == "stretch") return {true, "stretch", {}};
     return {false, {}, "需要 keep 或 stretch"};
 }
 
-// ShaderDiskCache.cpp:70-71 (ENVIRONMENT.md:53): any non-empty text is the directory. The model adds what a text
-// line needs: no control characters (a NUL would cut the value, a newline the file), at most 4096 bytes.
 inline Checked CheckShaderCacheDir(std::string_view text) {
     constexpr std::string_view reason = "目录名里有控制字符";
     if (text.size() > 4096) return {false, {}, "目录名超过 4096 字节"};
@@ -338,9 +295,6 @@ inline bool IsNameChar(char c, bool first) {
 
 }  // namespace detail
 
-// ---------------------------------------------------------------------------------------------
-// Key table
-// ---------------------------------------------------------------------------------------------
 
 inline const KeyInfo& Info(SettingId id) {
     static_assert(kSettingCount == 8);
@@ -362,8 +316,6 @@ inline std::optional<SettingId> FindSettingByEnv(std::string_view env) {
     return std::nullopt;
 }
 
-// A raw value checked against the key's rule. `value` is the canonical spelling to store; `error` is a Chinese
-// sentence for the UI, named after the key.
 struct Validation {
     bool ok = false;
     std::string value;
@@ -385,12 +337,7 @@ inline bool ValidSettingName(std::string_view name) {
     return true;
 }
 
-// ---------------------------------------------------------------------------------------------
-// Storage
-// ---------------------------------------------------------------------------------------------
 
-// Where the overrides live. Player.mm adapts NSUserDefaults or a file to it; the model only sees this.
-// `save` with an empty value removes the key. An empty value is never stored.
 class SettingsStore {
 public:
     virtual ~SettingsStore() = default;
@@ -426,7 +373,6 @@ public:
         const auto gameIt = games_.find(game);
         return gameIt == games_.end() ? 0 : gameIt->second.size();
     }
-    // Writes without validation, for tests and for a hand-edited store.
     void put(std::string_view game, std::string_view key, std::string_view value) { games_[std::string(game)][std::string(key)] = std::string(value); }
 
 private:
@@ -435,11 +381,9 @@ private:
 
 using OverrideMap = std::map<std::string, std::string, std::less<>>;
 
-// One game's overrides as text lines, `name=value` sorted by name, printable ASCII only: the upper layer keeps it as
-// one NSUserDefaults string or one file. Bytes outside printable ASCII (a UTF-8 path, for one) are written as %XX.
 struct Decoded {
-    OverrideMap values;             // every pair, the names the key table does not know included
-    std::vector<std::string> problems;  // "第 N 行：…" for lines that could not be read; they are dropped
+    OverrideMap values;
+    std::vector<std::string> problems;
 };
 
 inline std::string EncodeOverrides(const OverrideMap& values) {
@@ -493,7 +437,6 @@ inline Decoded DecodeOverrides(std::string_view text) {
         }
         std::string value;
         bool broken = false;
-        // Raw spaces and tabs around the value are dropped before the escapes are read, so a %20 keeps its space.
         const std::string_view rest = detail::Trim(line.substr(eq + 1));
         for (std::size_t i = 0; i < rest.size(); ++i) {
             const unsigned char c = static_cast<unsigned char>(rest[i]);
@@ -507,7 +450,7 @@ inline Decoded DecodeOverrides(std::string_view text) {
                 value += static_cast<char>(high * 16 + low);
                 i += 2;
             } else if (c < 0x20 || c == 0x7F) {
-                broken = true;  // the codec never writes these
+                broken = true;
                 break;
             } else {
                 value += static_cast<char>(c);
@@ -522,7 +465,6 @@ inline Decoded DecodeOverrides(std::string_view text) {
     return out;
 }
 
-// One text blob per game. The upper layer hands a blob in (from NSUserDefaults or a file) and reads it back to store it.
 class TextBlobStore final : public SettingsStore {
 public:
     std::optional<std::string> blob(std::string_view game) const {
@@ -562,14 +504,11 @@ private:
     std::map<std::string, std::string, std::less<>> blobs_;
 };
 
-// ---------------------------------------------------------------------------------------------
-// Model
-// ---------------------------------------------------------------------------------------------
 
 struct Entry {
     SettingId id = SettingId::Count;
-    std::string value;      // the value in effect, canonical
-    bool overridden = false;  // false: the default
+    std::string value;
+    bool overridden = false;
 };
 
 struct InvalidOverride {
@@ -580,7 +519,7 @@ struct InvalidOverride {
 
 struct Table {
     std::array<Entry, kSettingCount> entries{};
-    std::vector<InvalidOverride> invalid;  // stored values that no longer validate; their defaults apply
+    std::vector<InvalidOverride> invalid;
     std::size_t overrideCount = 0;
 };
 
@@ -590,12 +529,11 @@ struct EnvEntry {
 };
 
 struct SetResult {
-    bool ok = false;       // false: refused, `error` says why and nothing was stored
-    bool changed = false;  // true: an override was added, replaced or removed
+    bool ok = false;
+    bool changed = false;
     std::string error;
 };
 
-// The effective values of one game, read through a store. Create one per page or one for the player; it owns nothing.
 class Model {
 public:
     explicit Model(SettingsStore& store) : store_(&store) {}
@@ -625,7 +563,6 @@ public:
     std::string value(std::string_view game, SettingId id) const { return table(game).entries[static_cast<std::size_t>(id)].value; }
     std::size_t overrideCount(std::string_view game) const { return table(game).overrideCount; }
 
-    // Checks the raw value and stores it — unless it is the default, which removes any override instead.
     SetResult set(std::string_view game, SettingId id, std::string_view raw) {
         SetResult result;
         if (!Valid(id)) {
@@ -650,8 +587,6 @@ public:
         return result;
     }
 
-    // "恢复默认": forgets every override of the game, the invalid ones too. Returns how many of the key table's
-    // names were stored (a name the table does not know is not counted, though it is forgotten with the rest).
     std::size_t reset(std::string_view game) {
         const Table before = table(game);
         const std::size_t count = before.overrideCount + before.invalid.size();
@@ -659,10 +594,6 @@ public:
         return count;
     }
 
-    // The variables to set before the game loads. With defaults, every key of the table is listed, so a variable left
-    // behind by an earlier game in the same process gets its default back; without, only the overrides. A key whose
-    // env is empty (仅界面) is never listed. An empty value means the default (unsetenv and setenv("") are the same to
-    // every key here).
     std::vector<EnvEntry> environment(std::string_view game, bool includeDefaults) const {
         const Table table = this->table(game);
         std::vector<EnvEntry> out;
