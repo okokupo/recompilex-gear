@@ -775,9 +775,16 @@ std::optional<std::uint32_t> HostInterfaceIndex(std::uint32_t interfaceId) {
     return index == 0 ? std::nullopt : std::optional<std::uint32_t>(index);
 }
 
+#if defined(APS5_RX_GUEST)
+template<typename T> T GuestFunction(T function) { return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function)); }
+#else
+template<typename T> T GuestFunction(T function) { return function; }
+#endif
+
 void* APS5_VABI RunNetThread(void* param) {
     const auto* thread = static_cast<const NetThreadParameter*>(param);
-    thread->entry(thread->arg);
+    void (APS5_VABI* const entry)(void*) = GuestFunction(thread->entry);
+    if (entry != nullptr) entry(thread->arg);
     return nullptr;
 }
 
