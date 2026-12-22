@@ -674,7 +674,9 @@ The window shows the title's display buffer scaled to fit with bilinear filterin
 
 FSR works on SDR and HDR10 output alike, on the values the display receives: sRGB-encoded for SDR, PQ code values for HDR10. Sharpening never takes them out of the signal range. While EASU runs, each presentation in flight keeps two more images, one of the display buffer's size and one of the fitted image's size, and each frame takes two full-window passes.
 
-An empty value of either variable is the same as an unset one. The start fails on any other value of `ANYPS5_UPSCALE` than `fsr`, and on an `ANYPS5_FSR_SHARPNESS` that is not a number from 0.0 to 2.0.
+An empty value of either variable is the same as an unset one. The start fails on any other value of `ANYPS5_UPSCALE` than `fsr` and `metalfx`, and on an `ANYPS5_FSR_SHARPNESS` that is not a number from 0.0 to 2.0.
+
+`ANYPS5_UPSCALE=metalfx` (in the launcher settings: MetalFX (Metal 4)) asks for the MetalFX spatial scaler of Metal 4, which exists on iOS and iPadOS 26 and later. It currently only logs what the device supports, in the player log line starting with `[present] ANYPS5_UPSCALE=metalfx:`, and presents like `fsr` until the MetalFX frame path lands.
 
 ### Benchmark reports
 
