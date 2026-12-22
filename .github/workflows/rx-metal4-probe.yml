@@ -95,6 +95,7 @@ jobs:
       - name: Compile and link minimal Metal 4 and MetalFX calls for iOS
         continue-on-error: true
         run: |
+          git -C "$GITHUB_WORKSPACE" submodule update --init --depth=1 3rdparty/Vulkan-Headers
           mkdir -p metal4-probe && cd metal4-probe
           cat > api_queue.mm <<'EOF'
           #import <Foundation/Foundation.h>
@@ -199,12 +200,11 @@ jobs:
               [classic encodeWaitForEvent:shared.mtlSharedEvent value:1];
           }
           EOF
-          git submodule update --init --depth=1 3rdparty/Vulkan-Headers
           check() {
             local name=$1; shift
             local rc=0
-            xcrun clang++ -x objective-c++ -fobjc-arc -std=c++20 -arch arm64 -miphoneos-version-min=18.0 -isysroot "$ios_sdk" -Wall -Wextra -Werror=unguarded-availability-new -I../3rdparty/Vulkan-Headers/include "$@" -o "bin_$name" > "log_$name.txt" 2>&1 || rc=$?
-            if [ $rc -eq 0 ]; then echo "PROBE $name OK"; else echo "PROBE $name FAIL rc=$rc"; head -14 "log_$name.txt"; fi
+            xcrun clang++ -x objective-c++ -fobjc-arc -std=c++20 -arch arm64 -miphoneos-version-min=18.0 -isysroot "$ios_sdk" -Wall -Wextra -Werror=unguarded-availability-new -I"$GITHUB_WORKSPACE/3rdparty/Vulkan-Headers/include" "$@" -o "bin_$name" > "log_$name.txt" 2>&1 || rc=$?
+            if [ $rc -eq 0 ]; then echo "PROBE $name OK"; grep -c -E 'warning:' "log_$name.txt" | sed 's/^/  warnings: /'; else echo "PROBE $name FAIL rc=$rc"; head -30 "log_$name.txt"; fi
             echo "$name rc=$rc" >> "$GITHUB_WORKSPACE/metal4-probe-results.txt"
             return 0
           }
@@ -231,13 +231,13 @@ jobs:
           inc=(-Icore/libs -Icore/recompiler/include -Icore/shader/recompiler -Icore/shader/recompiler/IntermediateRepresentation/include -Icore/shader/recompiler/ControlFlow/include -Icore/shader/recompiler/RdnaDecoder/include -I3rdparty/Vulkan-Headers/include -I3rdparty/SDL2/include -I3rdparty/SPIRV-Headers/include -Istub)
           common=(-std=c++20 -Wall -Wextra -Werror=unguarded-availability-new "${inc[@]}")
           rc=0; xcrun clang++ -x objective-c++ -fobjc-arc -arch arm64 -miphoneos-version-min=18.0 -isysroot "$ios_sdk" "${common[@]}" -c core/libs/prx/libSceAgcDriver/Execution/src/MetalFxUpscaler.mm -o /tmp/MetalFxUpscaler.o > /tmp/skeleton_mm.log 2>&1 || rc=$?
-          if [ $rc -eq 0 ]; then echo "PROBE skeleton_mm OK"; else echo "PROBE skeleton_mm FAIL rc=$rc"; head -20 /tmp/skeleton_mm.log; fi
+          if [ $rc -eq 0 ]; then echo "PROBE skeleton_mm OK"; grep -E 'warning:' /tmp/skeleton_mm.log | head -10; else echo "PROBE skeleton_mm FAIL rc=$rc"; head -40 /tmp/skeleton_mm.log; fi
           echo "skeleton_mm rc=$rc" >> "$GITHUB_WORKSPACE/metal4-probe-results.txt"
           syntax() {
             local name=$1; shift
             local rc=0
             xcrun clang++ "${common[@]}" -x c++ -fsyntax-only "$@" > "/tmp/skeleton_$name.log" 2>&1 || rc=$?
-            if [ $rc -eq 0 ]; then echo "PROBE $name OK"; else echo "PROBE $name FAIL rc=$rc"; grep -m 12 ' error' "/tmp/skeleton_$name.log"; fi
+            if [ $rc -eq 0 ]; then echo "PROBE $name OK"; echo "  warnings=$(grep -c 'warning:' "/tmp/skeleton_$name.log")"; else echo "PROBE $name FAIL rc=$rc"; grep -m 12 ' error' "/tmp/skeleton_$name.log"; fi
             echo "$name rc=$rc" >> "$GITHUB_WORKSPACE/metal4-probe-results.txt"
             return 0
           }
