@@ -597,6 +597,7 @@ bool APS5_VABI sceUsbStorageIsExist(std::uint32_t device, const char* directory,
     std::error_code error;
     bool valid = true;
     const auto names = found != nullptr ? DirectoryNames(directory, __func__, &valid) : std::vector<std::string>{};
+    if (!valid) return false;
     const std::uint8_t local = found != nullptr && valid && std::filesystem::is_directory(HostDirectory(*found, names), error) ? 1 : 0;
     const int savedErrno = errno;
     const bool copied = GuestCopyOut_nid_no_patch(exists, &local, sizeof(local));
