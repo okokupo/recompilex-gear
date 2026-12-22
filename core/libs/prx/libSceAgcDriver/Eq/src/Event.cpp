@@ -89,14 +89,16 @@ extern "C" {
 
 int APS5_VABI sceAgcDriverAddEqEvent(KernelEqueue eq, int id, void* udata) {
     if (id < 0) {
-        throw std::runtime_error(std::string(__func__) + ": negative event id");
+        APS5_LOG_ERR("%s: negative event id %d", __func__, id);
+        return -1;
     }
     return AddEvent(eq, static_cast<std::uint32_t>(id), 1, static_cast<std::uintptr_t>(id), udata, false, __func__);
 }
 
 int APS5_VABI sceAgcDriverDeleteEqEvent(KernelEqueue eq, int id) {
     if (id < 0) {
-        throw std::runtime_error(std::string(__func__) + ": negative event id");
+        APS5_LOG_ERR("%s: negative event id %d", __func__, id);
+        return -1;
     }
     return DeleteEvent(eq, static_cast<std::uintptr_t>(id), __func__);
 }

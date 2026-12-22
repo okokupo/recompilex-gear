@@ -737,7 +737,7 @@ int APS5_VABI sceKernelCreateEqueue(KernelEqueue* eq, const char* name) {
     if (const int error = CopyGuestString_nid_no_patch(name, 32, nameCopy)) return SceKernelError(error);
     std::unique_lock lock(g_equeueMutex);
     if (g_nextEqueueId > static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max())) {
-        throw std::runtime_error("equeue handle space exhausted");
+        return SCE_KERNEL_ERROR_EMFILE;
     }
     const int descriptor = ReserveKqueueDescriptor();
     if (descriptor < 0) {

@@ -150,8 +150,11 @@ extern "C" {
 int APS5_VABI sceVideoOutOpen(int userId, int busType, int index, const void* param) try {
     if (busType == VIDEO_OUT_BUS_TYPE_HMD2_MAIN) return VIDEO_OUT_ERROR_INVALID_VALUE;
     validateOpenParam(param);
-    if (userId != 255 && userId != 0) {
-        throw std::runtime_error(std::string(__func__) + ": VIDEO_OUT_ERROR_INVALID_VALUE");
+    constexpr int initialUserId = 0x10000000;
+    constexpr int maxUsers = 4;
+    if (userId != 255 && userId != 0 && (userId < initialUserId || userId >= initialUserId + maxUsers)) {
+        APS5_LOG_ERR("sceVideoOutOpen: refused userId %d", userId);
+        return VIDEO_OUT_ERROR_INVALID_VALUE;
     }
     if (busType != VIDEO_OUT_BUS_TYPE_MAIN && busType != VIDEO_OUT_BUS_TYPE_OVERLAY && busType != VIDEO_OUT_BUS_TYPE_SUB) {
         throw std::runtime_error(std::string(__func__) + ": VIDEO_OUT_ERROR_INVALID_VALUE");
