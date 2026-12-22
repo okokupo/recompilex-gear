@@ -161,6 +161,33 @@ int main() {
         Plan plan = Compose(Make("rumble=007\n", "", ""));
         Check(Has(plan.set, "ANYPS5_RUMBLE", "7"), "normalised: the stored spelling is canonical before it is set");
     }
+    {
+        Plan plan = Compose(Make("upscale=metalfx\n", "", ""));
+        Check(Has(plan.set, "ANYPS5_UPSCALE", "metalfx") && Has(plan.set, "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", "1"), "metalfx: the page selection forces MoltenVK synchronous queue submits");
+        Check(Count(plan.set, "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS") == 1 && !Unsets(plan, "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS"), "metalfx: the forced variable is set exactly once and never unset");
+    }
+    {
+        Plan plan = Compose(Make("upscale=metalfx\n", "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=0\n", ""));
+        Check(Has(plan.set, "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", "1") && !Has(plan.set, "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", "0"), "metalfx: the forced value beats a file value of 0");
+    }
+    {
+        Plan plan = Compose(Make("", "ANYPS5_UPSCALE=metalfx\nMVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=\n", ""));
+        Check(Has(plan.set, "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", "1") && !Unsets(plan, "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS"), "metalfx: an empty file value is replaced, not unset");
+    }
+    {
+        Plan plan = Compose(Make("upscale=fsr\n", "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=0\n", ""));
+        Check(Has(plan.set, "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", "0") && !Has(plan.set, "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", "1"), "fsr: the MoltenVK variable passes through untouched");
+    }
+    {
+        Plan plan = Compose(Make("", "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=0\n", ""));
+        Check(Has(plan.set, "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", "0"), "unset: the MoltenVK variable passes through untouched too");
+        Plan empty = Compose(Make("", "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=\n", ""));
+        Check(Unsets(empty, "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS") && Count(empty.set, "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS") == 0, "unset: an empty file value still unsets the name");
+    }
+    {
+        Plan plan = Compose(Make("", "", ""));
+        Check(Count(plan.set, "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS") == 0 && !Unsets(plan, "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS"), "default: the plan never mentions the MoltenVK variable on its own");
+    }
     std::printf("LauncherEnv: checks=%d failures=%d\n", checks, failures);
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

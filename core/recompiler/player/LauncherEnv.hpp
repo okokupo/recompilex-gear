@@ -26,6 +26,20 @@ struct Plan {
     std::vector<InvalidOverride> invalidStored;
 };
 
+inline constexpr std::string_view kMoltenVkSynchronousQueueSubmits = "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS";
+
+inline Plan ForceSynchronousQueueSubmits(Plan plan) {
+    const std::string_view upscale = Info(SettingId::Upscale).env;
+    const auto selected = std::find_if(plan.set.begin(), plan.set.end(), [&](const EnvEntry& entry) { return entry.name == upscale; });
+    if (selected == plan.set.end() || selected->value != "metalfx") return plan;
+    std::erase(plan.unset, std::string(kMoltenVkSynchronousQueueSubmits));
+    const auto it = std::find_if(plan.set.begin(), plan.set.end(),
+        [&](const EnvEntry& entry) { return entry.name == kMoltenVkSynchronousQueueSubmits; });
+    if (it == plan.set.end()) plan.set.push_back({std::string(kMoltenVkSynchronousQueueSubmits), "1"});
+    else it->value = "1";
+    return plan;
+}
+
 inline Plan Compose(const Sources& in) {
     Plan plan;
     plan.gameIsGlobal = in.gameIsGlobal;
@@ -48,7 +62,7 @@ inline Plan Compose(const Sources& in) {
         if (entry.value.empty()) plan.unset.push_back(entry.name);
         else plan.set.push_back(entry);
     }
-    return plan;
+    return ForceSynchronousQueueSubmits(std::move(plan));
 }
 
 inline const envfile::Result& GlobalFile(const Plan& plan) { return plan.global; }

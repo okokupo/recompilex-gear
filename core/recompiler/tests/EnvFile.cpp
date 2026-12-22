@@ -157,7 +157,7 @@ void TestKnownKeys() {
         {"ANYPS5_RUMBLE=", false, ""}, {"ANYPS5_RUMBLE=+5", false, ""},
         {"ANYPS5_FPS_LIMIT=30", true, "30"}, {"ANYPS5_FPS_LIMIT=59.94", true, "59.94"}, {"ANYPS5_FPS_LIMIT=0", true, "0"},
         {"ANYPS5_FPS_LIMIT=45.6789", false, ""}, {"ANYPS5_FPS_LIMIT=0.25", false, ""},
-        {"ANYPS5_UPSCALE=fsr", true, "fsr"}, {"ANYPS5_UPSCALE=FSR", false, ""}, {"ANYPS5_UPSCALE=", true, ""},
+        {"ANYPS5_UPSCALE=fsr", true, "fsr"}, {"ANYPS5_UPSCALE=FSR", false, ""}, {"ANYPS5_UPSCALE=metalfx", true, "metalfx"}, {"ANYPS5_UPSCALE=", true, ""},
         {"ANYPS5_FSR_SHARPNESS=1.5", true, "1.5"}, {"ANYPS5_FSR_SHARPNESS=2.5", false, ""}, {"ANYPS5_FSR_SHARPNESS=abc", false, ""},
         {"ANYPS5_PRESENT_MODE=mailbox", true, "mailbox"}, {"ANYPS5_PRESENT_MODE=FIFO", false, ""}, {"ANYPS5_PRESENT_MODE=", false, ""},
         {"ANYPS5_ASPECT=stretch", true, "stretch"}, {"ANYPS5_ASPECT=Stretch", false, ""}, {"ANYPS5_ASPECT=", true, ""},
