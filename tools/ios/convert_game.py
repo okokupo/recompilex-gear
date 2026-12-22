@@ -409,6 +409,15 @@ def package(player, library, out, name, title=None):
     return target
 
 
+def seed_options(args):
+    options = []
+    if args.seed_pointers:
+        options.append("--seed-pointers")
+    if args.seed_prologues:
+        options.append("--seed-prologues")
+    return options
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description="Convert a decrypted PS5 game into a library for the RecompileX iOS player, and package it with the player.")
     parser.add_argument("--game", required=True, type=pathlib.Path, help="the game's folder, holding eboot.bin (and sce_sys/param.json for its title ID)")
@@ -416,6 +425,8 @@ def build_parser():
     parser.add_argument("--out", required=True, type=pathlib.Path, help="where the work and the IPA go")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
     parser.add_argument("--parts", type=int, default=0, help="translation parts (default: four per job, at least 32)")
+    parser.add_argument("--seed-pointers", action="store_true", help="also translate the functions that only relocation entries and data pointers (callback and virtual tables) refer to; the translation takes longer and the library grows (default: off)")
+    parser.add_argument("--seed-prologues", action="store_true", help="also translate the functions that only a function prologue after padding or at a 16-byte boundary reveals (default: off)")
     parser.add_argument("--player", type=pathlib.Path, help="a RecompileX player IPA you made before, to add this game to its library (default: the artifact's RxPlayer-unsigned.ipa)")
     parser.add_argument("--compile-o0-above", type=int, default=0, metavar="BYTES", help="compile translation units larger than BYTES one optimization level lower (-O1 becomes -O0) (default: 0, every file keeps its level)")
     parser.add_argument("--compile-o0-labels-above", type=int, default=DEFAULT_LABELS, metavar="CASES", help=f"compile translation units holding a function with more than CASES case labels at -O0 (default: {DEFAULT_LABELS}, off; pass a threshold such as 1679 for a game whose largest functions do not finish at their level)")
@@ -457,7 +468,7 @@ def main():
     translated.mkdir(exist_ok=True)
     for stale in translated.glob("Part*.cpp"):
         stale.unlink()
-    run([rx, app, "--output-dir", translated, "--parts", parts, "--report"])
+    run([rx, app, "--output-dir", translated, "--parts", parts, "--report", *seed_options(args)])
     entry, _ = elf_entry_and_low(source / "eboot.elf")
     _, low = elf_entry_and_low(app)
     image = work / "image"
