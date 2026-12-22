@@ -20,10 +20,15 @@ permissions:
 jobs:
   rx-metal4-probe:
     runs-on: ${{ inputs.runner || 'macos-26' }}
-    timeout-minutes: 25
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
+    env:
+      HOST_TOOLS: ${{ github.workspace }}/../host-tools
+      FFMPEG_IOS: ${{ github.workspace }}/../ffmpeg-ios
+      CCACHE_DIR: ${{ github.workspace }}/../ccache
+      CCACHE_MAXSIZE: 4G
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -145,6 +150,164 @@ jobs:
               echo "mvk_package rc=1" >> "$R"
             fi
           fi
+
+      - name: "paddle probe (ios-libs.yml: Install build tools)"
+        run: |
+          brew install ninja ccache pkg-config
+
+      - id: pp_submodules
+        name: "paddle probe (ios-libs.yml: actions/checkout submodules: recursive)"
+        run: |
+          git submodule update --init --recursive
+
+      - id: runner
+        name: "paddle probe (ios-libs.yml: Select Xcode and verify host and target architectures)"
+        env:
+          RUNNER_LABEL: ${{ inputs.runner }}
+        run: bash tools/ios/prepare-hosted-runner.sh "$RUNNER_LABEL"
+
+      - id: pp_sdk
+        name: "paddle probe (ios-libs.yml: Verify native iPhoneOS SDK and compiler targets)"
+        run: |
+          set -euo pipefail
+          bash tools/ios/verify-ios-sdk.sh
+          IOS_SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+          IOS_TARGET_TRIPLE="arm64-apple-ios${IOS_DEPLOYMENT_TARGET}"
+          printf 'IOS_SDK_PATH=%s\n' "$IOS_SDK_PATH" >> "$GITHUB_ENV"
+          printf 'IOS_TARGET_TRIPLE=%s\n' "$IOS_TARGET_TRIPLE" >> "$GITHUB_ENV"
+
+      - id: keys
+        name: "paddle probe (ios-libs.yml: Key the caches on the toolchain and dependencies)"
+        run: |
+          set -euo pipefail
+          dependencies=$(git submodule status --recursive | shasum -a 256 | awk '{ print $1 }')
+          ffmpeg_inputs=$(shasum -a 256 3rdparty/ffmpeg-core/ffmpeg.patch tools/ios/build-ffmpeg.sh tools/ios/triplets/arm64-ios-release.cmake 3rdparty/ffmpeg-core/scripts/package.py tools/ios/verify-ios-sdk.sh | shasum -a 256 | awk '{ print $1 }')
+          printf 'dependencies=%s\n' "$dependencies" >> "$GITHUB_OUTPUT"
+          printf 'ffmpeg=%s-%s\n' "$(git -C 3rdparty/ffmpeg-core rev-parse HEAD)" "$ffmpeg_inputs" >> "$GITHUB_OUTPUT"
+
+      - id: pp_host_tools
+        name: "paddle probe (ios-libs.yml: Build the host tools)"
+        run: bash tools/ios/build-host-tools.sh "$HOST_TOOLS"
+
+      - id: ffmpeg-cache
+        name: "paddle probe (ios-libs.yml: FFmpeg cache)"
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ env.FFMPEG_IOS }}
+          key: ffmpeg-ios-${{ steps.runner.outputs.toolchain }}-${{ steps.keys.outputs.ffmpeg }}
+
+      - id: pp_ffmpeg
+        name: "paddle probe (ios-libs.yml: Build FFmpeg for iOS)"
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        run: bash tools/ios/build-ffmpeg.sh "$FFMPEG_IOS" "$RUNNER_TEMP/ffmpeg-work"
+
+      - id: pp_ccache
+        name: "paddle probe (ios-libs.yml: ccache, restore only)"
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-ios-${{ steps.runner.outputs.toolchain }}-${{ steps.keys.outputs.dependencies }}-${{ github.sha }}
+          restore-keys: ccache-ios-${{ steps.runner.outputs.toolchain }}-${{ steps.keys.outputs.dependencies }}-
+
+      - id: pp_configure
+        name: "paddle probe (ios-libs.yml: Configure)"
+        run: |
+          set -o pipefail
+          cmake -S . -B build-ios -G Ninja \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT="$IOS_SDK_PATH" \
+            -DCMAKE_OSX_ARCHITECTURES="$IOS_TARGET_ARCH" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET="$IOS_DEPLOYMENT_TARGET" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=OFF \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DANYPS5_HOST_TOOLS_DIR="$HOST_TOOLS" \
+            -DFFMPEG_PREBUILT_DIR="$FFMPEG_IOS" 2>&1 | tee configure.log
+
+      - id: pp_build_player
+        name: "paddle probe target RxPlayer: iOS arm64 compile and link (ios-libs.yml: Package the player, cmake --build build-ios --target rx_player rx_runtime)"
+        if: ${{ !cancelled() && steps.pp_configure.outcome == 'success' }}
+        run: |
+          set +e -o pipefail
+          marker="$GITHUB_WORKSPACE/.paddle-probe-start"
+          [ -e "$marker" ] || touch "$marker"
+          touch "$GITHUB_WORKSPACE/paddle-probe-results.txt"
+          cmake --build build-ios --target rx_player rx_runtime 2>&1 | tee player-build.log
+          rc=${PIPESTATUS[0]}
+          printf 'rx_player rc=%s\nrx_runtime rc=%s\n' "$rc" "$rc" >> "$GITHUB_WORKSPACE/paddle-probe-results.txt"
+          echo "RESULT_RAW rx_player rx_runtime rc=$rc"
+          exit "$rc"
+
+      - id: pp_build_agc
+        name: "paddle probe target libSceAgcDriver: iOS arm64 compile, link and NID patch (ios-libs.yml: Build, the libs target restricted to libs_libSceAgcDriver)"
+        if: ${{ !cancelled() && steps.pp_configure.outcome == 'success' }}
+        run: |
+          set +e -o pipefail
+          marker="$GITHUB_WORKSPACE/.paddle-probe-start"
+          [ -e "$marker" ] || touch "$marker"
+          touch "$GITHUB_WORKSPACE/paddle-probe-results.txt"
+          cmake --build build-ios --target libs_libSceAgcDriver -- -k 0 2>&1 | tee agc-build.log
+          rc=${PIPESTATUS[0]}
+          printf 'libSceAgcDriver rc=%s\n' "$rc" >> "$GITHUB_WORKSPACE/paddle-probe-results.txt"
+          echo "RESULT_RAW libSceAgcDriver rc=$rc"
+          exit "$rc"
+
+      - id: pp_build_videoout
+        name: "paddle probe target libSceVideoOut: iOS arm64 compile, link and NID patch (ios-libs.yml: Build, the libs target restricted to libs_libSceVideoOut)"
+        if: ${{ !cancelled() && steps.pp_configure.outcome == 'success' }}
+        run: |
+          set +e -o pipefail
+          marker="$GITHUB_WORKSPACE/.paddle-probe-start"
+          [ -e "$marker" ] || touch "$marker"
+          touch "$GITHUB_WORKSPACE/paddle-probe-results.txt"
+          cmake --build build-ios --target libs_libSceVideoOut -- -k 0 2>&1 | tee videoout-build.log
+          rc=${PIPESTATUS[0]}
+          printf 'libSceVideoOut rc=%s\n' "$rc" >> "$GITHUB_WORKSPACE/paddle-probe-results.txt"
+          ccache --show-stats || true
+          echo "RESULT_RAW libSceVideoOut rc=$rc"
+          exit "$rc"
+
+      - name: "paddle probe: summarize RxPlayer, libSceAgcDriver and libSceVideoOut"
+        if: always()
+        run: |
+          echo "--- step outcomes"
+          echo "STEP submodules ${{ steps.pp_submodules.outcome }}"
+          echo "STEP xcode_and_arch ${{ steps.runner.outcome }}"
+          echo "STEP sdk ${{ steps.pp_sdk.outcome }}"
+          echo "STEP cache_keys ${{ steps.keys.outcome }}"
+          echo "STEP host_tools ${{ steps.pp_host_tools.outcome }}"
+          echo "STEP ffmpeg_cache ${{ steps.ffmpeg-cache.outcome }} hit=${{ steps.ffmpeg-cache.outputs.cache-hit }}"
+          echo "STEP ffmpeg_build ${{ steps.pp_ffmpeg.outcome }}"
+          echo "STEP ccache ${{ steps.pp_ccache.outcome }}"
+          echo "STEP configure ${{ steps.pp_configure.outcome }}"
+          echo "STEP build_player ${{ steps.pp_build_player.outcome }}"
+          echo "STEP build_agc ${{ steps.pp_build_agc.outcome }}"
+          echo "STEP build_videoout ${{ steps.pp_build_videoout.outcome }}"
+          echo "--- recorded"
+          cat paddle-probe-results.txt 2>/dev/null || echo "no results recorded (no build step ran)"
+          objects=()
+          for name in Player.mm.o GearMenu.mm.o LauncherSettingsVC.mm.o PadInput.cpp.o MetalFxUpscaler.mm.o VulkanDevice.cpp.o; do
+            found=$(find build-ios -type f -name "$name" 2>/dev/null | head -n 1)
+            if [ -n "$found" ]; then objects+=(--object "$found"); else objects+=(--missing "$name"); fi
+          done
+          echo "--- summary"
+          python3 tools/ios/probes/paddle-probe1/summarize.py --results paddle-probe-results.txt --diagnostics paddle-probe-diagnostics.txt \
+            --newer-than .paddle-probe-start "${objects[@]}"
+
+      - name: "paddle probe: upload the logs"
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: paddle-probe-logs-${{ github.run_number }}
+          if-no-files-found: ignore
+          path: |
+            configure.log
+            player-build.log
+            agc-build.log
+            videoout-build.log
+            paddle-probe-results.txt
+            paddle-probe-diagnostics.txt
 
       - name: Summarize
         if: always()
