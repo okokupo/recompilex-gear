@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 import argparse
 import concurrent.futures
+import datetime
 import hashlib
 import json
 import os
 import pathlib
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
+import threading
+import time
 import zipfile
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
@@ -78,32 +82,159 @@ def find_artifact(libs):
 
 
 RX_HEADERS = REPO / "core" / "recompiler" / "include"
+LEVELS = {"-O0": "-O0", "-O1": "-O0", "-O2": "-O1", "-O3": "-O2"}
+JOURNAL = "compile-journal.jsonl"
+SUMMARY = "compile-summary.txt"
+OUTCOME = {"ok": "", "cached": " (unchanged)", "failed": " (failed)", "timeout": " (timed out)", "error": " (error)"}
+UNKNOWN = object()
 
 
-def compile_all(clang, flags, sources, objects, jobs):
+def file_digest(digest, path):
+    with path.open("rb") as source:
+        for block in iter(lambda: source.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def available_memory():
+    try:
+        for line in pathlib.Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) * 1024
+    except OSError:
+        pass
+    try:
+        return os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def job_limit(jobs, budget, available=UNKNOWN, cpus=None):
+    available = available_memory() if available is UNKNOWN else available
+    cpus = os.cpu_count() or 2 if cpus is None else cpus
+    if budget <= 0 or available is None:
+        return max(1, jobs)
+    return max(1, min(jobs, cpus, available // budget))
+
+
+def unit_flags(flags, size, threshold):
+    return [LEVELS.get(flag, flag) for flag in flags] if threshold and size > threshold else list(flags)
+
+
+def resident_peak_kb(pid):
+    peak, pending = 0, [pid]
+    while pending:
+        base = pathlib.Path("/proc") / str(pending.pop())
+        try:
+            for line in (base / "status").read_text().splitlines():
+                if line.startswith("VmHWM:"):
+                    peak = max(peak, int(line.split()[1]))
+            for thread in os.listdir(base / "task"):
+                pending += [int(child) for child in (base / "task" / thread / "children").read_text().split()]
+        except OSError:
+            continue
+    return peak
+
+
+def timestamp():
+    return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def compile_all(clang, flags, sources, objects, jobs, out, threshold=0, timeout=0):
     objects.mkdir(parents=True, exist_ok=True)
-    headers = sorted((RX_HEADERS / "rx").glob("*.hpp"))
-    signature = " ".join(str(flag) for flag in flags) + "".join(path.read_text() for path in headers)
+    out.mkdir(parents=True, exist_ok=True)
+    headers = "".join(path.read_text() for path in sorted((RX_HEADERS / "rx").glob("*.hpp")))
+    journal, summary, lock = out / JOURNAL, out / SUMMARY, threading.Lock()
+    journal.write_text("")
+    total, tally = len(sources), dict.fromkeys(OUTCOME, 0)
 
     def one(source):
-        target = objects / (source.stem + ".o")
-        stamp = objects / (source.stem + ".sha256")
-        digest = hashlib.sha256(signature.encode() + source.read_bytes()).hexdigest()
+        size = source.stat().st_size
+        unit = unit_flags(flags, size, threshold)
+        target, stamp, errors = (objects / (source.stem + suffix) for suffix in (".o", ".sha256", ".stderr"))
+        digest = file_digest(hashlib.sha256((" ".join(str(flag) for flag in unit) + headers).encode()), source)
+        record = {"file": source.name, "bytes": size, "opt": next((flag for flag in unit if flag in LEVELS), None), "start": None, "end": None, "seconds": 0.0,
+                  "peak_rss_kb": None, "rc": None, "stderr": None, "status": "ok"}
         if target.exists() and stamp.exists() and stamp.read_text() == digest:
-            return source.name, False
-        result = subprocess.run([clang, *flags, "-c", source, "-o", target], capture_output=True, text=True)
-        if result.returncode != 0:
-            return source.name, result.stderr[-4000:]
-        stamp.write_text(digest)
-        return source.name, True
+            record["status"] = "cached"
+            return record
+        errors.unlink(missing_ok=True)
+        begin = time.monotonic()
+        record["start"] = timestamp()
+        with errors.open("w") as stream:
+            process = subprocess.Popen([clang, *unit, "-c", source, "-o", target], stdout=subprocess.DEVNULL, stderr=stream, start_new_session=bool(timeout))
+            peak, deadline, pause = 0, begin + timeout, 0.05
+            while True:
+                pid, status, usage = os.wait4(process.pid, os.WNOHANG if timeout else 0)
+                if pid:
+                    record["rc"] = os.waitstatus_to_exitcode(status)
+                    break
+                peak = max(peak, resident_peak_kb(process.pid))
+                if time.monotonic() >= deadline:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    _, status, usage = os.wait4(process.pid, 0)
+                    record["rc"], record["status"] = os.waitstatus_to_exitcode(status), "timeout"
+                    break
+                time.sleep(pause)
+                pause = min(0.5, pause * 2)
+        process.returncode = record["rc"]
+        record["peak_rss_kb"] = max(peak, usage.ru_maxrss // 1024 if sys.platform == "darwin" else usage.ru_maxrss) or None
+        record["end"], record["seconds"] = timestamp(), round(time.monotonic() - begin, 3)
+        if record["status"] == "ok" and record["rc"] != 0:
+            record["status"] = "failed"
+        if record["status"] == "ok":
+            stamp.write_text(digest)
+        if errors.stat().st_size:
+            record["stderr"] = str(errors)
+        else:
+            errors.unlink()
+        return record
 
-    done = 0
-    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-        for name, outcome in pool.map(one, sources):
-            done += 1
-            if isinstance(outcome, str):
-                sys.exit(f"convert: compiling {name} failed:\n{outcome}")
-            log(f"compiled {done}/{len(sources)} {name}" + ("" if outcome else " (unchanged)"))
+    def tracked(source):
+        try:
+            record = one(source)
+        except Exception as error:
+            record = {"file": source.name, "bytes": source.stat().st_size if source.exists() else None, "opt": None, "start": None, "end": timestamp(), "seconds": 0.0,
+                      "peak_rss_kb": None, "rc": None, "stderr": None, "status": "error", "error": f"{type(error).__name__}: {error}"}
+        with lock:
+            tally[record["status"]] += 1
+            with journal.open("a") as stream:
+                stream.write(json.dumps(record) + "\n")
+            if record["status"] not in ("ok", "cached"):
+                print(f"convert: compiling {record['file']} {record['status']} (rc {record['rc']}); stderr: {record['stderr']}" + (f"; {record['error']}" if "error" in record else ""), file=sys.stderr, flush=True)
+            log(f"compiled {sum(tally.values())}/{total} {record['file']}" + OUTCOME[record["status"]])
+        return record
+
+    started = time.monotonic()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+        futures = [pool.submit(tracked, source) for source in sorted(sources, key=lambda path: -path.stat().st_size)]
+        try:
+            records = [future.result() for future in futures]
+        except KeyboardInterrupt:
+            for future in futures:
+                future.cancel()
+            raise
+    levels = {}
+    for record in records:
+        if record["status"] == "ok":
+            levels[record["opt"]] = levels.get(record["opt"], 0) + 1
+    lines = [f"compile summary {timestamp()}",
+             f"files {total}  ok {tally['ok']}  cached {tally['cached']}  failed {tally['failed']}  timed out {tally['timeout']}  error {tally['error']}  wall {time.monotonic() - started:.1f} s",
+             f"jobs {max(1, jobs)}  size threshold {threshold} B (larger files compile one level lower)  timeout {timeout} s  compiled by level: "
+             + (", ".join(f"{level}: {count}" for level, count in sorted(levels.items(), key=lambda item: str(item[0]))) or "nothing"),
+             f"journal {journal}"]
+    for status in ("failed", "timeout", "error"):
+        lines += [f"{status}: {record['file']} (rc {record['rc']}, {record['seconds']} s, {record['opt']}, {record['bytes']} B, {record['peak_rss_kb']} kB) stderr {record['stderr']}"
+                  + (f" {record['error']}" if "error" in record else "") for record in records if record["status"] == status]
+    lines.append("slowest ok (seconds, level, peak RSS, bytes):")
+    lines += [f"  {record['seconds']:>9.1f}  {record['opt']}  {record['peak_rss_kb'] or 0:>9} kB  {record['bytes']:>12} B  {record['file']}"
+              for record in sorted((record for record in records if record["status"] == "ok"), key=lambda record: -record["seconds"])[:10]]
+    summary.write_text("\n".join(lines) + "\n")
+    if len(records) != tally["ok"] + tally["cached"]:
+        sys.exit(f"convert: {len(records) - tally['ok'] - tally['cached']} of {total} files did not compile ({tally['failed']} failed, {tally['timeout']} timed out, {tally['error']} errors); see {summary}")
 
 
 def exports(objdump, library):
@@ -270,6 +401,9 @@ def main():
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
     parser.add_argument("--parts", type=int, default=0, help="translation parts (default: four per job, at least 32)")
     parser.add_argument("--player", type=pathlib.Path, help="a RecompileX player IPA you made before, to add this game to its library (default: the artifact's RxPlayer-unsigned.ipa)")
+    parser.add_argument("--compile-o0-above", type=int, default=512 * 1024, metavar="BYTES", help="compile translation units larger than BYTES one optimization level lower (-O1 becomes -O0) (default: 524288; 0 keeps the level for every file)")
+    parser.add_argument("--compile-budget-mb", type=int, default=512, metavar="MiB", help="memory one compile job may take; jobs = min(--jobs, cpus, available memory / budget) (default: 512; 0 applies no memory limit)")
+    parser.add_argument("--compile-timeout", type=float, default=0, metavar="SECONDS", help="kill a compile job that runs longer than SECONDS and count it as a failure (default: 0, no limit)")
     args = parser.parse_args()
     game, out = args.game.resolve(), args.out.resolve()
     work = out / "work"
@@ -310,13 +444,17 @@ def main():
 
     flags = ["--target=" + TARGET, "-std=c++20", "-w", "-O1", "-ffp-contract=off", "-fPIC", "-mcpu=apple-a12",
              "-nostdinc", "-nostdinc++", "-DRX_FREESTANDING", "-I", RX_HEADERS]
-    sources = sorted(translated.glob("*.cpp"), key=lambda path: -path.stat().st_size) + [image / "Image.cpp"]
+    sources = [*translated.glob("*.cpp"), image / "Image.cpp"]
     objects = work / "objects"
     for stale in objects.glob("Part*.o") if objects.exists() else []:
         if not (translated / (stale.stem + ".cpp")).exists():
             stale.unlink()
-    log(f"compiling {len(sources)} files for iOS with {args.jobs} jobs; the largest can take a long time")
-    compile_all(clang, [*flags, "-I", translated], sources, objects, args.jobs)
+    budget, available = args.compile_budget_mb << 20, available_memory()
+    jobs = job_limit(args.jobs, budget, available)
+    log(f"compiling {len(sources)} files for iOS with {jobs} jobs; the largest can take a long time"
+        + ("" if jobs == args.jobs else f" ({args.jobs} requested, {os.cpu_count() or 2} cpus, {available / 2**30:.1f} GiB available, {args.compile_budget_mb} MiB per job)")
+        + f"; files over {args.compile_o0_above} B compile one level lower; every file lands in {out / JOURNAL}")
+    compile_all(clang, [*flags, "-I", translated], sources, objects, jobs, out, args.compile_o0_above, args.compile_timeout)
     run([tool("clang-18", "clang"), "--target=" + TARGET, "-c", "-I", image, image / "Image.s", "-o", objects / "Image_s.o"])
 
     library = link(work, prx, runtime, app)
