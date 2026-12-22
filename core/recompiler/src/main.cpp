@@ -15,7 +15,7 @@
 namespace {
 
 int Usage() {
-    std::cerr << "usage: rx <input.elf> (-o <output.cpp> | --output-dir <directory> --parts <count> | --discover-only) [--function <name>]... [--report] [--stats]\n";
+    std::cerr << "usage: rx <input.elf> (-o <output.cpp> | --output-dir <directory> --parts <count> | --discover-only) [--function <name>]... [--report] [--stats] [--seed-pointers] [--seed-prologues]\n";
     return 2;
 }
 
@@ -32,6 +32,8 @@ int main(int argc, char** argv) {
         bool report = false;
         bool stats = false;
         bool discoverOnly = false;
+        bool seedPointers = false;
+        bool seedPrologues = false;
         for (int index = 1; index < argc; ++index) {
             const std::string argument = argv[index];
             if (argument == "-o" && index + 1 < argc) output = argv[++index];
@@ -41,10 +43,14 @@ int main(int argc, char** argv) {
             else if (argument == "--report") report = true;
             else if (argument == "--stats") stats = true;
             else if (argument == "--discover-only") discoverOnly = true;
+            else if (argument == "--seed-pointers") seedPointers = true;
+            else if (argument == "--seed-prologues") seedPrologues = true;
             else if (!argument.empty() && argument[0] != '-' && input.empty()) input = argument;
             else return Usage();
         }
         if (stats || discoverOnly) setenv("RX_STATS", "1", 1);
+        if (seedPointers) setenv("RX_SEED_POINTERS", "1", 1);
+        if (seedPrologues) setenv("RX_SEED_PROLOGUES", "1", 1);
         if (input.empty()) return Usage();
         if (!discoverOnly && (output.empty() == directory.empty() || directory.empty() != (parts == 0))) return Usage();
 

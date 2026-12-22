@@ -6,6 +6,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace rx {
@@ -30,6 +31,7 @@ public:
     bool IsExecutable(std::uint64_t address) const;
     const std::vector<ImageSymbol>& Functions() const { return functions_; }
     const std::vector<ImageSegment>& Segments() const { return segments_; }
+    std::pair<std::uint64_t, std::uint64_t> Relocations() const { return relocations_; }
     std::optional<ImageSymbol> FunctionNamed(const std::string& name) const;
 
 private:
@@ -39,6 +41,7 @@ private:
     std::vector<std::uint8_t> memory_;
     std::vector<ImageSegment> segments_;
     std::vector<ImageSymbol> functions_;
+    std::pair<std::uint64_t, std::uint64_t> relocations_{0, 0};
 };
 
 }

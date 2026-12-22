@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -230,6 +231,145 @@ Image MakeForcedCutImage() {
     return image;
 }
 
+Image MakeSeedImage(std::vector<std::uint64_t>& table) {
+    std::vector<std::uint8_t> code;
+    const auto address = [&code]() { return Code + code.size(); };
+    code.push_back(0xE8);
+    Append(code, 0, 4);
+    const std::size_t entryCall = code.size() - 5;
+    code.push_back(0xC3);
+    code.resize(0x20, 0xCC);
+    Image image;
+    const std::uint64_t direct = address();
+    code.insert(code.end(), {0x55, 0x48, 0x89, 0xE5, 0x31, 0xC0});
+    code.push_back(0xE8);
+    Append(code, 0, 4);
+    const std::size_t directCall = code.size() - 5;
+    code.insert(code.end(), {0x5D, 0xC3});
+    code.resize(0x40, 0xCC);
+    image.worker = address();
+    code.insert(code.end(), {0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3});
+    code.resize(0x60, 0xCC);
+    image.helper = address();
+    code.insert(code.end(), {0x55, 0x48, 0x89, 0xE5, 0xB8, 0x03, 0x00, 0x00, 0x00, 0x5D, 0xC3});
+    code.resize(0x80, 0xCC);
+    image.blob = address();
+    code.insert(code.end(), {0x06, 0x07, 0x06, 0x07, 0x06, 0x07, 0x06, 0x07, 0x06, 0x07, 0x06, 0x07, 0x06, 0x07, 0x06, 0x07});
+    code.resize(0x90, 0xCC);
+    image.end = address();
+    code.insert(code.end(), {0x48, 0x89, 0xC8, 0x48, 0x89, 0xC8, 0x48, 0x89, 0xC8, 0x0F, 0x0B});
+    code.resize(0xA0, 0xCC);
+    const std::uint64_t relocated = address();
+    code.insert(code.end(), {0xB8, 0x05, 0x00, 0x00, 0x00, 0xC3});
+    code.resize(0xC0, 0xCC);
+    const std::uint64_t tail = address();
+    code.insert(code.end(), {0x48, 0xFF, 0xC0, 0xC3});
+    code.resize(0x100, 0xCC);
+    Store(code, entryCall + 1, direct - (Code + entryCall + 5), 4);
+    Store(code, directCall + 1, tail - (Code + directCall + 5), 4);
+    table = {image.worker, image.blob, image.end, 0, direct};
+
+    auto& file = image.file;
+    file.assign(0x1000, 0);
+    const std::uint8_t ident[16] = {0x7F, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    std::copy(ident, ident + 16, file.begin());
+    Store(file, 16, 2, 2);
+    Store(file, 18, 62, 2);
+    Store(file, 20, 1, 4);
+    Store(file, 24, Code, 8);
+    Store(file, 32, 64, 8);
+    Store(file, 52, 64, 2);
+    Store(file, 54, 56, 2);
+    Store(file, 58, 64, 2);
+    Store(file, 60, 5, 2);
+    Store(file, 62, 4, 2);
+    Store(file, 64, 1, 4);
+    Store(file, 68, 5, 4);
+    Store(file, 80, Base, 8);
+    Store(file, 88, Base, 8);
+    Store(file, 96, 0x1000 + code.size(), 8);
+    Store(file, 104, 0x1000 + code.size(), 8);
+    Store(file, 112, 0x1000, 8);
+    file.insert(file.end(), code.begin(), code.end());
+    const std::uint64_t symbolTable = file.size();
+    file.resize(file.size() + 4 * 24, 0);
+    const std::uint64_t symbols[3][2] = {{Code, EntryBytes}, {direct, 0x20}, {tail, 0x40}};
+    const std::uint64_t relocations[2][3] = {{Base + 0x2008, 8, relocated}, {Base + 0x2010, 8, image.end}};
+    const std::uint64_t symbolNames[3] = {1, 10, 20};
+    for (std::size_t index = 0; index < 3; ++index) {
+        Store(file, symbolTable + 24 * (index + 1), symbolNames[index], 4);
+        Store(file, symbolTable + 24 * (index + 1) + 4, 0x12, 4);
+        Store(file, symbolTable + 24 * (index + 1) + 6, 1, 2);
+        Store(file, symbolTable + 24 * (index + 1) + 8, symbols[index][0], 8);
+        Store(file, symbolTable + 24 * (index + 1) + 16, symbols[index][1], 8);
+    }
+    const std::uint64_t strings = file.size();
+    const std::string names = std::string("\0rx_entry\0rx_direct\0rx_tail\0", sizeof("\0rx_entry\0rx_direct\0rx_tail\0") - 1);
+    file.insert(file.end(), names.begin(), names.end());
+    const std::uint64_t sectionNames = file.size();
+    const std::string sections = std::string("\0.text\0.symtab\0.strtab\0.shstrtab\0", sizeof("\0.text\0.symtab\0.strtab\0.shstrtab\0") - 1);
+    file.insert(file.end(), sections.begin(), sections.end());
+    file.resize((file.size() + 7) & ~std::uint64_t{7}, 0);
+    const std::uint64_t headers = file.size();
+    file.resize(file.size() + 5 * 64, 0);
+    Store(file, headers + 64 + 4, 1, 4);
+    Store(file, headers + 64 + 8, 6, 8);
+    Store(file, headers + 64 + 16, Code, 8);
+    Store(file, headers + 64 + 24, 0x1000, 8);
+    Store(file, headers + 64 + 32, code.size(), 8);
+    Store(file, headers + 64 + 48, 16, 8);
+    Store(file, headers + 128 + 4, 2, 4);
+    Store(file, headers + 128 + 24, symbolTable, 8);
+    Store(file, headers + 128 + 32, 4 * 24, 8);
+    Store(file, headers + 128 + 40, 3, 4);
+    Store(file, headers + 128 + 44, 1, 4);
+    Store(file, headers + 128 + 56, 24, 8);
+    Store(file, headers + 192 + 4, 3, 4);
+    Store(file, headers + 192 + 24, strings, 8);
+    Store(file, headers + 192 + 32, names.size(), 8);
+    Store(file, headers + 256 + 4, 3, 4);
+    Store(file, headers + 256 + 24, sectionNames, 8);
+    Store(file, headers + 256 + 32, sections.size(), 8);
+    Store(file, 40, headers, 8);
+    file.resize(0x2000 + table.size() * 8, 0);
+    for (std::size_t index = 0; index < table.size(); ++index) Store(file, 0x2000 + 8 * index, table[index], 8);
+    Store(file, 56, 2, 2);
+    Store(file, 64 + 56, 1, 4);
+    Store(file, 64 + 56 + 4, 6, 4);
+    Store(file, 64 + 56 + 8, 0x2000, 8);
+    Store(file, 64 + 56 + 16, Base + 0x2000, 8);
+    Store(file, 64 + 56 + 24, Base + 0x2000, 8);
+    Store(file, 64 + 56 + 32, table.size() * 8, 8);
+    Store(file, 64 + 56 + 40, table.size() * 8, 8);
+    Store(file, 64 + 56 + 48, 0x1000, 8);
+    file.resize(0x3130, 0);
+    const std::uint64_t dynamic[4][2] = {{7, Base + 0x3100}, {8, 2 * 24}, {9, 24}, {0, 0}};
+    for (std::size_t index = 0; index < 4; ++index) {
+        Store(file, 0x3000 + 16 * index, dynamic[index][0], 8);
+        Store(file, 0x3000 + 16 * index + 8, dynamic[index][1], 8);
+    }
+    for (std::size_t index = 0; index < 2; ++index) {
+        Store(file, 0x3100 + 24 * index, relocations[index][0], 8);
+        Store(file, 0x3100 + 24 * index + 8, relocations[index][1], 8);
+        Store(file, 0x3100 + 24 * index + 16, relocations[index][2], 8);
+    }
+    Store(file, 56, 4, 2);
+    Store(file, 64 + 2 * 56, 1, 4);
+    Store(file, 64 + 2 * 56 + 4, 4, 4);
+    Store(file, 64 + 2 * 56 + 8, 0x3000, 8);
+    Store(file, 64 + 2 * 56 + 16, Base + 0x3000, 8);
+    Store(file, 64 + 2 * 56 + 24, Base + 0x3000, 8);
+    Store(file, 64 + 2 * 56 + 32, 0x130, 8);
+    Store(file, 64 + 2 * 56 + 40, 0x130, 8);
+    Store(file, 64 + 2 * 56 + 48, 0x1000, 8);
+    Store(file, 64 + 3 * 56, 2, 4);
+    Store(file, 64 + 3 * 56 + 8, 0x3000, 8);
+    Store(file, 64 + 3 * 56 + 16, Base + 0x3000, 8);
+    Store(file, 64 + 3 * 56 + 24, Base + 0x3000, 8);
+    Store(file, 64 + 3 * 56 + 32, 4 * 16, 8);
+    return image;
+}
+
 struct TemporaryFile {
     explicit TemporaryFile(const Image& image) : path(std::filesystem::temp_directory_path() / "rx_function_discovery_test.elf") {
         std::ofstream stream(path, std::ios::binary | std::ios::trunc);
@@ -311,6 +451,42 @@ void CheckUnchanged() {
     Check(helper == nullptr, "the small image changed the coverage of the worker function");
 }
 
+void CheckSeeds() {
+    std::vector<std::uint64_t> table;
+    const auto image = MakeSeedImage(table);
+    const auto loaded = Load(image);
+    unsetenv("RX_SEED_POINTERS");
+    unsetenv("RX_SEED_PROLOGUES");
+    const auto plain = rx::DiscoverFunctions(loaded, loaded.Functions());
+    Check(plain.size() == 3, "the seed image changed without switches: " + std::to_string(plain.size()));
+    Check(FunctionAt(plain, image.worker) == nullptr && FunctionAt(plain, image.helper) == nullptr, "an indirect function was found without switches");
+    setenv("RX_SEED_POINTERS", "1", 1);
+    const auto pointers = rx::DiscoverFunctions(loaded, loaded.Functions());
+    Check(pointers.size() == 5, "unexpected count with pointer seeds: " + std::to_string(pointers.size()));
+    const auto* pointer = FunctionAt(pointers, image.worker);
+    Check(pointer != nullptr && pointer->size == 0x60, "the pointer-only function is missing: " + std::to_string(pointer == nullptr ? 0 : pointer->size));
+    const auto* relocated = FunctionAt(pointers, Code + 0xA0);
+    Check(relocated != nullptr && relocated->size == 0x20, "the relocation-only function is missing");
+    Check(FunctionAt(pointers, image.helper) == nullptr, "the prologue-only function was found by pointers");
+    unsetenv("RX_SEED_POINTERS");
+    setenv("RX_SEED_PROLOGUES", "1", 1);
+    const auto prologues = rx::DiscoverFunctions(loaded, loaded.Functions());
+    Check(prologues.size() == 4, "unexpected count with prologue seeds: " + std::to_string(prologues.size()));
+    const auto* prologue = FunctionAt(prologues, image.helper);
+    Check(prologue != nullptr && prologue->size == 0x60, "the prologue-only function is missing: " + std::to_string(prologue == nullptr ? 0 : prologue->size));
+    Check(FunctionAt(prologues, image.worker) == nullptr, "the pointer-only function was found by prologues");
+    setenv("RX_SEED_POINTERS", "1", 1);
+    const auto both = rx::DiscoverFunctions(loaded, loaded.Functions());
+    Check(both.size() == 6, "unexpected count with both seeds: " + std::to_string(both.size()));
+    Check(FunctionAt(both, image.worker) != nullptr && FunctionAt(both, image.worker)->size == 0x20, "the pointer function is missing or has the wrong size");
+    Check(FunctionAt(both, image.helper) != nullptr && FunctionAt(both, image.helper)->size == 0x40, "the prologue function is missing or has the wrong size");
+    Check(FunctionAt(both, Code + 0xA0) != nullptr, "the relocation function is missing");
+    Check(FunctionAt(both, image.blob) == nullptr, "an undecodable data pointer became a function");
+    Check(FunctionAt(both, image.end) == nullptr, "a data pointer without a return became a function");
+    unsetenv("RX_SEED_POINTERS");
+    unsetenv("RX_SEED_PROLOGUES");
+}
+
 }
 
 int main() {
@@ -319,6 +495,7 @@ int main() {
         CheckSplit(true, OversizedFunctionBytes + 0x1000, 3);
         CheckUnchanged();
         CheckForcedCut();
+        CheckSeeds();
         std::printf("rx_function_discovery_test: ok\n");
         return 0;
     } catch (const std::exception& error) {
