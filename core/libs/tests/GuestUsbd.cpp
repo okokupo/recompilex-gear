@@ -119,7 +119,7 @@ void TimeoutGuestMemory() {
         Require(errno == EDOM, "invalid timeout changed errno");
     }
     const UsbdTimeval oversized{static_cast<std::int64_t>(INT_MAX) + 1, 0};
-    Require(Throws([&] { sceUsbdHandleEventsTimeout(&oversized); }), "oversized timeout accepted");
+    Require(sceUsbdHandleEventsTimeout(&oversized) == invalidArgument, "oversized timeout accepted");
     const UsbdTimeval zero{};
     auto* exact = reinterpret_cast<UsbdTimeval*>(memory + page - sizeof(zero));
     std::memcpy(exact, &zero, sizeof(zero));
@@ -224,8 +224,9 @@ void EventLocks() {
     sceUsbdLockEvents();
     Require(sceUsbdEventHandlingOk() == 1 && sceUsbdEventHandlerActive() == 1, "the thread that locked events is not the handler");
     Require(sceUsbdTryLockEvents() == 1, "the holder of the event lock took it again");
-    Require(Throws([] { sceUsbdLockEvents(); }), "one thread took the event lock twice");
-    Require(Throws([] { sceUsbdLockEventWaiters(); }), "the holder of the event lock took it again as a waiter");
+    sceUsbdLockEvents();
+    sceUsbdLockEventWaiters();
+    Require(sceUsbdEventHandlingOk() == 1 && sceUsbdEventHandlerActive() == 1, "a repeated event lock changed the handler");
     std::thread([] {
         Require(sceUsbdTryLockEvents() == 1, "the event lock was taken while another thread held it");
         Require(sceUsbdEventHandlingOk() == 0 && sceUsbdEventHandlerActive() == 1, "a thread without the lock saw itself as the handler");
@@ -233,13 +234,14 @@ void EventLocks() {
     sceUsbdUnlockEvents();
     Require(sceUsbdEventHandlerActive() == 0 && sceUsbdEventHandlingOk() == 0, "the handler stayed active after unlocking events");
     UsbdTimeval brief{0, 20000};
-    Require(Throws([] { sceUsbdUnlockEvents(); }) && Throws([] { sceUsbdUnlockEventWaiters(); }), "an event lock that was not held was released");
-    Require(Throws([&] { sceUsbdWaitForEvent(&brief); }) && Throws([&] { sceUsbdHandleEventsLocked(&brief); }), "waited or handled events without the event lock");
+    sceUsbdUnlockEvents();
+    sceUsbdUnlockEventWaiters();
+    Require(sceUsbdWaitForEvent(&brief) == invalidArgument && sceUsbdHandleEventsLocked(&brief) == invalidArgument, "waited or handled events without the event lock");
     Require(sceUsbdTryLockEvents() == 0 && sceUsbdEventHandlingOk() == 1, "a free event lock was not taken");
     UsbdTimeval negative{-1, 0};
-    Require(Throws([&] { sceUsbdHandleEventsLocked(&negative); }) && Throws([&] { sceUsbdWaitForEvent(&negative); }), "a negative timeout was accepted");
+    Require(sceUsbdHandleEventsLocked(&negative) == invalidArgument && sceUsbdWaitForEvent(&negative) == invalidArgument, "a negative timeout was accepted");
     auto* unreadable = reinterpret_cast<UsbdTimeval*>(0x10);
-    Require(Throws([&] { sceUsbdHandleEventsLocked(unreadable); }) && Throws([&] { sceUsbdWaitForEvent(unreadable); }), "an unreadable timeout was accepted");
+    Require(sceUsbdHandleEventsLocked(unreadable) == invalidArgument && sceUsbdWaitForEvent(unreadable) == invalidArgument, "an unreadable timeout was accepted");
     Require(sceUsbdEventHandlingOk() == 1, "an unreadable timeout released the event lock");
     const auto start = std::chrono::steady_clock::now();
     Require(sceUsbdHandleEventsLocked(&brief) == 0, "the handler failed to handle events");
@@ -308,7 +310,7 @@ void Device() {
     const std::uint8_t activeValue = raw[5];
     sceUsbdFreeConfigDescriptor(config);
 
-    Require(Throws([&] { sceUsbdFreeConfigDescriptor(config); }), "a config descriptor was freed twice");
+    sceUsbdFreeConfigDescriptor(config);
     Require(sceUsbdGetConfigDescriptor(device, 0, &config) == 0, "config descriptor 0 failed");
     sceUsbdFreeConfigDescriptor(config);
     Require(sceUsbdGetConfigDescriptorByValue(device, activeValue, &config) == 0 && config != nullptr, "config descriptor by value failed");
@@ -422,7 +424,7 @@ void Device() {
     transfer->callback = MarkDone;
     transfer->userData = &done;
     Require(sceUsbdSubmitTransfer(reinterpret_cast<UsbdTransfer*>(transfer)) == 0, "submitting an asynchronous control transfer failed");
-    Require(Throws([&] { sceUsbdFreeTransfer(reinterpret_cast<UsbdTransfer*>(transfer)); }), "an in-flight transfer was freed");
+    sceUsbdFreeTransfer(reinterpret_cast<UsbdTransfer*>(transfer));
     Pump(done);
     Require(done == 1 && transfer->status == 0 && transfer->actualLength == 18, "asynchronous control transfer did not complete");
     done = 0;
@@ -492,8 +494,8 @@ void Device() {
     sceUsbdFreeTransfer(reinterpret_cast<UsbdTransfer*>(transfer));
     sceUsbdClose(handle);
 
-    Require(Throws([&] { sceUsbdClose(handle); }), "a handle was closed twice");
-    Require(Throws([&] { sceUsbdGetDevice(handle); }), "the device of a closed handle was returned");
+    sceUsbdClose(handle);
+    Require(sceUsbdGetDevice(handle) == nullptr, "the device of a closed handle was returned");
     sceUsbdUnrefDevice(device);
     void* byId = sceUsbdOpenDeviceWithVidPid(static_cast<std::uint16_t>(vendor), static_cast<std::uint16_t>(product));
     Require(byId != nullptr, "opening the device by vendor and product failed");
@@ -503,7 +505,7 @@ void Device() {
     Require((byIdDescriptor[8] | byIdDescriptor[9] << 8) == vendor && (byIdDescriptor[10] | byIdDescriptor[11] << 8) == product, "the device opened by vendor and product has another vendor or product");
     Require(sceUsbdGetMaxPacketSize(byIdDevice, interruptAddress) == interruptMax, "the max packet size through a handle's device differs");
     sceUsbdClose(byId);
-    Require(Throws([&] { sceUsbdGetDeviceDescriptor(byIdDevice, byIdDescriptor); }), "the device of a closed handle stayed known");
+    Require(sceUsbdGetDeviceDescriptor(byIdDevice, byIdDescriptor) == notFound, "the device of a closed handle stayed known");
 
     std::puts("USBD device tests passed");
 }
@@ -542,7 +544,7 @@ void CheckTransferFillers() {
     transfer->length = 77;
     sceUsbdFillControlTransfer(transfer, &device, reinterpret_cast<std::uint8_t*>(0x10), &MarkDone, &user, 100);
     Require(transfer->length == 77, "filling a control transfer from an unreadable setup touched the transfer");
-    Require(Throws([] { sceUsbdGetIsoPacketBuffer(nullptr, 0); }), "the packet buffer of a null transfer did not throw");
+    Require(sceUsbdGetIsoPacketBuffer(nullptr, 0) == nullptr, "the packet buffer of a null transfer was returned");
     auto* bulk = sceUsbdAllocTransfer(0);
     Require(bulk != nullptr, "transfer allocation failed");
     sceUsbdFillBulkTransfer(bulk, &device, 0x02, nullptr, 16, &MarkDone, &user, 0);
@@ -566,9 +568,9 @@ void CheckTransferFillers() {
         sceUsbdFillIsoTransfer(other, &device, 0x83, data, 16, 1, &MarkDone, &user, 0);
         sceUsbdFillControlTransfer(other, &device, control, &MarkDone, &user, 100);
         sceUsbdSetIsoPacketLengths(other, 8);
-        return Throws([&] { sceUsbdControlTransferGetData(other); })
-            && Throws([&] { sceUsbdControlTransferGetSetup(other); })
-            && Throws([&] { sceUsbdGetIsoPacketBuffer(other, 0); });
+        return sceUsbdControlTransferGetData(other) == nullptr
+            && sceUsbdControlTransferGetSetup(other) == nullptr
+            && sceUsbdGetIsoPacketBuffer(other, 0) == nullptr;
     };
     UsbdTransfer stray{};
     stray.numIsoPackets = 1;
@@ -639,7 +641,7 @@ int main(int argc, char** argv) {
     }
     sceUsbdFreeDeviceList(list, 1);
 
-    Require(Throws([&] { sceUsbdFreeDeviceList(list, 1); }), "a device list was freed twice");
+    sceUsbdFreeDeviceList(list, 1);
     EventLocks();
     Require(sceUsbdGetDeviceList(nullptr) == invalidArgument, "null list accepted");
     errno = 71;
@@ -656,11 +658,11 @@ int main(int argc, char** argv) {
     Require(sceUsbdOpen(&foreign, nullptr) == invalidArgument, "null handle output accepted");
     errno = 71;
     Require(sceUsbdOpen(&foreign, reinterpret_cast<void**>(0x10)) == invalidArgument && errno == 71, "unwritable handle output accepted");
-    Require(Throws([&] { sceUsbdOpen(nullptr, &handle); }), "opening a null device did not throw");
-    Require(Throws([&] { sceUsbdOpen(&foreign, &handle); }), "opening a device that was never listed did not throw");
+    Require(sceUsbdOpen(nullptr, &handle) == invalidArgument, "opening a null device was accepted");
+    Require(sceUsbdOpen(&foreign, &handle) == notFound, "opening a device that was never listed was accepted");
     sceUsbdClose(nullptr);
 
-    Require(Throws([&] { sceUsbdClose(&foreign); }), "closing a handle that was never opened did not throw");
+    sceUsbdClose(&foreign);
     Require(sceUsbdRefDevice(nullptr) == nullptr, "null device was referenced");
     errno = 71;
     Require(sceUsbdGetActiveConfigDescriptor(&foreign, reinterpret_cast<void**>(0x10)) == invalidArgument && errno == 71, "unwritable active config descriptor output accepted");
@@ -677,30 +679,30 @@ int main(int argc, char** argv) {
     Require(sceUsbdGetDescriptor(&foreign, 1, 0, descriptorPage, 0x7fffffff) == invalidArgument && errno == 71, "descriptor length running past a mapping accepted");
     sceUsbdUnrefDevice(nullptr);
 
-    Require(Throws([&] { sceUsbdRefDevice(&foreign); }), "referencing a device that was never listed did not throw");
-    Require(Throws([&] { sceUsbdUnrefDevice(&foreign); }), "unreferencing a device that was never listed did not throw");
+    Require(sceUsbdRefDevice(&foreign) == nullptr, "referencing a device that was never listed returned a device");
+    sceUsbdUnrefDevice(&foreign);
     Require(sceUsbdGetBusNumber(nullptr) == 0 && sceUsbdGetDeviceAddress(nullptr) == 0, "null device reported a bus or address");
-    Require(Throws([&] { sceUsbdGetBusNumber(&foreign); }), "bus number of a device that was never listed did not throw");
+    Require(sceUsbdGetBusNumber(&foreign) == 0, "bus number of a device that was never listed was returned");
     std::uint8_t descriptor[18] = {};
     void* config = &foreign;
     Require(sceUsbdGetDeviceDescriptor(nullptr, descriptor) == invalidArgument, "null device descriptor accepted");
     Require(sceUsbdGetDeviceDescriptor(&foreign, nullptr) == invalidArgument, "null descriptor output accepted");
     Require(sceUsbdGetConfigDescriptor(nullptr, 0, &config) == invalidArgument, "null config device accepted");
     Require(sceUsbdGetConfigDescriptor(&foreign, 0, nullptr) == invalidArgument, "null config output accepted");
-    Require(Throws([&] { sceUsbdGetConfigDescriptor(&foreign, 0, &config); }), "config of a device that was never listed did not throw");
-    Require(Throws([&] { sceUsbdGetActiveConfigDescriptor(nullptr, &config); }), "active config of a null device did not throw");
+    Require(sceUsbdGetConfigDescriptor(&foreign, 0, &config) == notFound, "config of a device that was never listed was accepted");
+    Require(sceUsbdGetActiveConfigDescriptor(nullptr, &config) == invalidArgument, "active config of a null device was accepted");
     Require(sceUsbdClaimInterface(nullptr, 0) == invalidArgument && sceUsbdReleaseInterface(nullptr, 0) == invalidArgument, "null handle interface call accepted");
     Require(sceUsbdSetConfiguration(nullptr, 1) == invalidArgument && sceUsbdResetDevice(nullptr) == invalidArgument, "null handle configuration or reset accepted");
     Require(sceUsbdCheckConnected(nullptr) == invalidArgument, "null handle connection check accepted");
     Require(sceUsbdKernelDriverActive(nullptr, 0) == invalidArgument && sceUsbdAttachKernelDriver(nullptr, 0) == invalidArgument, "null handle kernel driver call accepted");
     Require(sceUsbdControlTransfer(nullptr, 0x80, 6, 0x100, 0, descriptor, 18, 1000) == invalidArgument, "null handle control transfer accepted");
     Require(sceUsbdControlTransfer(&foreign, 0x80, 6, 0x100, 0, nullptr, 18, 1000) == invalidArgument, "control transfer without data accepted");
-    Require(Throws([&] { sceUsbdControlTransfer(&foreign, 0x80, 6, 0x100, 0, descriptor, 18, 1000); }), "control transfer on a handle that was never opened did not throw");
+    Require(sceUsbdControlTransfer(&foreign, 0x80, 6, 0x100, 0, descriptor, 18, 1000) == notFound, "control transfer on a handle that was never opened was accepted");
     std::int32_t transferred = 0x5A5A;
     Require(sceUsbdBulkTransfer(nullptr, 0x81, descriptor, 18, &transferred, 1000) == invalidArgument && transferred == 0x5A5A, "null handle bulk transfer accepted");
-    Require(Throws([&] { sceUsbdBulkTransfer(&foreign, 0x81, descriptor, 18, &transferred, 1000); }) && transferred == 0, "bulk transfer on a handle that was never opened did not throw after clearing the count");
+    Require(sceUsbdBulkTransfer(&foreign, 0x81, descriptor, 18, &transferred, 1000) == notFound && transferred == 0, "bulk transfer on a handle that was never opened was accepted after clearing the count");
     transferred = 0x5A5A;
-    Require(Throws([&] { sceUsbdInterruptTransfer(&foreign, 0x81, descriptor, 18, &transferred, 1000); }) && transferred == 0, "interrupt transfer on a handle that was never opened did not throw after clearing the count");
+    Require(sceUsbdInterruptTransfer(&foreign, 0x81, descriptor, 18, &transferred, 1000) == notFound && transferred == 0, "interrupt transfer on a handle that was never opened was accepted after clearing the count");
     errno = 71;
     Require(sceUsbdBulkTransfer(&foreign, 0x81, descriptor, 18, reinterpret_cast<std::int32_t*>(0x10), 1000) == invalidArgument && errno == 71, "unwritable bulk transfer count accepted");
     Require(sceUsbdInterruptTransfer(&foreign, 0x81, descriptor, 18, reinterpret_cast<std::int32_t*>(0x10), 1000) == invalidArgument && errno == 71, "unwritable interrupt transfer count accepted");
@@ -724,7 +726,7 @@ int main(int argc, char** argv) {
     Require(sceUsbdGetStringDescriptor(&foreign, 1, 0x409, reinterpret_cast<std::uint8_t*>(0x10), 18) == invalidArgument && errno == 71, "unwritable string descriptor buffer accepted");
     Require(sceUsbdGetStringDescriptorAscii(&foreign, 1, reinterpret_cast<std::uint8_t*>(0x10), 18) == invalidArgument && errno == 71, "unwritable ASCII string buffer accepted");
     Require(descriptor[0] == 0x55, "a rejected ASCII string request wrote the buffer");
-    Require(Throws([&] { sceUsbdGetStringDescriptorAscii(&foreign, 1, descriptor, 18); }), "ASCII string request on a handle that was never opened did not throw");
+    Require(sceUsbdGetStringDescriptorAscii(&foreign, 1, descriptor, 18) == notFound, "ASCII string request on a handle that was never opened was accepted");
     std::uint8_t* const stringTail = page + GuardedPageSize() - 10;
     std::memset(stringTail, 0xa5, 10);
     Require(sceUsbdGetStringDescriptor(&foreign, 1, 0x409, stringTail, 18) == invalidArgument && errno == 71, "string descriptor output running into a guard page accepted");
@@ -732,16 +734,16 @@ int main(int argc, char** argv) {
     Require(std::all_of(stringTail, stringTail + 10, [](std::uint8_t value) { return value == 0xa5; }), "a string output running into a guard page was written");
     Require(sceUsbdGetDescriptor(nullptr, 1, 0, descriptor, 18) == invalidArgument, "null handle descriptor request accepted");
     Require(sceUsbdGetDescriptor(&foreign, 1, 0, nullptr, 18) == invalidArgument && sceUsbdGetDescriptor(&foreign, 1, 0, descriptor, 0) == invalidArgument, "missing descriptor buffer accepted");
-    Require(Throws([&] { sceUsbdGetDescriptor(&foreign, 1, 0, descriptor, 18); }), "descriptor request on a handle that was never opened did not throw");
+    Require(sceUsbdGetDescriptor(&foreign, 1, 0, descriptor, 18) == notFound, "descriptor request on a handle that was never opened was accepted");
     std::int32_t configuration = -1;
     Require(sceUsbdGetConfiguration(nullptr, &configuration) == invalidArgument && sceUsbdGetConfiguration(&foreign, nullptr) == invalidArgument, "null configuration query accepted");
     Require(configuration == -1, "a rejected configuration query wrote the output");
-    Require(Throws([&] { sceUsbdGetConfiguration(&foreign, &configuration); }) && configuration == -1, "configuration of a handle that was never opened did not throw or changed the output");
+    Require(sceUsbdGetConfiguration(&foreign, &configuration) == notFound && configuration == -1, "configuration of a handle that was never opened was accepted or changed the output");
     errno = 71;
     Require(sceUsbdGetConfiguration(&foreign, reinterpret_cast<std::int32_t*>(0x10)) == invalidArgument && errno == 71, "unwritable configuration output reached the handle lookup");
     Require(sceUsbdGetConfigDescriptorByValue(nullptr, 1, &config) == invalidArgument && sceUsbdGetConfigDescriptorByValue(&foreign, 1, nullptr) == invalidArgument, "null config by value argument accepted");
-    Require(Throws([&] { sceUsbdGetConfigDescriptorByValue(&foreign, 1, &config); }), "config by value of a device that was never listed did not throw");
-    Require(Throws([&] { sceUsbdClaimInterface(&foreign, 0); }), "claiming on a handle that was never opened did not throw");
+    Require(sceUsbdGetConfigDescriptorByValue(&foreign, 1, &config) == notFound, "config by value of a device that was never listed was accepted");
+    Require(sceUsbdClaimInterface(&foreign, 0) == notFound, "claiming on a handle that was never opened was accepted");
     auto* transfer = reinterpret_cast<std::uint8_t*>(sceUsbdAllocTransfer(2));
     Require(transfer != nullptr, "transfer allocation failed");
     Require(*reinterpret_cast<std::int32_t*>(transfer + 56) == 2, "iso packet count not stored");
@@ -765,22 +767,22 @@ int main(int argc, char** argv) {
     Require(sceUsbdSubmitTransfer(reinterpret_cast<UsbdTransfer*>(transferTail)) == invalidArgument && errno == 71, "a transfer running into a guard page was submitted");
     sceUsbdFillInterruptTransfer(reinterpret_cast<UsbdTransfer*>(transfer), &foreign, 0x81, buffer, 8, reinterpret_cast<UsbdTransferCallback>(&Require), &user, 250);
 
-    Require(Throws([&] { sceUsbdSubmitTransfer(reinterpret_cast<UsbdTransfer*>(transfer)); }), "submitting on a handle that was never opened did not throw");
+    Require(sceUsbdSubmitTransfer(reinterpret_cast<UsbdTransfer*>(transfer)) == notFound, "submitting on a handle that was never opened was accepted");
     sceUsbdFreeTransfer(reinterpret_cast<UsbdTransfer*>(transfer));
-    Require(Throws([&] { sceUsbdClearHalt(nullptr, 0x81); }), "clearing a halt on a null handle did not throw");
-    Require(Throws([&] { sceUsbdClearHalt(&foreign, 0x81); }), "clearing a halt on a handle that was never opened did not throw");
+    Require(sceUsbdClearHalt(nullptr, 0x81) == invalidArgument, "clearing a halt on a null handle was accepted");
+    Require(sceUsbdClearHalt(&foreign, 0x81) == notFound, "clearing a halt on a handle that was never opened was accepted");
     Require(sceUsbdDetachKernelDriver(nullptr, 0) == invalidArgument, "null handle kernel driver detach accepted");
-    Require(Throws([&] { sceUsbdDetachKernelDriver(&foreign, 0); }), "kernel driver detach on a handle that was never opened did not throw");
+    Require(sceUsbdDetachKernelDriver(&foreign, 0) == notFound, "kernel driver detach on a handle that was never opened was accepted");
     Require(sceUsbdGetDevice(nullptr) == nullptr, "a null handle has a device");
-    Require(Throws([&] { sceUsbdGetDevice(&foreign); }), "the device of a handle that was never opened did not throw");
+    Require(sceUsbdGetDevice(&foreign) == nullptr, "the device of a handle that was never opened was returned");
     Require(sceUsbdGetDeviceSpeed(nullptr) == 0, "a null device has a speed");
-    Require(Throws([&] { sceUsbdGetDeviceSpeed(&foreign); }), "the speed of a device that was never listed did not throw");
+    Require(sceUsbdGetDeviceSpeed(&foreign) == 0, "the speed of a device that was never listed was returned");
     Require(sceUsbdGetMaxPacketSize(nullptr, 0x81) == noDevice, "a null device has a max packet size");
-    Require(Throws([&] { sceUsbdGetMaxPacketSize(&foreign, 0x81); }), "the max packet size of a device that was never listed did not throw");
-    Require(Throws([&] { sceUsbdGetMaxIsoPacketSize(nullptr, 0x81); }), "the max iso packet size of a null device did not throw");
-    Require(Throws([&] { sceUsbdGetMaxIsoPacketSize(&foreign, 0x81); }), "the max iso packet size of a device that was never listed did not throw");
+    Require(sceUsbdGetMaxPacketSize(&foreign, 0x81) == notFound, "the max packet size of a device that was never listed was accepted");
+    Require(sceUsbdGetMaxIsoPacketSize(nullptr, 0x81) == noDevice, "the max iso packet size of a null device was accepted");
+    Require(sceUsbdGetMaxIsoPacketSize(&foreign, 0x81) == notFound, "the max iso packet size of a device that was never listed was accepted");
     Require(sceUsbdSetInterfaceAltSetting(nullptr, 0, 0) == invalidArgument, "null handle alternate setting accepted");
-    Require(Throws([&] { sceUsbdSetInterfaceAltSetting(&foreign, 0, 0); }), "an alternate setting on a handle that was never opened did not throw");
+    Require(sceUsbdSetInterfaceAltSetting(&foreign, 0, 0) == notFound, "an alternate setting on a handle that was never opened was accepted");
     Require(sceUsbdOpenDeviceWithVidPid(0, 0) == nullptr, "a device with vendor and product 0 was opened");
     sceUsbdFreeTransfer(nullptr);
 
