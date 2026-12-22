@@ -1,6 +1,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 #include "DisplayMode.hpp"
 #include "InputProfile.hpp"
@@ -637,7 +638,7 @@ BOOL AttachWindow(UIWindow* window) {
 
 @end
 
-@interface RxLibraryController : UITableViewController
+@interface RxLibraryController : UITableViewController <UIDocumentPickerDelegate>
 @property(nonatomic, copy) NSArray<RxGame*>* games;
 @property(nonatomic, copy) void (^launch)(RxGame* game);
 @end
@@ -708,7 +709,7 @@ BOOL AttachWindow(UIWindow* window) {
 }
 
 - (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section != 0) return 1;
+    if (section != 0) return 2;
     return self.games.count > 0 ? static_cast<NSInteger>(self.games.count) : 1;
 }
 
@@ -724,6 +725,15 @@ BOOL AttachWindow(UIWindow* window) {
 - (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
     if (indexPath.section == 1) {
         UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:@"setting" forIndexPath:indexPath];
+        if (indexPath.row == 1) {
+            UIListContentConfiguration* addGame = [UIListContentConfiguration cellConfiguration];
+            addGame.text = @"添加游戏库文件…";
+            addGame.textProperties.color = AccentColor();
+            cell.contentConfiguration = addGame;
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            cell.backgroundColor = PanelColor();
+            return cell;
+        }
         UIListContentConfiguration* content = [UIListContentConfiguration valueCellConfiguration];
         content.text = @"在游戏中显示诊断浮层";
         cell.contentConfiguration = content;
@@ -747,8 +757,9 @@ BOOL AttachWindow(UIWindow* window) {
     cell.backgroundColor = PanelColor();
     if (self.games.count == 0) {
         content.text = @"还没有游戏";
-        content.secondaryText = LiveContainerTweaks() ? @"用 RxProbe 在 LiveContainer 里转换一个游戏，然后在 LiveContainer 的 app 列表里重新打开 RecompileX。"
-                                                     : @"用 RxProbe 转换一个游戏，然后安装它生成的 RecompileX IPA。";
+        NSString* tweaks = LiveContainerTweaks();
+        content.secondaryText = tweaks ? [NSString stringWithFormat:@"用 RxProbe 在 LiveContainer 里转换一个游戏，然后在 LiveContainer 的 app 列表里重新打开 RecompileX。\n游戏库文件夹：%@", tweaks]
+                                       : @"用 RxProbe 转换一个游戏，然后安装它生成的 RecompileX IPA。\n游戏库文件夹：没找到，请用下方的「添加游戏库文件…」。";
         content.image = [UIImage systemImageNamed:@"square.stack.3d.up"];
         content.imageProperties.tintColor = SilverColor();
         cell.contentConfiguration = content;
@@ -771,6 +782,12 @@ BOOL AttachWindow(UIWindow* window) {
 
 - (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == 1 && indexPath.row == 1) {
+        UIDocumentPickerViewController* picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeData] asCopy:NO];
+        picker.delegate = self;
+        [self presentViewController:picker animated:YES completion:nil];
+        return;
+    }
     if (indexPath.section != 0 || self.games.count == 0) return;
     RxGame* game = self.games[static_cast<NSUInteger>(indexPath.row)];
     if (game.data == nil) {
@@ -782,6 +799,73 @@ BOOL AttachWindow(UIWindow* window) {
         return;
     }
     if (self.launch) self.launch(game);
+}
+
+- (void)documentPicker:(UIDocumentPickerViewController*)controller didPickDocumentsAtURLs:(NSArray<NSURL*>*)urls {
+    [self importLibraryAtURL:urls.firstObject];
+}
+
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController*)controller {
+    (void)controller;
+}
+
+- (void)showImportMessage:(NSString*)message {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"添加游戏库文件" message:message preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+    });
+}
+
+- (void)importLibraryAtURL:(NSURL*)url {
+    if (url == nil) return;
+    NSString* name = url.lastPathComponent;
+    if ([name hasPrefix:FileGamePrefix]) name = [name substringFromIndex:FileGamePrefix.length];
+    else if ([name hasPrefix:@"Game-"]) name = [name substringFromIndex:5];
+    for (NSString* suffix in @[FileGameSuffix, @".dylib", @".disabled"]) {
+        if (![name hasSuffix:suffix]) continue;
+        name = [name substringToIndex:name.length - suffix.length];
+        break;
+    }
+    if (!ValidTitleId(name)) {
+        [self showImportMessage:@"无法从这个文件名认出游戏。请把文件改名为「游戏ID.dylib」（例如 PPSA23372.dylib）再选一次。"];
+        return;
+    }
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSFileManager* files = [NSFileManager defaultManager];
+        NSString* target = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:[NSString stringWithFormat:@"Game-%@.dylib", name]];
+        NSString* staging = [target stringByAppendingString:@".part"];
+        NSString* metadata = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:[NSString stringWithFormat:@"RxGame-%@.json", name]];
+        NSString* message = nil;
+        @autoreleasepool {
+            [files removeItemAtPath:staging error:nil];
+            NSError* error = nil;
+            const BOOL accessed = [url startAccessingSecurityScopedResource];
+            BOOL done = [files copyItemAtPath:url.path toPath:staging error:&error];
+            if (accessed) [url stopAccessingSecurityScopedResource];
+            if (done) {
+                [files removeItemAtPath:target error:nil];
+                done = [files moveItemAtPath:staging toPath:target error:&error];
+            }
+            if (done) {
+                NSDictionary* json = @{@"titleId": name, @"title": name, @"library": target.lastPathComponent};
+                NSData* data = [NSJSONSerialization dataWithJSONObject:json options:0 error:nil];
+                done = [data writeToFile:metadata atomically:YES];
+                if (!done) error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnknownError userInfo:@{NSLocalizedDescriptionKey: @"无法写入标题信息文件"}];
+            }
+            if (!done) {
+                [files removeItemAtPath:staging error:nil];
+                message = [NSString stringWithFormat:@"没有添加成功：%@", error.localizedDescription ?: @"未知错误"];
+            } else {
+                message = [NSString stringWithFormat:@"已添加 %@。\n第一次使用要先签名：回到 LiveContainer，在 App 列表打开 RecompileX 的设置，点「强制重新签名」，等它转完，再从列表重新打开 RecompileX。", name];
+            }
+        }
+        Report([NSString stringWithFormat:@"import Game-%@.dylib: %@", name, message]);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self reload];
+            [self showImportMessage:message];
+        });
+    });
 }
 
 - (UISwipeActionsConfiguration*)tableView:(UITableView*)tableView trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath*)indexPath {
@@ -2076,6 +2160,8 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
         NSString* reason = [NSString stringWithUTF8String:dlerror() ?: "未知错误"];
         if (game.file)
             reason = [reason stringByAppendingString:@"\n\n这个游戏是以文件方式添加的，尚未签名。请在 LiveContainer 的 Tweaks 标签页点右上角的签名按钮，不要打开该游戏的开关，然后关闭 RecompileX，再从 LiveContainer 的 app 列表重新打开。"];
+        else
+            reason = [reason stringByAppendingString:@"\n\n如果原因里提到签名（code signature），请在 LiveContainer 里打开 RecompileX 的设置，点「强制重新签名」，然后重新打开 RecompileX。"];
         [self report:[NSString stringWithFormat:@"无法加载游戏程序库：%@", reason]];
         return;
     }
