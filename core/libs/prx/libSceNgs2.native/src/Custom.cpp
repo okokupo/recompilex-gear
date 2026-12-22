@@ -149,15 +149,15 @@ int Ngs2CheckCustomRack(std::uint32_t rackId, const Ngs2CustomRackOption& option
         }
         if (option.state_size < SCE_NGS2_CUSTOM_SUBMIXER_MIN_STATE_SIZE) return SCE_NGS2_ERROR_INVALID_STATE_SIZE;
     }
-    if (option.num_modules > SCE_NGS2_CUSTOM_MAX_MODULES || option.rack_option.max_ports > SCE_NGS2_CUSTOM_MAX_PORTS) APS5_INVALID_ARG_EX;
+    if (option.num_modules > SCE_NGS2_CUSTOM_MAX_MODULES || option.rack_option.max_ports > SCE_NGS2_CUSTOM_MAX_PORTS) { APS5_LOG_ERR("%s: %s", __func__, "if (option.num_modules > SCE_NGS2_CUSTOM_MAX_MODULES || option.rack_option.max_ports > SCE_NGS2_CUSTOM_MAX_PORTS)"); return SCE_NGS2_ERROR_INVALID_PARAM_ID; }
     if (rackId == SCE_NGS2_RACK_ID_CUSTOM_MASTERING && option.num_modules != 0) return CheckMasteringModules(option);
     for (std::uint32_t m = 0; m < option.num_modules; m++) {
         const auto& info = option.module[m];
         if (info.module_id == SCE_NGS2_CUSTOM_MODULE_ID_USER_FX2) {
-            if (info.option == nullptr || info.option->size != sizeof(Ngs2CustomUserFx2ModuleOption)) APS5_INVALID_ARG_EX;
-            if (reinterpret_cast<const Ngs2CustomUserFx2ModuleOption*>(info.option)->process_handler == nullptr) APS5_INVALID_ARG_EX;
+            if (info.option == nullptr || info.option->size != sizeof(Ngs2CustomUserFx2ModuleOption)) { APS5_LOG_ERR("%s: %s", __func__, "if (info.option == nullptr || info.option->size != sizeof(Ngs2CustomUserFx2ModuleOption))"); return SCE_NGS2_ERROR_INVALID_PARAM_ID; }
+            if (reinterpret_cast<const Ngs2CustomUserFx2ModuleOption*>(info.option)->process_handler == nullptr) { APS5_LOG_ERR("%s: %s", __func__, "if (reinterpret_cast<const Ngs2CustomUserFx2ModuleOption*>(info.option)->process_handler == nullptr)"); return SCE_NGS2_ERROR_INVALID_PARAM_ID; }
         } else if (info.module_id == SCE_NGS2_CUSTOM_MODULE_ID_FILTER) {
-            if (info.option != nullptr || info.state_size != 0 || info.state_offset != 0) APS5_INVALID_ARG_EX;
+            if (info.option != nullptr || info.state_size != 0 || info.state_offset != 0) { APS5_LOG_ERR("%s: %s", __func__, "if (info.option != nullptr || info.state_size != 0 || info.state_offset != 0)"); return SCE_NGS2_ERROR_INVALID_PARAM_ID; }
         } else if (info.module_id == SCE_NGS2_CUSTOM_MODULE_ID_USER_FX) {
             if (rackId != SCE_NGS2_RACK_ID_CUSTOM_SUBMIXER && rackId != SCE_NGS2_RACK_ID_CUSTOM_SAMPLER) {
                 APS5_LOG_ERR("%s", std::string("NGS2: the custom UserFx module on this rack is not implemented").c_str());
@@ -213,7 +213,7 @@ int Ngs2CheckCustomRack(std::uint32_t rackId, const Ngs2CustomRackOption& option
         if (name != nullptr) { APS5_LOG_ERR("%s", std::string(std::string("NGS2: the custom ") + name + " module is not implemented").c_str()); return SCE_NGS2_ERROR_INVALID_PARAM_ID; }
     }
     for (std::uint32_t p = 0; p < option.rack_option.max_ports; p++) {
-        if (option.port[p].source_buffer_id >= option.num_buffers) APS5_INVALID_ARG_EX;
+        if (option.port[p].source_buffer_id >= option.num_buffers) Ngs2Reject(std::string(__func__) + ": " + "if (option.port[p].source_buffer_id >= option.num_buffers)", SCE_NGS2_ERROR_INVALID_BUFFER_INDEX);
     }
     return SCE_NGS2_OK;
 }
@@ -339,7 +339,7 @@ void Ngs2ResetUserFx2(Ngs2Voice& voice) {
 static void SetupCustomSubmixer(Ngs2Voice& voice, const Ngs2CustomSubmixerVoiceSetupParam& setup) {
     if (setup.flags != 0) Ngs2Reject("NGS2: custom submixer setup flags are not implemented", SCE_NGS2_ERROR_INVALID_PARAM_ID);
     if (setup.num_input_channels != setup.num_output_channels) Ngs2Reject("NGS2: custom submixer channel conversion is not implemented", SCE_NGS2_ERROR_INVALID_NUM_CHANNELS);
-    if (setup.num_input_channels == 0 || setup.num_input_channels > voice.rack->maxChannels || setup.num_input_channels > NGS2_MAX_CHANNELS) APS5_INVALID_ARG_EX;
+    if (setup.num_input_channels == 0 || setup.num_input_channels > voice.rack->maxChannels || setup.num_input_channels > NGS2_MAX_CHANNELS) Ngs2Reject(std::string(__func__) + ": " + "if (setup.num_input_channels == 0 || setup.num_input_channels > voice.rack->maxChannels || setup.num_input_channels > NGS2_MAX_CHANNELS)", SCE_NGS2_ERROR_INVALID_NUM_CHANNELS);
     if (Ngs2HasPitchShift(voice)) voice.ResetSetup();
     else {
         Ngs2ResetUserFx2(voice);
@@ -351,11 +351,11 @@ static void SetupCustomSubmixer(Ngs2Voice& voice, const Ngs2CustomSubmixerVoiceS
 }
 
 static void SetUserFxParam(Ngs2Voice& voice, std::uint32_t index, const Ngs2CustomVoiceUserFx2Param& param) {
-    if (index >= voice.userFx.size()) APS5_INVALID_ARG_EX;
+    if (index >= voice.userFx.size()) Ngs2Reject(std::string(__func__) + ": " + "if (index >= voice.userFx.size())", SCE_NGS2_ERROR_INVALID_PARAM_ID);
     const auto& module = voice.rack->userFx[index];
     if (module.control_handler != nullptr) throw std::runtime_error("NGS2: UserFx2 control handlers require immediate dispatch");
     auto& fx = voice.userFx[index];
-    if (param.data_size != fx.param.size() || (param.data == nullptr && param.data_size != 0)) APS5_INVALID_ARG_EX;
+    if (param.data_size != fx.param.size() || (param.data == nullptr && param.data_size != 0)) Ngs2Reject(std::string(__func__) + ": " + "if (param.data_size != fx.param.size() || (param.data == nullptr && param.data_size != 0))", SCE_NGS2_ERROR_INVALID_PARAM_ID);
     if (param.data_size != 0) std::memcpy(fx.param.data(), param.data, param.data_size);
     fx.controlParam = fx.param;
     fx.configured = true;
@@ -364,9 +364,9 @@ static void SetUserFxParam(Ngs2Voice& voice, std::uint32_t index, const Ngs2Cust
 }
 
 static void SetCustomUserFxParam(Ngs2Voice& voice, std::uint32_t index, const Ngs2CustomVoiceUserFxParam& param) {
-    if (index >= voice.customUserFx.size()) APS5_INVALID_ARG_EX;
+    if (index >= voice.customUserFx.size()) Ngs2Reject(std::string(__func__) + ": " + "if (index >= voice.customUserFx.size())", SCE_NGS2_ERROR_INVALID_PARAM_ID);
     if (index >= voice.rack->customModuleIds.size() || voice.rack->customModuleIds[index] != SCE_NGS2_CUSTOM_MODULE_ID_USER_FX) {
-        APS5_INVALID_ARG_EX;
+        Ngs2Reject(std::string(__func__) + ": invalid argument", SCE_NGS2_ERROR_INVALID_PARAM_ID);
     }
     auto& fx = voice.customUserFx[index];
     fx.handler = param.handler;
@@ -713,13 +713,13 @@ Ngs2ConvolutionControl Ngs2CaptureConvolutionControl(const Ngs2Voice& voice, con
     const auto& convolution = reinterpret_cast<const Ngs2CustomVoiceConvolutionParam&>(param);
     constexpr std::uint32_t MaxImpulseSamples = 16u * 48000u;
     if (convolution.ir_length > MaxImpulseSamples) NotImplemented_nid_no_patch(__func__);
-    if (!std::isfinite(convolution.wet_level) || !std::isfinite(convolution.dry_level)) APS5_INVALID_ARG_EX;
+    if (!std::isfinite(convolution.wet_level) || !std::isfinite(convolution.dry_level)) Ngs2Reject(std::string(__func__) + ": " + "if (!std::isfinite(convolution.wet_level) || !std::isfinite(convolution.dry_level))", SCE_NGS2_ERROR_INVALID_PARAM_ID);
     Ngs2ConvolutionControl control{index, convolution.wet_level, convolution.dry_level, {}};
     if (convolution.impulse_response != nullptr && convolution.ir_length > 0) {
         const std::size_t bytes = convolution.ir_length * sizeof(float);
-        if (!GuestReadable_nid_no_patch(convolution.impulse_response, bytes)) APS5_INVALID_ARG_EX;
+        if (!GuestReadable_nid_no_patch(convolution.impulse_response, bytes)) Ngs2Reject(std::string(__func__) + ": " + "if (!GuestReadable_nid_no_patch(convolution.impulse_response, bytes))", SCE_NGS2_ERROR_INVALID_OUT_ADDRESS);
         control.impulse.resize(convolution.ir_length);
-        if (!GuestCopyIn_nid_no_patch(control.impulse.data(), convolution.impulse_response, bytes)) APS5_INVALID_ARG_EX;
+        if (!GuestCopyIn_nid_no_patch(control.impulse.data(), convolution.impulse_response, bytes)) Ngs2Reject(std::string(__func__) + ": " + "if (!GuestCopyIn_nid_no_patch(control.impulse.data(), convolution.impulse_response, bytes))", SCE_NGS2_ERROR_INVALID_OUT_ADDRESS);
     }
     return control;
 }
@@ -741,8 +741,8 @@ const Ngs2CustomVoiceDelayParam& Ngs2CheckDelayControl(const Ngs2Voice& voice, c
     }
     if (param.size < sizeof(Ngs2CustomVoiceDelayParam)) throw Ngs2ReturnCode{SCE_NGS2_ERROR_INVALID_VOICE_CONTROL_SIZE};
     const auto& value = reinterpret_cast<const Ngs2CustomVoiceDelayParam&>(param);
-    if (value.tap_index >= voice.customDelay[index].maxTaps || value.tap_index >= 8) APS5_INVALID_ARG_EX;
-    if (!std::isfinite(value.delay_ms) || !std::isfinite(value.feedback) || !std::isfinite(value.wet_level) || !std::isfinite(value.dry_level)) APS5_INVALID_ARG_EX;
+    if (value.tap_index >= voice.customDelay[index].maxTaps || value.tap_index >= 8) Ngs2Reject(std::string(__func__) + ": " + "if (value.tap_index >= voice.customDelay[index].maxTaps || value.tap_index >= 8)", SCE_NGS2_ERROR_INVALID_DELAY_MAX_TAPS);
+    if (!std::isfinite(value.delay_ms) || !std::isfinite(value.feedback) || !std::isfinite(value.wet_level) || !std::isfinite(value.dry_level)) Ngs2Reject(std::string(__func__) + ": " + "if (!std::isfinite(value.delay_ms) || !std::isfinite(value.feedback) || !std::isfinite(value.wet_level) || !std::isfinite(value.dry_level))", SCE_NGS2_ERROR_INVALID_PARAM_ID);
     return value;
 }
 
@@ -754,7 +754,7 @@ void Ngs2ApplyCustomParam(Ngs2Voice& voice, const Ngs2VoiceParamHeader& param) {
     }
     if ((param.id & ~0xffu) == SCE_NGS2_CUSTOM_VOICE_PARAM_PITCH_SHIFT) {
         const auto index = param.id & 0x1fu;
-        if (index >= voice.customPitchShift.size() || voice.rack->customModuleIds[index] != SCE_NGS2_CUSTOM_MODULE_ID_PITCH_SHIFT) APS5_INVALID_ARG_EX;
+        if (index >= voice.customPitchShift.size() || voice.rack->customModuleIds[index] != SCE_NGS2_CUSTOM_MODULE_ID_PITCH_SHIFT) Ngs2Reject(std::string(__func__) + ": " + "if (index >= voice.customPitchShift.size() || voice.rack->customModuleIds[index] != SCE_NGS2_CUSTOM_MODULE_ID_PITCH_SHIFT)", SCE_NGS2_ERROR_INVALID_PARAM_ID);
         const auto& pitch = ParamAs<Ngs2CustomVoicePitchShiftParam>(param);
         auto& state = voice.customPitchShift[index];
         state.ratio = exp2f_nid_postfix(static_cast<float>(std::clamp(pitch.cents, -1200, 1200)) / 1200.0f);
@@ -809,7 +809,7 @@ void Ngs2ApplyCustomParam(Ngs2Voice& voice, const Ngs2VoiceParamHeader& param) {
         const auto index = param.id & 0x1f;
         const auto& modules = voice.rack->customModuleIds;
         if (index >= modules.size()) throw Ngs2ReturnCode{SCE_NGS2_ERROR_PS4_INVALID_VOICE_CONTROL_ID};
-        if (modules[index] != SCE_NGS2_CUSTOM_MODULE_ID_FILTER) APS5_INVALID_ARG_EX;
+        if (modules[index] != SCE_NGS2_CUSTOM_MODULE_ID_FILTER) Ngs2Reject(std::string(__func__) + ": " + "if (modules[index] != SCE_NGS2_CUSTOM_MODULE_ID_FILTER)", SCE_NGS2_ERROR_INVALID_PARAM_ID);
         Ngs2SamplerVoiceFilterParam filter{};
         filter.header = {sizeof(filter), 0, param.id};
         filter.index = index;
@@ -876,7 +876,7 @@ void Ngs2ApplyCustomParam(Ngs2Voice& voice, const Ngs2VoiceParamHeader& param) {
             Ngs2Reject("NGS2: voice param " + Ngs2Hex(param.id) + " belongs to another rack", SCE_NGS2_ERROR_INVALID_PARAM_ID);
         }
         const auto index = param.id & 0x1f;
-        if (index >= voice.customReverb.size() || !voice.customReverb[index]) APS5_INVALID_ARG_EX;
+        if (index >= voice.customReverb.size() || !voice.customReverb[index]) Ngs2Reject(std::string(__func__) + ": " + "if (index >= voice.customReverb.size() || !voice.customReverb[index])", SCE_NGS2_ERROR_INVALID_PARAM_ID);
         Ngs2SetCustomReverbParams(voice.customReverb[index], ParamAs<Ngs2ReverbVoiceI3DL2Param>(param).i3dl2);
         return;
     }

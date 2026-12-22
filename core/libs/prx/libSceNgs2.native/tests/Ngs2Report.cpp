@@ -25,7 +25,7 @@ void APS5_VABI Counted(const Ngs2ReportDataHeader*, std::uintptr_t) {
 
 int main() {
     Ngs2Handle handle = 0x1234;
-    Require(Throws([&] { sceNgs2ReportRegisterHandler(5, nullptr, 0, &handle); }));
+    Require(sceNgs2ReportRegisterHandler(5, nullptr, 0, &handle) == SCE_NGS2_ERROR_INVALID_OUT_ADDRESS);
     Require(handle == 0x1234);
     Require(sceNgs2ReportRegisterHandler(5, Counted, 0, nullptr) == SCE_NGS2_ERROR_INVALID_OUT_ADDRESS);
     errno = 71;

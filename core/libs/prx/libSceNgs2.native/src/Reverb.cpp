@@ -449,7 +449,7 @@ static bool ProcessReverb(const std::vector<float>& source, std::vector<float>& 
 static void SetReverbParams(Ngs2Reverb& reverb, const Ngs2ReverbI3DL2Param& params) {
     if (std::isnan(params.wet) || std::isnan(params.dry) || std::isnan(params.decay_time) || std::isnan(params.decay_hf_ratio) || std::isnan(params.reflections_delay) ||
         std::isnan(params.reverb_delay) || std::isnan(params.diffusion) || std::isnan(params.density) || std::isnan(params.hf_reference)) {
-        APS5_INVALID_ARG_EX;
+        Ngs2Reject(std::string(__func__) + ": invalid argument", SCE_NGS2_ERROR_INVALID_REVERB_OPTION);
     }
     if (!reverb) reverb.reset(new Ngs2ReverbState{});
     auto& stored = reverb->params;
