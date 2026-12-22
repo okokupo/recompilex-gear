@@ -413,7 +413,7 @@ bool MetalFxUpscaler::Submit(std::uint64_t readyValue, std::uint64_t doneValue) 
                 const std::shared_ptr<Completion> completion = std::make_shared<Completion>();
                 [options addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
                     std::lock_guard<std::mutex> lock(completion->mutex);
-                    completion->gpuEnd = feedback.gpuEndTime;
+                    completion->gpuEnd = feedback.GPUEndTime;
                     completion->error = feedback.error;
                     completion->finished = true;
                     completion->changed.notify_all();
@@ -472,7 +472,7 @@ bool MetalFxUpscaler::Submit(std::uint64_t readyValue, std::uint64_t doneValue) 
                 [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> buffer) {
                     std::lock_guard<std::mutex> lock(completion->mutex);
                     completion->status = static_cast<long>(buffer.status);
-                    completion->gpuEnd = buffer.gpuEndTime;
+                    completion->gpuEnd = buffer.GPUEndTime;
                     completion->error = buffer.error;
                     completion->finished = true;
                     completion->changed.notify_all();
