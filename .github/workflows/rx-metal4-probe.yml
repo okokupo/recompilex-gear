@@ -5,13 +5,22 @@ on:
     branches:
       - 'metal4/**'
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub-hosted macOS runner"
+        type: choice
+        options:
+          - macos-26
+          - macos-26-intel
+        default: macos-26
+        required: true
 
 permissions:
   contents: read
 
 jobs:
   rx-metal4-probe:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 25
     defaults:
       run:
