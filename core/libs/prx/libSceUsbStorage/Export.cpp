@@ -243,16 +243,29 @@ std::filesystem::path HostName(std::string_view name) {
     return std::filesystem::path(std::u8string(name.begin(), name.end()));
 }
 
-std::vector<std::string> DirectoryNames(const char* directory, const char* function) {
+std::vector<std::string> DirectoryNames(const char* directory, const char* function, bool* valid = nullptr) {
     std::vector<std::string> names;
+    if (valid) *valid = true;
     if (directory == nullptr) return names;
     std::string_view text(directory);
-    if (text.find('\\') != std::string_view::npos) throw std::runtime_error(std::string(function) + ": a directory with a backslash is not implemented");
+    if (text.find('\\') != std::string_view::npos) {
+        APS5_LOG_ERR("%s: rejected a directory with a backslash", function);
+        if (valid) *valid = false;
+        return names;
+    }
     while (!text.empty()) {
         const auto separator = text.find('/');
         const auto name = text.substr(0, separator);
-        if (name == "." || name == "..") throw std::runtime_error(std::string(function) + ": a directory with . or .. components is not implemented");
-        if (HostName(name).has_root_path()) throw std::runtime_error(std::string(function) + ": a directory with a root name is not implemented");
+        if (name == "." || name == "..") {
+            APS5_LOG_ERR("%s: rejected a directory with . or .. components", function);
+            if (valid) *valid = false;
+            return names;
+        }
+        if (HostName(name).has_root_path()) {
+            APS5_LOG_ERR("%s: rejected a directory with a root name", function);
+            if (valid) *valid = false;
+            return names;
+        }
         if (!name.empty()) names.emplace_back(name);
         if (separator == std::string_view::npos) break;
         text.remove_prefix(separator + 1);
@@ -275,16 +288,24 @@ std::string CanonicalDirectory(const char* directory, const char* function) {
     return joined;
 }
 
-Map MapDirectory(Device& device, std::uint32_t slot, const char* directory, const char* function) {
-    const auto names = DirectoryNames(directory, function);
+Map MapDirectory(Device& device, std::uint32_t slot, const char* directory, const char* function, bool* mapped) {
+    *mapped = true;
+    const auto names = DirectoryNames(directory, function, mapped);
+    if (!*mapped) return {};
     auto path = MountPoint(slot);
     for (const auto& name : names) path += "/" + name;
     const auto host = HostDirectory(device, names);
     std::error_code error;
     if (!std::filesystem::is_directory(host, error)) {
-        throw std::runtime_error(std::string(function) + ": mapping a directory the device does not hold is not implemented");
+        APS5_LOG_ERR("%s: rejected, the device does not hold the directory", function);
+        *mapped = false;
+        return {};
     }
-    if (path.size() >= UsbStorage::MountPointSize) throw std::runtime_error(std::string(function) + ": a mount point longer than 127 bytes is not implemented");
+    if (path.size() >= UsbStorage::MountPointSize) {
+        APS5_LOG_ERR("%s: rejected, the mount point is longer than 127 bytes", function);
+        *mapped = false;
+        return {};
+    }
     std::string canonical;
     for (const auto& name : names) {
         if (!canonical.empty()) canonical += '/';
@@ -293,7 +314,9 @@ Map MapDirectory(Device& device, std::uint32_t slot, const char* directory, cons
     for (const auto& map : device.maps) {
         std::error_code compared;
         if (map.directory == canonical || std::filesystem::equivalent(host, HostDirectory(device, DirectoryNames(map.directory.c_str(), function)), compared)) {
-            throw std::runtime_error(std::string(function) + ": mapping a mapped directory again is not implemented");
+            APS5_LOG_ERR("%s: rejected, the directory is already mapped", function);
+            *mapped = false;
+            return {};
         }
     }
     device.maps.push_back({canonical, path});
@@ -306,11 +329,17 @@ std::int32_t RegisterMapCallback(std::vector<MapRegistration>& registrations, st
     const std::string canonical = CanonicalDirectory(directory, function);
     auto& service = State();
     std::lock_guard lock(service.mutex);
-    if (!service.initialized) throw std::runtime_error(std::string(function) + ": registering before sceUsbStorageInit is not implemented");
+    if (!service.initialized) {
+        APS5_LOG_ERR("%s: rejected, sceUsbStorageInit has not run", function);
+        return UsbStorage::InvalidArgument;
+    }
     const auto existing = std::find_if(registrations.begin(), registrations.end(), [&](const auto& registration) {
         return registration.device == device && registration.directory == canonical && registration.callback == callback;
     });
-    if (existing != registrations.end()) throw std::runtime_error(std::string(function) + ": registering a registered callback again is not implemented");
+    if (existing != registrations.end()) {
+        APS5_LOG_ERR("%s: rejected, the callback is already registered", function);
+        return UsbStorage::InvalidArgument;
+    }
     registrations.push_back({device, canonical, callback, arg});
     return 0;
 }
@@ -337,7 +366,10 @@ bool WriteMountPoint(char* mountPoint, const std::string& path) {
 }
 
 std::uint64_t CopyString(char (&destination)[256], const std::string& text, const char* function) {
-    if (text.size() >= sizeof(destination)) throw std::runtime_error(std::string(function) + ": a device string longer than 255 bytes is not implemented");
+    if (text.size() >= sizeof(destination)) {
+        APS5_LOG_ERR("%s: a device string longer than 255 bytes is truncated to empty", function);
+        return 0;
+    }
     std::memcpy(destination, text.data(), text.size());
     return text.size();
 }
@@ -555,16 +587,24 @@ std::int32_t APS5_VABI sceUsbStorageGetMountPointOfShellCore(std::uint32_t devic
 }
 
 bool APS5_VABI sceUsbStorageIsExist(std::uint32_t device, const char* directory, std::uint8_t* exists) {
-    if (exists == nullptr) throw std::runtime_error("sceUsbStorageIsExist: a null output is not implemented");
+    if (exists == nullptr) {
+        APS5_LOG_CHARS_ERR("sceUsbStorageIsExist: rejected a null output");
+        return false;
+    }
     auto& service = State();
     std::lock_guard lock(service.mutex);
     const auto* found = Find(service, device);
     std::error_code error;
-    const std::uint8_t local = found != nullptr && std::filesystem::is_directory(HostDirectory(*found, DirectoryNames(directory, __func__)), error) ? 1 : 0;
+    bool valid = true;
+    const auto names = found != nullptr ? DirectoryNames(directory, __func__, &valid) : std::vector<std::string>{};
+    const std::uint8_t local = found != nullptr && valid && std::filesystem::is_directory(HostDirectory(*found, names), error) ? 1 : 0;
     const int savedErrno = errno;
     const bool copied = GuestCopyOut_nid_no_patch(exists, &local, sizeof(local));
     errno = savedErrno;
-    if (!copied) throw std::runtime_error("sceUsbStorageIsExist: an unwritable output is not implemented");
+    if (!copied) {
+        APS5_LOG_CHARS_ERR("sceUsbStorageIsExist: rejected an unwritable output");
+        return false;
+    }
     return true;
 }
 
@@ -579,8 +619,13 @@ std::int32_t APS5_VABI sceUsbStorageRequestMap(std::uint32_t device, const char*
         if (found == nullptr) {
             return UsbStorage::DeviceNotFound;
         }
-        if (flags != 0 || volumeSize != 0) throw std::runtime_error("sceUsbStorageRequestMap: nonzero flags or a volume size are not implemented");
-        map = MapDirectory(*found, device, directory, __func__);
+        if (flags != 0 || volumeSize != 0) {
+            APS5_LOG_CHARS_ERR("sceUsbStorageRequestMap: rejected nonzero flags or a volume size");
+            return UsbStorage::InvalidArgument;
+        }
+        bool mapped = true;
+        map = MapDirectory(*found, device, directory, __func__, &mapped);
+        if (!mapped) return UsbStorage::InvalidArgument;
         const std::uint64_t id = 0;
         if (!WriteMountPoint(mountPoint, map.path) || (mountId != nullptr && !CopyOut(mountId, &id, sizeof(id)))) {
             found->maps.pop_back();
@@ -637,12 +682,21 @@ std::int32_t APS5_VABI sceUsbStorageGetdentsOpen(std::uint32_t device, std::int3
     for (std::filesystem::directory_iterator entry(found->volume.root, error), end; !error && entry != end; entry.increment(error)) {
         const auto name = entry->path().filename().u8string();
         if (name.empty() || name.front() == u8'.') continue;
-        if (name.size() > NameLimit) throw std::runtime_error("sceUsbStorageGetdentsOpen: a name longer than 255 bytes is not implemented");
+        if (name.size() > NameLimit) {
+            APS5_LOG_CHARS_ERR("sceUsbStorageGetdentsOpen: rejected, an entry name is longer than 255 bytes");
+            return UsbStorage::NotSupported;
+        }
         std::error_code typeError;
         scan.entries.push_back({std::string(name.begin(), name.end()), entry->is_directory(typeError)});
     }
-    if (error) throw std::runtime_error("sceUsbStorageGetdentsOpen: listing the device failed: " + error.message());
-    if (service.nextDescriptor == std::numeric_limits<std::int32_t>::max()) throw std::runtime_error("sceUsbStorageGetdentsOpen: the descriptor numbers are exhausted");
+    if (error) {
+        APS5_LOG_ERR("sceUsbStorageGetdentsOpen: listing the device failed: %s", error.message().c_str());
+        return UsbStorage::NotSupported;
+    }
+    if (service.nextDescriptor == std::numeric_limits<std::int32_t>::max()) {
+        APS5_LOG_CHARS_ERR("sceUsbStorageGetdentsOpen: rejected, the descriptor numbers are exhausted");
+        return UsbStorage::NotSupported;
+    }
     const auto descriptor = service.nextDescriptor;
     const auto size = GetdentsBufferSize;
     if (!CopyOut(fd, &descriptor, sizeof(descriptor)) || !CopyOut(bufferSize, &size, sizeof(size))) {
@@ -687,7 +741,8 @@ std::int32_t APS5_VABI sceUsbStorageGetdentsRead(std::int32_t fd, void* buffer, 
         ++scan.next;
     }
     if (written == 0 && scan.next < scan.entries.size()) {
-        throw std::runtime_error("sceUsbStorageGetdentsRead: a buffer smaller than the next entry is not implemented");
+        APS5_LOG_CHARS_ERR("sceUsbStorageGetdentsRead: rejected a buffer smaller than the next entry");
+        return UsbStorage::InvalidArgument;
     }
     if (!CopyOut(bytesRead, &written, sizeof(written))) {
         return UsbStorage::InvalidArgument;
@@ -721,8 +776,13 @@ std::int32_t APS5_VABI sceUsbStorageRequestMapWSB(std::uint32_t device, const ch
         if (found == nullptr) {
             return UsbStorage::DeviceNotFound;
         }
-        if (flags != 0 || unknown != 0) throw std::runtime_error("sceUsbStorageRequestMapWSB: nonzero flags or a nonzero fourth argument are not implemented");
-        map = MapDirectory(*found, device, subpath, __func__);
+        if (flags != 0 || unknown != 0) {
+            APS5_LOG_CHARS_ERR("sceUsbStorageRequestMapWSB: rejected nonzero flags or a nonzero fourth argument");
+            return UsbStorage::InvalidArgument;
+        }
+        bool mapped = true;
+        map = MapDirectory(*found, device, subpath, __func__, &mapped);
+        if (!mapped) return UsbStorage::InvalidArgument;
         const std::int32_t mapped = 0;
         if (!WriteMountPoint(mountPath, map.path) || (status != nullptr && !CopyOut(status, &mapped, sizeof(mapped)))) {
             found->maps.pop_back();
