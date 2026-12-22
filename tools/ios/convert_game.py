@@ -297,7 +297,7 @@ def missing_imports_source(symbols):
     return text
 
 
-def link(work, prx, runtime, app):
+def link(work, prx, runtime, app, metadata=None):
     objdump, nm, ld = tool("llvm-objdump-18", "llvm-objdump"), tool("llvm-nm-18", "llvm-nm"), tool("ld64.lld-18", "ld64.lld")
     objects = sorted((work / "objects").glob("*.o"))
     needed = symbols(nm, objects)
@@ -336,8 +336,13 @@ def link(work, prx, runtime, app):
                    + ", ".join(f"'{name}'" for name in ["dyld_stub_binder", *system]) + " ]\n...\n")
     log(f"linking against {len(chosen)} libraries; from the system: {', '.join(system) or 'nothing'}")
     output = work / "Game.dylib"
+    meta, section = work / "GameMeta.json", []
+    meta.unlink(missing_ok=True)
+    if metadata is not None:
+        meta.write_text(metadata, encoding="utf-8")
+        section = ["-sectcreate", "__TEXT", "__rx_meta", meta]
     run([ld, "-dylib", "-arch", "arm64", "-platform_version", "ios", "18.0", "18.0", "-install_name", "@rpath/Game.dylib", "-rpath", "@loader_path", "-rpath", "@executable_path/Frameworks",
-         "-o", output, *objects, *stubs, *[prx / name for name in chosen], runtime, tbd])
+         *section, "-o", output, *objects, *stubs, *[prx / name for name in chosen], runtime, tbd])
     return output
 
 
@@ -374,6 +379,10 @@ def library_title_id(value):
     return re.fullmatch(r"[A-Z0-9]{1,16}", value) is not None
 
 
+def metadata_text(name, title, library):
+    return json.dumps({"titleId": name, "title": title, "library": library}, ensure_ascii=False, separators=(",", ":")) + "\n"
+
+
 def package(player, library, out, name, title=None):
     staging = out / "ipa"
     shutil.rmtree(staging, ignore_errors=True)
@@ -395,8 +404,7 @@ def package(player, library, out, name, title=None):
     if library_layout:
         shutil.copy2(library, frameworks / f"Game-{name}.dylib")
         (frameworks / f"Game-{name}.dylib").chmod(0o755)
-        metadata = {"titleId": name, "title": title or name, "library": f"Game-{name}.dylib"}
-        (app / f"RxGame-{name}.json").write_text(json.dumps(metadata, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
+        (app / f"RxGame-{name}.json").write_text(metadata_text(name, title or name, f"Game-{name}.dylib"), encoding="utf-8")
         games = sorted(path.name[len("Game-"):-len(".dylib")] for path in frameworks.glob("Game-*.dylib"))
         log(f"player library: {', '.join(games)}")
     else:
@@ -478,9 +486,9 @@ def main():
     compile_all(clang, [*flags, "-I", translated], sources, objects, jobs, out, args.compile_o0_above, args.compile_timeout, args.compile_o0_labels_above)
     run([tool("clang-18", "clang"), "--target=" + TARGET, "-c", "-I", image, image / "Image.s", "-o", objects / "Image_s.o"])
 
-    library = link(work, prx, runtime, app)
     name = title_id(game)
     title = title_name(game, game.name)
+    library = link(work, prx, runtime, app, metadata_text(name, title or name, f"Game-{name}.dylib"))
     log(f"title {name} ({title})")
     shutil.copy2(library, out / f"{name}.dylib")
     log(f"game library: {out / (name + '.dylib')}")

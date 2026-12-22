@@ -32,7 +32,8 @@ std::vector<std::string> GameCompileArguments(const std::filesystem::path& sourc
 std::vector<std::string> GameAssembleArguments(const std::filesystem::path& source, const std::filesystem::path& object,
                                                const std::filesystem::path& includeDirectory);
 std::vector<std::string> GameLinkArguments(const std::vector<std::filesystem::path>& objects,
-                                           const std::vector<std::filesystem::path>& inputs, const std::filesystem::path& output);
+                                           const std::vector<std::filesystem::path>& inputs, const std::filesystem::path& output,
+                                           const std::filesystem::path& metadata = {});
 Result Compile(const std::vector<std::string>& arguments, const std::vector<VirtualFile>& files);
 std::vector<Result> CompileAll(const std::vector<std::vector<std::string>>& commands, const std::vector<VirtualFile>& files, unsigned jobs,
                                const std::atomic_bool* cancelled = nullptr,
