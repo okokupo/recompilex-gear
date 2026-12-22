@@ -5,6 +5,7 @@
 #include "DisplayMode.hpp"
 #include "InputProfile.hpp"
 #include "LiveContainerTweaks.hpp"
+#include "PaddleRows.hpp"
 #include "ViewportLayout.hpp"
 #import "GearMenu.h"
 #import "LauncherSettingsVC.h"
@@ -1278,6 +1279,15 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
 @property(nonatomic, copy) void (^done)(void);
 @end
 
+@interface RxButtonListController () {
+    rx::player::ReadPadMappingStatus _readStatus;
+    PadMappingStatus::Snapshot _status;
+    std::uint64_t _seenPresses;
+    bool _statusSeen;
+    NSTimer* _statusTimer;
+}
+@end
+
 @implementation RxButtonListController
 
 - (instancetype)init {
@@ -1289,13 +1299,61 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
     self.title = @"按键设置";
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(finish)];
     [self.tableView registerClass:[UITableViewCell class] forCellReuseIdentifier:@"button"];
+    _readStatus = reinterpret_cast<rx::player::ReadPadMappingStatus>(dlsym(RTLD_DEFAULT, "PadMappingStatus_nid_no_patch"));
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     self.profileData = [NSData dataWithContentsOfFile:self.profilePath];
     self.sharedData = [NSData dataWithContentsOfFile:self.sharedPath];
+    _statusSeen = false;
+    [self readStatus];
     [self.tableView reloadData];
+    if (_statusTimer == nil) {
+        _statusTimer = [NSTimer timerWithTimeInterval:0.2 target:self selector:@selector(readStatus) userInfo:nil repeats:YES];
+        [[NSRunLoop mainRunLoop] addTimer:_statusTimer forMode:NSRunLoopCommonModes];
+    }
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [_statusTimer invalidate];
+    _statusTimer = nil;
+}
+
+- (void)readStatus {
+    if (_readStatus == nullptr) return;
+    PadMappingStatus::Snapshot status{};
+    _readStatus(&status);
+    const bool first = !_statusSeen;
+    const bool pressed = !first && status.presses != _seenPresses;
+    const bool controllersChanged = !rx::player::SamePage(status, _status);
+    _status = status;
+    _statusSeen = true;
+    _seenPresses = status.presses;
+    if (!first && controllersChanged) [self.tableView reloadData];
+    if (!pressed) return;
+    const auto index = rx::player::PressedButton(status);
+    if (index >= rx::player::ControllerButtons.size() || rx::player::RowGreyed(rx::player::PaddlePageOf(status), index)) return;
+    NSIndexPath* path = [NSIndexPath indexPathForRow:static_cast<NSInteger>(index) inSection:0];
+    [self.tableView selectRowAtIndexPath:path animated:NO scrollPosition:UITableViewScrollPositionNone];
+    [self.tableView scrollToRowAtIndexPath:path atScrollPosition:UITableViewScrollPositionNone animated:YES];
+    Report([NSString stringWithFormat:@"button settings: pressed %@, row %lu highlighted", InputText(rx::player::ControllerButtons[index]), static_cast<unsigned long>(index)]);
+}
+
+- (NSString*)statusFooter {
+    if (_readStatus == nullptr) return @"";
+    const rx::player::PaddlePage page = rx::player::PaddlePageOf(_status);
+    NSString* text = nil;
+    if (page.slot < 0) {
+        text = @"当前手柄：没有连接手柄，背键这几行不能改。\n";
+    } else {
+        NSString* name = [NSString stringWithUTF8String:_status.names[static_cast<std::size_t>(page.slot)]] ?: @"手柄";
+        if (page.paddles == 0) text = [NSString stringWithFormat:@"当前手柄：%@，没有背键，背键这几行不能改。\n", name];
+        else text = [NSString stringWithFormat:@"当前手柄：%@，有 %@。在手柄上按一下任意键（含背键），这一页会选中对应的那一行；只用来定位，不改设置。\n", name, InputText(rx::player::PaddleNames(page.paddles))];
+    }
+    if (rx::player::ConnectedControllers(_status) > 1) text = [text stringByAppendingString:@"连着几个手柄时，按哪个手柄的键，这一页就跟哪个手柄。\n"];
+    return [text stringByAppendingString:@"置灰的行不能改，以前保存的设置会留着。\n\n"];
 }
 
 - (void)finish {
@@ -1319,11 +1377,11 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
 
 - (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
     if (section != 0) return nil;
-    return [NSString stringWithFormat:@"保存到 %@。运行中的游戏会在一两秒内应用更改。\n\n背键在哪：括号里「/」前面是 Switch 2 Pro 手柄上的位置，后面是四背键手柄（如 Xbox Elite 2）上的位置；写「仅四背键手柄」的行，Switch 2 Pro 手柄没有。"
+    return [NSString stringWithFormat:@"保存到 %@。运行中的游戏会在一两秒内应用更改。\n\n%@背键在哪：括号里「/」前面是 Switch 2 Pro 手柄上的位置，后面是四背键手柄（如 Xbox Elite 2）上的位置；写「仅四背键手柄」的行，Switch 2 Pro 手柄没有。"
                      @"Switch 2 Pro 手柄：背键 1 = 左背键 GL，背键 2 = 右背键 GR，没有背键 3、4。"
                      @"四背键手柄（如 Xbox Elite 2）：背键 1 = 右上，背键 2 = 左上，背键 3 = 右下，背键 4 = 左下。"
                      @"其它手柄的背键对应哪个编号没有查到，以按键映射页的实际反应为准。手柄没有背键时，背键这几行按了没反应。"
-                     @"Misc 1 = Switch 2 Pro 手柄的 Capture 键、Xbox 的 Share 键。", self.fileDescription];
+                     @"Misc 1 = Switch 2 Pro 手柄的 Capture 键、Xbox 的 Share 键。", self.fileDescription, [self statusFooter]];
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
@@ -1344,9 +1402,20 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
         content.text = ButtonLabel(index);
         content.textProperties.numberOfLines = 0;
         content.secondaryText = TargetText(profile, shared, index);
+        const rx::player::PaddlePage page = rx::player::PaddlePageOf(_status);
+        if (_readStatus != nullptr && rx::player::RowGreyed(page, index)) {
+            content.textProperties.color = UIColor.systemGrayColor;
+            content.secondaryTextProperties.color = UIColor.systemGrayColor;
+            content.secondaryText = page.slot < 0 ? @"未连接手柄" : @"当前手柄没有这个背键";
+        }
     }
     cell.contentConfiguration = content;
+    cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    if (indexPath.section == 0 && _readStatus != nullptr && rx::player::RowGreyed(rx::player::PaddlePageOf(_status), static_cast<std::size_t>(indexPath.row))) {
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        cell.accessoryType = UITableViewCellAccessoryNone;
+    }
     return cell;
 }
 
@@ -1371,6 +1440,7 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
         return;
     }
     if (index >= rx::player::ControllerButtons.size()) return;
+    if (_readStatus != nullptr && rx::player::RowGreyed(rx::player::PaddlePageOf(_status), index)) return;
     const rx::player::InputProfile profile(DataBytes(self.profileData));
     const rx::player::InputProfile shared(DataBytes(self.sharedData));
     const auto button = rx::player::ControllerButtons[index];
