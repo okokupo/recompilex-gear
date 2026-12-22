@@ -45,12 +45,12 @@ struct KeyInfo {
 namespace detail {
 
 inline constexpr Choice kLanguageChoices[]{
-    {"auto", "跟随系统语言"}, {"0", "日语"}, {"1", "英语（美国）"}, {"2", "语言 2"}, {"3", "语言 3"}, {"4", "语言 4"},
-    {"5", "语言 5"}, {"6", "语言 6"}, {"7", "语言 7"}, {"8", "语言 8"}, {"9", "语言 9"}, {"10", "语言 10"},
-    {"11", "语言 11"}, {"12", "语言 12"}, {"13", "语言 13"}, {"14", "语言 14"}, {"15", "语言 15"}, {"16", "语言 16"},
-    {"17", "语言 17"}, {"18", "语言 18"}, {"19", "语言 19"}, {"20", "语言 20"}, {"21", "阿拉伯语"}, {"22", "语言 22"},
-    {"23", "语言 23"}, {"24", "语言 24"}, {"25", "语言 25"}, {"26", "语言 26"}, {"27", "语言 27"}, {"28", "语言 28"},
-    {"29", "语言 29"}, {"30", "乌克兰语"},
+    {"auto", "跟随系统语言"}, {"0", "日语"}, {"1", "英语（美国）"}, {"2", "法语"}, {"3", "西班牙语"}, {"4", "德语"},
+    {"5", "意大利语"}, {"6", "荷兰语"}, {"7", "葡萄牙语（葡萄牙）"}, {"8", "俄语"}, {"9", "韩语"}, {"10", "中文（繁体）"},
+    {"11", "中文（简体）"}, {"12", "芬兰语"}, {"13", "瑞典语"}, {"14", "丹麦语"}, {"15", "挪威语"}, {"16", "波兰语"},
+    {"17", "葡萄牙语（巴西）"}, {"18", "英语（英国）"}, {"19", "土耳其语"}, {"20", "西班牙语（拉丁美洲）"}, {"21", "阿拉伯语"},
+    {"22", "法语（加拿大）"}, {"23", "捷克语"}, {"24", "匈牙利语"}, {"25", "希腊语"}, {"26", "罗马尼亚语"}, {"27", "泰语"},
+    {"28", "越南语"}, {"29", "印度尼西亚语"}, {"30", "乌克兰语"},
 };
 inline constexpr Choice kUpscaleChoices[]{{"", "关闭（保持双线性）"}, {"fsr", "FSR 1"}, {"metalfx", "MetalFX（Metal 4）"}};
 inline constexpr Choice kPresentModeChoices[]{
@@ -61,7 +61,7 @@ inline constexpr Choice kFpsPresets[]{{"0", "不限"}, {"30", "每秒 30 帧"}, 
 inline constexpr Choice kRumblePresets[]{{"0", "关闭"}, {"50", "一半"}, {"100", "全强"}};
 
 inline constexpr KeyInfo kKeys[]{
-    {SettingId::Language, "language", "游戏语言", "ANYPS5_LANGUAGE", Kind::Enum, "1",
+    {SettingId::Language, "language", "游戏语言", "ANYPS5_LANGUAGE", Kind::Enum, "auto",
      "0 到 30 的主机语言编号，或 auto（不分大小写，跟随系统语言）", kLanguageChoices, {}},
     {SettingId::Rumble, "rumble", "震动强度", "ANYPS5_RUMBLE", Kind::Integer, "100",
      "0 到 100 的整数百分比，0 为关闭震动", {}, kRumblePresets},
@@ -140,7 +140,7 @@ inline Checked CheckRumble(std::string_view text) {
 }
 
 inline Checked CheckLanguage(std::string_view text) {
-    if (text.empty()) return {true, "1", {}};
+    if (text.empty()) return {true, "auto", {}};
     if (EqualsIgnoreCase(text, "auto")) return {true, "auto", {}};
     bool negative = false;
     if (text.starts_with('-')) {

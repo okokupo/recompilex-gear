@@ -1527,7 +1527,9 @@ static void TestReverbSetup() {
     Ngs2ReverbI3DL2Param invalid{1.0f, 0.0f, 0, 0, 0, 1.0f, 1.0f, 0, 0.0f, 0, 0.0f, 100.0f, 100.0f, 5000.0f, {}};
     invalid.decay_time = NAN;
     bool nan = false;
-    try { Control(reverb, SCE_NGS2_REVERB_VOICE_PARAM_I3DL2, Ngs2ReverbVoiceI3DL2Param{{}, invalid}); } catch (const std::invalid_argument&) { nan = true; }
+    Ngs2ReverbVoiceI3DL2Param nanParam{{}, invalid};
+    nanParam.header = {static_cast<std::uint16_t>(sizeof(nanParam)), 0, SCE_NGS2_REVERB_VOICE_PARAM_I3DL2};
+    try { nan = sceNgs2VoiceControl(reverb, &nanParam.header) != SCE_NGS2_OK; } catch (const std::invalid_argument&) { nan = true; }
     Require(nan);
     Patch(reverb, master);
     Event(reverb, SCE_NGS2_VOICE_EVENT_PLAY);
@@ -1626,7 +1628,7 @@ static void TestUserData() {
     Require(sceNgs2SystemGetUserData(system, &value) == SCE_NGS2_OK && value == 0xfedcba9876543210);
     bool threw = false;
     try {
-        sceNgs2SystemGetUserData(system, nullptr);
+        threw = sceNgs2SystemGetUserData(system, nullptr) != SCE_NGS2_OK;
 
     } catch (const std::invalid_argument&) {
         threw = true;
@@ -1634,7 +1636,7 @@ static void TestUserData() {
     Require(threw);
     threw = false;
     try {
-        sceNgs2SystemGetUserData(system, reinterpret_cast<uintptr_t*>(0x10));
+        threw = sceNgs2SystemGetUserData(system, reinterpret_cast<uintptr_t*>(0x10)) != SCE_NGS2_OK;
     } catch (const std::invalid_argument&) {
         threw = true;
     }
@@ -1657,7 +1659,7 @@ static void TestUserData() {
     Require(sceNgs2RackGetUserData(rack, &value) == SCE_NGS2_OK && value == 0x0123456789abcdef);
     threw = false;
     try {
-        sceNgs2RackGetUserData(rack, nullptr);
+        threw = sceNgs2RackGetUserData(rack, nullptr) != SCE_NGS2_OK;
 
     } catch (const std::invalid_argument&) {
         threw = true;
@@ -1665,7 +1667,7 @@ static void TestUserData() {
     Require(threw);
     threw = false;
     try {
-        sceNgs2RackGetUserData(rack, reinterpret_cast<uintptr_t*>(0x10));
+        threw = sceNgs2RackGetUserData(rack, reinterpret_cast<uintptr_t*>(0x10)) != SCE_NGS2_OK;
     } catch (const std::invalid_argument&) {
         threw = true;
     }

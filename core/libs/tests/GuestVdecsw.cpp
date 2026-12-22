@@ -66,13 +66,9 @@ struct Session {
 };
 
 template <typename TAction>
-bool throws(TAction action) {
-    try {
-        action();
-    } catch (const std::exception&) {
-        return true;
-    }
-    return false;
+bool refused(TAction action) {
+    const int result = action();
+    return static_cast<unsigned>(result) >= 0x811D0101u && static_cast<unsigned>(result) <= 0x811D0203u;
 }
 
 template <typename TInfo>
@@ -94,7 +90,7 @@ void checkGenericPictureInfo(const OutputInfo& output, const TInfo& typed) {
         auto tooSmall = typed;
         tooSmall.thisSize = size;
         const auto before = tooSmall;
-        check(throws([&] { sceVdecswGetPictureInfo(&output, &tooSmall, nullptr); }), "generic picture info accepted an undersized size field");
+        check(refused([&] { return sceVdecswGetPictureInfo(&output, &tooSmall, nullptr); }), "generic picture info accepted an undersized size field");
         check(std::memcmp(&tooSmall, &before, sizeof(tooSmall)) == 0, "an invalid generic query changed its output");
     }
     auto second = typed;
@@ -110,7 +106,7 @@ void checkGenericPictureInfo(const OutputInfo& output, const TInfo& typed) {
     auto doubledFirst = typed;
     const auto doubledBefore = doubledFirst;
     auto doubledSecond = typed;
-    check(throws([&] { sceVdecswGetPictureInfo(&doubled, &doubledFirst, &doubledSecond); }) && std::memcmp(&doubledFirst, &doubledBefore, sizeof(doubledFirst)) == 0 && std::memcmp(&doubledSecond, &doubledBefore, sizeof(doubledSecond)) == 0, "generic picture info accepted two pictures");
+    check(refused([&] { return sceVdecswGetPictureInfo(&doubled, &doubledFirst, &doubledSecond); }) && std::memcmp(&doubledFirst, &doubledBefore, sizeof(doubledFirst)) == 0 && std::memcmp(&doubledSecond, &doubledBefore, sizeof(doubledSecond)) == 0, "generic picture info accepted two pictures");
 }
 
 void testGenericPictureInfoValidation() {
@@ -119,38 +115,38 @@ void testGenericPictureInfoValidation() {
     first.fill(0xccccccccccccccccull);
     const auto before = first;
     auto second = first;
-    check(throws([&] { sceVdecswGetPictureInfo(nullptr, first.data(), second.data()); }), "generic picture info accepted a null output descriptor");
+    check(refused([&] { return sceVdecswGetPictureInfo(nullptr, first.data(), second.data()); }), "generic picture info accepted a null output descriptor");
     check(first == before && second == before, "a null descriptor changed picture info");
     check(sceVdecswGetPictureInfo(&output, first.data(), second.data()) == 0 && first == before && second == before, "an empty output changed picture info");
     check(sceVdecswGetPictureInfo(&output, nullptr, nullptr) == 0, "an empty output required picture-info pointers");
     for (const auto size : {0ull, 0x28ull, 0x31ull, 0x40ull, 0x100000038ull}) {
         output.thisSize = size;
-        check(throws([&] { sceVdecswGetPictureInfo(&output, first.data(), second.data()); }) && first == before && second == before, "generic picture info accepted an invalid descriptor size");
+        check(refused([&] { return sceVdecswGetPictureInfo(&output, first.data(), second.data()); }) && first == before && second == before, "generic picture info accepted an invalid descriptor size");
     }
     output.thisSize = sizeof(OutputInfo);
     first[0] = sizeof(first);
     const auto firstBefore = first;
     output.pictureCount = 1;
     output.frameBuffer = first.data();
-    check(throws([&] { sceVdecswGetPictureInfo(&output, first.data(), nullptr); }) && first == firstBefore, "generic picture info accepted a foreign frame buffer");
+    check(refused([&] { return sceVdecswGetPictureInfo(&output, first.data(), nullptr); }) && first == firstBefore, "generic picture info accepted a foreign frame buffer");
     output.frameBuffer = nullptr;
-    check(throws([&] { sceVdecswGetPictureInfo(&output, first.data(), nullptr); }) && first == firstBefore, "generic picture info accepted a null frame buffer");
+    check(refused([&] { return sceVdecswGetPictureInfo(&output, first.data(), nullptr); }) && first == firstBefore, "generic picture info accepted a null frame buffer");
 }
 
 void testDeliveredPictureInfoValidation() {
     OutputInfo output{sizeof(OutputInfo)};
     AvcPictureInfo avc{sizeof(AvcPictureInfo)};
     HevcPictureInfo hevc{sizeof(HevcPictureInfo)};
-    check(throws([&] { sceVdecswGetAvcPictureInfo(nullptr, &avc, nullptr); }), "AVC picture info accepted a null output descriptor");
-    check(throws([&] { sceVdecswGetAvcPictureInfo(&output, nullptr, nullptr); }), "AVC picture info accepted a null info pointer");
-    check(throws([&] { sceVdecswGetHevcPictureInfo(nullptr, &hevc); }), "HEVC picture info accepted a null output descriptor");
-    check(throws([&] { sceVdecswGetHevcPictureInfo(&output, nullptr); }), "HEVC picture info accepted a null info pointer");
+    check(refused([&] { return sceVdecswGetAvcPictureInfo(nullptr, &avc, nullptr); }), "AVC picture info accepted a null output descriptor");
+    check(refused([&] { return sceVdecswGetAvcPictureInfo(&output, nullptr, nullptr); }), "AVC picture info accepted a null info pointer");
+    check(refused([&] { return sceVdecswGetHevcPictureInfo(nullptr, &hevc); }), "HEVC picture info accepted a null output descriptor");
+    check(refused([&] { return sceVdecswGetHevcPictureInfo(&output, nullptr); }), "HEVC picture info accepted a null info pointer");
 
     for (const auto size : {std::size_t{0}, sizeof(std::uint64_t) - 1}) {
         avc.thisSize = size;
-        check(throws([&] { sceVdecswGetAvcPictureInfo(&output, &avc, nullptr); }), "AVC picture info accepted an undersized info struct");
+        check(refused([&] { return sceVdecswGetAvcPictureInfo(&output, &avc, nullptr); }), "AVC picture info accepted an undersized info struct");
         hevc.thisSize = size;
-        check(throws([&] { sceVdecswGetHevcPictureInfo(&output, &hevc); }), "HEVC picture info accepted an undersized info struct");
+        check(refused([&] { return sceVdecswGetHevcPictureInfo(&output, &hevc); }), "HEVC picture info accepted an undersized info struct");
     }
 
     avc.thisSize = sizeof(AvcPictureInfo);
@@ -160,14 +156,14 @@ void testDeliveredPictureInfoValidation() {
     check(sceVdecswGetHevcPictureInfo(&output, &hevc) == 0, "empty output HEVC picture info failed");
 
     output.pictureCount = 2;
-    check(throws([&] { sceVdecswGetAvcPictureInfo(&output, &avc, nullptr); }), "AVC picture info accepted more than one picture");
-    check(throws([&] { sceVdecswGetHevcPictureInfo(&output, &hevc); }), "HEVC picture info accepted more than one picture");
+    check(refused([&] { return sceVdecswGetAvcPictureInfo(&output, &avc, nullptr); }), "AVC picture info accepted more than one picture");
+    check(refused([&] { return sceVdecswGetHevcPictureInfo(&output, &hevc); }), "HEVC picture info accepted more than one picture");
 
     output.pictureCount = 1;
     int dummy = 0;
     output.frameBuffer = &dummy;
-    check(throws([&] { sceVdecswGetAvcPictureInfo(&output, &avc, nullptr); }), "AVC picture info accepted foreign frame buffer");
-    check(throws([&] { sceVdecswGetHevcPictureInfo(&output, &hevc); }), "HEVC picture info accepted foreign frame buffer");
+    check(refused([&] { return sceVdecswGetAvcPictureInfo(&output, &avc, nullptr); }), "AVC picture info accepted foreign frame buffer");
+    check(refused([&] { return sceVdecswGetHevcPictureInfo(&output, &hevc); }), "HEVC picture info accepted foreign frame buffer");
 }
 
 void testGenericPictureInfoLifetime() {
@@ -191,13 +187,13 @@ void testGenericPictureInfoLifetime() {
             if (iteration == 0) {
                 check(sceVdecswResetDecoder(session.decoder) == 0, "generic lifetime reset failed");
                 const auto before = info;
-                check(throws([&] { sceVdecswGetPictureInfo(&output, &info, nullptr); }) && std::memcmp(&info, &before, sizeof(info)) == 0, "generic AVC picture info survived a decoder reset");
+                check(refused([&] { return sceVdecswGetPictureInfo(&output, &info, nullptr); }) && std::memcmp(&info, &before, sizeof(info)) == 0, "generic AVC picture info survived a decoder reset");
             }
         }
     }
     AvcPictureInfo info{sizeof(AvcPictureInfo)};
     const auto before = info;
-    check(throws([&] { sceVdecswGetPictureInfo(&output, &info, nullptr); }) && std::memcmp(&info, &before, sizeof(info)) == 0, "generic picture info survived decoder destruction");
+    check(refused([&] { return sceVdecswGetPictureInfo(&output, &info, nullptr); }) && std::memcmp(&info, &before, sizeof(info)) == 0, "generic picture info survived decoder destruction");
 }
 
 void testPictureInfoOfReusedFrameBuffer() {
@@ -224,7 +220,7 @@ void testPictureInfoOfReusedFrameBuffer() {
     AvcPictureInfo generic{sizeof(AvcPictureInfo)};
     check(sceVdecswGetPictureInfo(&output, &generic, nullptr) == 0 && generic.ptsData == 2000, "generic picture info of a reused frame buffer came from the decoder that wrote it earlier");
     check(sceVdecswResetDecoder(second.decoder) == 0, "shared buffer reset failed");
-    check(throws([&] { sceVdecswGetAvcPictureInfo(&output, &typed, nullptr); }), "picture info of a reused frame buffer outlived the reset of its last decoder");
+    check(refused([&] { return sceVdecswGetAvcPictureInfo(&output, &typed, nullptr); }), "picture info of a reused frame buffer outlived the reset of its last decoder");
 }
 
 void testDecode(const std::vector<std::vector<std::uint8_t>>& units) {
@@ -333,14 +329,7 @@ void testHevc() {
             check(info.generalProfileIdc == 1 && info.generalLevelIdc == 30 && info.bitDepthLumaMinus8 == 0 && info.bitDepthChromaMinus8 == 0, "HEVC profile, level or bit depth differs");
             check(info.picWidthInLumaSamples == Width && info.picHeightInLumaSamples == Height && info.conformanceWindowFlag == 0 && info.frameCroppingFlag == 0, "HEVC picture geometry in the picture info is wrong");
             AvcPictureInfo avc{sizeof(AvcPictureInfo)};
-            bool avcThrows = false;
-            try {
-                sceVdecswGetAvcPictureInfo(&output, &avc, nullptr);
-
-            } catch (const std::exception&) {
-                avcThrows = true;
-            }
-            check(avcThrows, "AVC picture info was returned for an HEVC picture");
+            check(sceVdecswGetAvcPictureInfo(&output, &avc, nullptr) == static_cast<int>(0x811D0203u), "AVC picture info was returned for an HEVC picture");
             check(hashNv12(buffer.data(), output.framePitch, output.frameHeight) == HevcHashes[pictures], "HEVC picture " + std::to_string(pictures) + " differs from the reference");
             ++pictures;
         }
@@ -406,7 +395,7 @@ void testUnmappedSyncAndPictureInfo() {
     const SceVideodec2::InputData input{sizeof(SceVideodec2::InputData), units[0].data(), units[0].size(), 1000, 0, 0xa0};
     check(sceVdecswSetDecodeInput(session.decoder, &input) == 0, "decode input was rejected");
     errno = 71;
-    check(throws([&] { sceVdecswTrySyncDecodeInput(session.decoder, unmapped<InputResult>()); }) && errno == 71, "an unmapped input result did not throw without changing errno");
+    check(refused([&] { return sceVdecswTrySyncDecodeInput(session.decoder, unmapped<InputResult>()); }) && errno == 71, "an unmapped input result did not throw without changing errno");
     InputResult result{sizeof(InputResult)};
     check(sceVdecswTrySyncDecodeInput(session.decoder, &result) == 0 && result.decodedAu == units[0].data(), "an unmapped input result lost the consumed access unit");
     std::vector<std::uint8_t> buffer(session.memory.maxFrameBufferSize);
@@ -414,7 +403,7 @@ void testUnmappedSyncAndPictureInfo() {
     check(sceVdecswSetDecodeOutput(session.decoder, &frame) == 0, "output buffer was rejected");
     check(sceVdecswFinalizeDecodeSequence(session.decoder) == 0, "finalize failed");
     errno = 71;
-    check(throws([&] { sceVdecswTrySyncDecodeOutput(session.decoder, unmapped<OutputInfo>()); }) && errno == 71, "an unmapped output info did not throw without changing errno");
+    check(refused([&] { return sceVdecswTrySyncDecodeOutput(session.decoder, unmapped<OutputInfo>()); }) && errno == 71, "an unmapped output info did not throw without changing errno");
     OutputInfo output{sizeof(OutputInfo)};
     check(sceVdecswTrySyncDecodeOutput(session.decoder, &output) == 0 && output.isValid && output.isLastFrame, "an unmapped output info lost the decoded picture");
 
@@ -423,13 +412,13 @@ void testUnmappedSyncAndPictureInfo() {
     generic[0] = sizeof(generic);
     SceVideodec2::Vp9PictureInfo vp9{sizeof(SceVideodec2::Vp9PictureInfo)};
     errno = 71;
-    check(throws([&] { sceVdecswGetAvcPictureInfo(unmapped<const OutputInfo>(), &avc, nullptr); }), "AVC picture info accepted an unmapped output descriptor");
-    check(throws([&] { sceVdecswGetAvcPictureInfo(&output, unmapped<AvcPictureInfo>(), nullptr); }), "AVC picture info accepted an unmapped info pointer");
-    check(throws([&] { sceVdecswGetHevcPictureInfo(&output, unmapped<HevcPictureInfo>()); }), "HEVC picture info accepted an unmapped info pointer");
-    check(throws([&] { sceVdecswGetPictureInfo(unmapped<const OutputInfo>(), generic.data(), nullptr); }), "generic picture info accepted an unmapped output descriptor");
-    check(throws([&] { sceVdecswGetPictureInfo(&output, unmapped<void>(), nullptr); }), "generic picture info accepted an unmapped info pointer");
-    check(throws([&] { sceVdecswGetVp9PictureInfo(unmapped<const OutputInfo>(), &vp9); }), "VP9 picture info accepted an unmapped output descriptor");
-    check(throws([&] { sceVdecswGetVp9PictureInfo(&output, unmapped<SceVideodec2::Vp9PictureInfo>()); }), "VP9 picture info accepted an unmapped info pointer");
+    check(refused([&] { return sceVdecswGetAvcPictureInfo(unmapped<const OutputInfo>(), &avc, nullptr); }), "AVC picture info accepted an unmapped output descriptor");
+    check(refused([&] { return sceVdecswGetAvcPictureInfo(&output, unmapped<AvcPictureInfo>(), nullptr); }), "AVC picture info accepted an unmapped info pointer");
+    check(refused([&] { return sceVdecswGetHevcPictureInfo(&output, unmapped<HevcPictureInfo>()); }), "HEVC picture info accepted an unmapped info pointer");
+    check(refused([&] { return sceVdecswGetPictureInfo(unmapped<const OutputInfo>(), generic.data(), nullptr); }), "generic picture info accepted an unmapped output descriptor");
+    check(refused([&] { return sceVdecswGetPictureInfo(&output, unmapped<void>(), nullptr); }), "generic picture info accepted an unmapped info pointer");
+    check(refused([&] { return sceVdecswGetVp9PictureInfo(unmapped<const OutputInfo>(), &vp9); }), "VP9 picture info accepted an unmapped output descriptor");
+    check(refused([&] { return sceVdecswGetVp9PictureInfo(&output, unmapped<SceVideodec2::Vp9PictureInfo>()); }), "VP9 picture info accepted an unmapped info pointer");
     check(errno == 71, "unmapped picture info pointers changed errno");
     check(sceVdecswGetAvcPictureInfo(&output, &avc, nullptr) == 0 && avc.isValid, "picture info was lost after the unmapped queries");
 }
@@ -444,7 +433,7 @@ void testUnwritableFrameBuffer() {
     check(sceVdecswFinalizeDecodeSequence(session.decoder) == 0, "finalize failed");
     OutputInfo output{sizeof(OutputInfo)};
     errno = 71;
-    check(throws([&] { sceVdecswTrySyncDecodeOutput(session.decoder, &output); }) && errno == 71, "an unmapped frame buffer did not throw without changing errno");
+    check(refused([&] { return sceVdecswTrySyncDecodeOutput(session.decoder, &output); }) && errno == 71, "an unmapped frame buffer did not throw without changing errno");
     check(!output.isValid, "an unmapped frame buffer reported a valid picture");
 }
 
@@ -453,7 +442,7 @@ void testRejectedUnitDoesNotBlockQueue() {
     const auto units = accessUnits(false);
     const std::array<std::uint8_t, 4> rejected{0x12, 0x34, 0x56, 0x78};
     const SceVideodec2::InputData bad{sizeof(SceVideodec2::InputData), rejected.data(), rejected.size(), 1, 0, 0};
-    check(throws([&] { sceVdecswSetDecodeInput(session.decoder, &bad); }), "a unit that is neither Annex-B nor length-prefixed was accepted");
+    check(refused([&] { return sceVdecswSetDecodeInput(session.decoder, &bad); }), "a unit that is neither Annex-B nor length-prefixed was accepted");
     InputResult result{sizeof(InputResult)};
     check(sceVdecswTrySyncDecodeInput(session.decoder, &result) == 0 && result.decodedAu == rejected.data() && result.outputFrameCount == 0, "a rejected unit stayed queued");
     check(sceVdecswTrySyncDecodeInput(session.decoder, &result) == InputQueueEmpty, "a rejected unit left the queue blocked");
@@ -466,7 +455,7 @@ void testOversizedUnitIsRejectedBeforeCopy() {
     Session session;
     const std::array<std::uint8_t, 4> small{0x00, 0x00, 0x00, 0x01};
     const SceVideodec2::InputData oversized{sizeof(SceVideodec2::InputData), small.data(), std::uint64_t{std::numeric_limits<int>::max()} + 1, 1, 0, 0};
-    check(throws([&] { sceVdecswSetDecodeInput(session.decoder, &oversized); }), "an access unit larger than int was accepted");
+    check(refused([&] { return sceVdecswSetDecodeInput(session.decoder, &oversized); }), "an access unit larger than int was accepted");
     InputResult result{sizeof(InputResult)};
     check(sceVdecswTrySyncDecodeInput(session.decoder, &result) == InputQueueEmpty, "an oversized access unit was queued");
 }
@@ -487,14 +476,7 @@ void testSyncWrappers() {
     OutputInfo output{sizeof(OutputInfo)};
     check(sceVdecswSyncDecodeOutput(session.decoder, &output) == 0 && output.isValid && output.isLastFrame, "sync output did not return the finalized picture");
     HevcPictureInfo hevc{sizeof(HevcPictureInfo)};
-    bool hevcThrows = false;
-    try {
-        sceVdecswGetHevcPictureInfo(&output, &hevc);
-
-    } catch (const std::exception&) {
-        hevcThrows = true;
-    }
-    check(hevcThrows, "HEVC picture info was returned for an H.264 picture");
+    check(sceVdecswGetHevcPictureInfo(&output, &hevc) == static_cast<int>(0x811D0203u), "HEVC picture info was returned for an H.264 picture");
 }
 
 struct Vp9Session {
@@ -597,23 +579,23 @@ void testVp9PictureInfo() {
 
     const auto unchanged = sentinelVp9Info();
     auto info = unchanged;
-    check(throws([&] { sceVdecswGetVp9PictureInfo(nullptr, &info); }) && sameBytes(info, unchanged), "a null output info was accepted");
-    check(throws([&] { sceVdecswGetVp9PictureInfo(&outputs[0], nullptr); }), "a null VP9 picture info was accepted");
+    check(refused([&] { return sceVdecswGetVp9PictureInfo(nullptr, &info); }) && sameBytes(info, unchanged), "a null output info was accepted");
+    check(refused([&] { return sceVdecswGetVp9PictureInfo(&outputs[0], nullptr); }), "a null VP9 picture info was accepted");
     auto tooSmall = sentinelVp9Info(7);
     const auto tooSmallBefore = tooSmall;
-    check(throws([&] { sceVdecswGetVp9PictureInfo(&outputs[0], &tooSmall); }) && sameBytes(tooSmall, tooSmallBefore), "a VP9 picture info smaller than its size field was accepted");
+    check(refused([&] { return sceVdecswGetVp9PictureInfo(&outputs[0], &tooSmall); }) && sameBytes(tooSmall, tooSmallBefore), "a VP9 picture info smaller than its size field was accepted");
     auto doubled = outputs[0];
     doubled.pictureCount = 2;
-    check(throws([&] { sceVdecswGetVp9PictureInfo(&doubled, &info); }) && sameBytes(info, unchanged), "an output with two pictures was accepted");
+    check(refused([&] { return sceVdecswGetVp9PictureInfo(&doubled, &info); }) && sameBytes(info, unchanged), "an output with two pictures was accepted");
     auto empty = outputs[0];
     empty.pictureCount = 0;
     check(sceVdecswGetVp9PictureInfo(&empty, &info) == 0 && sameBytes(info, unchanged), "an output without a picture wrote a VP9 picture info");
     std::uint8_t foreign = 0;
     auto unknown = outputs[0];
     unknown.frameBuffer = &foreign;
-    check(throws([&] { sceVdecswGetVp9PictureInfo(&unknown, &info); }) && sameBytes(info, unchanged), "a frame buffer no decoder returned was accepted");
+    check(refused([&] { return sceVdecswGetVp9PictureInfo(&unknown, &info); }) && sameBytes(info, unchanged), "a frame buffer no decoder returned was accepted");
     unknown.frameBuffer = nullptr;
-    check(throws([&] { sceVdecswGetVp9PictureInfo(&unknown, &info); }) && sameBytes(info, unchanged), "a null frame buffer was accepted");
+    check(refused([&] { return sceVdecswGetVp9PictureInfo(&unknown, &info); }) && sameBytes(info, unchanged), "a null frame buffer was accepted");
 
     const auto head = offsetof(SceVideodec2::Vp9PictureInfo, profile);
     auto partial = sentinelVp9Info(head);
@@ -634,11 +616,11 @@ void testVp9PictureInfo() {
     for (const auto byte : oversized.tail) check(byte == 0xcc, "a VP9 picture info with a long size field was written beyond the structure");
 
     AvcPictureInfo avc{sizeof(AvcPictureInfo)};
-    check(throws([&] { sceVdecswGetAvcPictureInfo(&outputs[0], &avc, nullptr); }), "AVC picture info was returned for a VP9 picture");
+    check(refused([&] { return sceVdecswGetAvcPictureInfo(&outputs[0], &avc, nullptr); }), "AVC picture info was returned for a VP9 picture");
 
     check(sceVdecswResetDecoder(session.decoder) == 0, "VP9 reset failed");
-    check(throws([&] { sceVdecswGetVp9PictureInfo(&outputs[0], &info); }) && sameBytes(info, unchanged), "VP9 picture info survived a decoder reset");
-    check(throws([&] { sceVdecswGetPictureInfo(&outputs[0], &info, nullptr); }) && sameBytes(info, unchanged), "generic picture info survived a decoder reset");
+    check(refused([&] { return sceVdecswGetVp9PictureInfo(&outputs[0], &info); }) && sameBytes(info, unchanged), "VP9 picture info survived a decoder reset");
+    check(refused([&] { return sceVdecswGetPictureInfo(&outputs[0], &info, nullptr); }) && sameBytes(info, unchanged), "generic picture info survived a decoder reset");
 }
 
 void testVp9PictureInfoOfAvcPicture() {
@@ -656,7 +638,7 @@ void testVp9PictureInfoOfAvcPicture() {
     check(sceVdecswSyncDecodeOutput(session.decoder, &output) == 0 && output.isValid && output.pictureCount == 1, "sync output did not return the finalized picture");
     const auto unchanged = sentinelVp9Info();
     auto info = unchanged;
-    check(throws([&] { sceVdecswGetVp9PictureInfo(&output, &info); }) && sameBytes(info, unchanged), "VP9 picture info was returned for an H.264 picture");
+    check(refused([&] { return sceVdecswGetVp9PictureInfo(&output, &info); }) && sameBytes(info, unchanged), "VP9 picture info was returned for an H.264 picture");
 }
 
 }
@@ -703,23 +685,23 @@ int main() {
         {
             Session session;
             errno = 71;
-            check(throws([&] {
+            check(refused([&] {
                       std::uint64_t handle = 0;
-                      sceVdecswCreateDecoder(nullptr, reinterpret_cast<const SceVideodec2::DecoderMemoryInfo*>(static_cast<std::uintptr_t>(0x10)), &handle);
+                      return sceVdecswCreateDecoder(nullptr, reinterpret_cast<const SceVideodec2::DecoderMemoryInfo*>(static_cast<std::uintptr_t>(0x10)), &handle);
                   }) && errno == 71,
                   "unreadable memory info must throw without changing errno");
             errno = 71;
-            check(throws([&] {
-                      sceVdecswSetDecodeInput(session.decoder, reinterpret_cast<const SceVideodec2::InputData*>(static_cast<std::uintptr_t>(0x10)));
+            check(refused([&] {
+                      return sceVdecswSetDecodeInput(session.decoder, reinterpret_cast<const SceVideodec2::InputData*>(static_cast<std::uintptr_t>(0x10)));
                   }) && errno == 71,
                   "unreadable decode input must throw without changing errno");
             const SceVideodec2::InputData badAu{sizeof(SceVideodec2::InputData), reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(0x10)), 16, 0, 0, 0};
             errno = 71;
-            check(throws([&] { sceVdecswSetDecodeInput(session.decoder, &badAu); }) && errno == 71,
+            check(refused([&] { return sceVdecswSetDecodeInput(session.decoder, &badAu); }) && errno == 71,
                   "unreadable AU data must throw without changing errno");
             errno = 71;
-            check(throws([&] {
-                      sceVdecswSetDecodeOutput(session.decoder, reinterpret_cast<const FrameBuffer*>(static_cast<std::uintptr_t>(0x10)));
+            check(refused([&] {
+                      return sceVdecswSetDecodeOutput(session.decoder, reinterpret_cast<const FrameBuffer*>(static_cast<std::uintptr_t>(0x10)));
                   }) && errno == 71,
                   "unreadable decode output must throw without changing errno");
         }

@@ -18,6 +18,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include "prx/libc/include/General.hpp"
 #include "AvcMetadata.hpp"
 #include "HevcMetadata.hpp"
@@ -615,57 +616,86 @@ void EmitDecoded(std::uint64_t handle, Decoder& decoder, FrameBuffer* frame, Fra
 
 }
 
+static int Videodec2Failure(const char* function, const std::exception& error) {
+    const std::string_view message = error.what();
+    int result = Videodec2ErrorDecoderInstance;
+    if (message.find("argument pointer") != std::string_view::npos) result = Videodec2ErrorArgumentPointer;
+    else if (message.find("decoder handle") != std::string_view::npos) result = Videodec2ErrorDecoderInstance;
+    else if (message.find("frame dimensions") != std::string_view::npos) result = Videodec2ErrorFrameBufferSize;
+    else if (message.find("output buffer") != std::string_view::npos || message.find("frame buffer") != std::string_view::npos || message.find("picture timestamps") != std::string_view::npos) result = Videodec2ErrorFrameBufferPointer;
+    else if (message.find("output") != std::string_view::npos || message.find("pixel format") != std::string_view::npos || message.find("NV12") != std::string_view::npos) result = Videodec2ErrorFrameBufferSize;
+    else if (message.find("access unit") != std::string_view::npos || message.find("VP9") != std::string_view::npos || message.find("frame decoding") != std::string_view::npos || message.find("packet submission") != std::string_view::npos) result = Videodec2ErrorAccessUnitSize;
+    if (Trace()) std::fprintf(stderr, "[videodec2] %s failed: %s (0x%X)\n", function, error.what(), static_cast<unsigned>(result));
+    return result;
+}
+
 extern "C" {
 
 int APS5_VABI sceVideodec2QueryComputeMemoryInfo_nid_postfix(ComputeMemoryInfo* info) {
-    ComputeMemoryInfo localInfo{};
-    if (!info || !CopyInGuest(localInfo, info)) return Videodec2ErrorArgumentPointer;
-    if (localInfo.thisSize != sizeof(ComputeMemoryInfo)) return Videodec2ErrorStructureSize;
-    if (Trace()) std::fprintf(stderr, "[videodec2] QueryComputeMemoryInfo size=%llu\n", static_cast<unsigned long long>(localInfo.thisSize));
-    localInfo.cpuGpuMemorySize = WorkMemoryBytes;
-    if (!CopyOutGuest(info, localInfo)) return Videodec2ErrorArgumentPointer;
-    return 0;
+    try {
+        ComputeMemoryInfo localInfo{};
+        if (!info || !CopyInGuest(localInfo, info)) return Videodec2ErrorArgumentPointer;
+        if (localInfo.thisSize != sizeof(ComputeMemoryInfo)) return Videodec2ErrorStructureSize;
+        if (Trace()) std::fprintf(stderr, "[videodec2] QueryComputeMemoryInfo size=%llu\n", static_cast<unsigned long long>(localInfo.thisSize));
+        localInfo.cpuGpuMemorySize = WorkMemoryBytes;
+        if (!CopyOutGuest(info, localInfo)) return Videodec2ErrorArgumentPointer;
+        return 0;
+    } catch (const std::exception& error) {
+        return Videodec2Failure(__func__, error);
+    }
 }
 
 int APS5_VABI sceVideodec2AllocateComputeQueue_nid_postfix(const ComputeConfigInfo* config, const ComputeMemoryInfo* memory, std::uint64_t* queue) {
-    ComputeConfigInfo localConfig{};
-    ComputeMemoryInfo localMemory{};
-    if (!config || !memory || !queue || !CopyInGuest(localConfig, config) || !CopyInGuest(localMemory, memory)) {
-        throw std::runtime_error("Videodec2: invalid argument pointer");
+    try {
+        ComputeConfigInfo localConfig{};
+        ComputeMemoryInfo localMemory{};
+        if (!config || !memory || !queue || !CopyInGuest(localConfig, config) || !CopyInGuest(localMemory, memory)) {
+            throw std::runtime_error("Videodec2: invalid argument pointer");
+        }
+        if (Trace()) std::fprintf(stderr, "[videodec2] AllocateComputeQueue config=%llu memory=%llu\n", static_cast<unsigned long long>(localConfig.thisSize), static_cast<unsigned long long>(localMemory.thisSize));
+        std::lock_guard guard(lock);
+        const std::uint64_t allocated = nextQueue;
+        if (!CopyOutGuest(queue, allocated)) throw std::runtime_error("Videodec2: invalid argument pointer");
+        ++nextQueue;
+        return 0;
+    } catch (const std::exception& error) {
+        return Videodec2Failure(__func__, error);
     }
-    if (Trace()) std::fprintf(stderr, "[videodec2] AllocateComputeQueue config=%llu memory=%llu\n", static_cast<unsigned long long>(localConfig.thisSize), static_cast<unsigned long long>(localMemory.thisSize));
-    std::lock_guard guard(lock);
-    const std::uint64_t allocated = nextQueue;
-    if (!CopyOutGuest(queue, allocated)) throw std::runtime_error("Videodec2: invalid argument pointer");
-    ++nextQueue;
-    return 0;
 }
 
 int APS5_VABI sceVideodec2ReleaseComputeQueue_nid_postfix(std::uint64_t queue) {
-    if (queue == 0) return Videodec2ErrorRefusedComputeQueue;
-    return 0;
+    try {
+        if (queue == 0) return Videodec2ErrorRefusedComputeQueue;
+        return 0;
+    } catch (const std::exception& error) {
+        return Videodec2Failure(__func__, error);
+    }
 }
 
 int APS5_VABI sceVideodec2QueryDecoderMemoryInfo_nid_postfix(const DecoderConfigInfo* config, DecoderMemoryInfo* memory) {
-    DecoderConfigInfo localConfig{};
-    DecoderMemoryInfo localMemory{};
-    if (!config || !memory || !CopyInGuest(localConfig, config) || !CopyInGuest(localMemory, memory)) {
-        throw std::runtime_error("Videodec2: invalid argument pointer");
-    }
-    if (Trace()) std::fprintf(stderr, "[videodec2] QueryDecoderMemoryInfo config=%llu memory=%llu codec=%u profile=%u %dx%d dpb=%d\n", static_cast<unsigned long long>(localConfig.thisSize), static_cast<unsigned long long>(localMemory.thisSize), localConfig.codecType, localConfig.profile, localConfig.maxFrameWidth, localConfig.maxFrameHeight, localConfig.maxDpbFrameCount);
-    localMemory.cpuMemorySize = WorkMemoryBytes;
-    localMemory.gpuMemorySize = WorkMemoryBytes;
-    localMemory.cpuGpuMemorySize = WorkMemoryBytes;
-    if (localConfig.maxFrameWidth <= 0 || localConfig.maxFrameHeight <= 0) {
+    try {
+        DecoderConfigInfo localConfig{};
+        DecoderMemoryInfo localMemory{};
+        if (!config || !memory || !CopyInGuest(localConfig, config) || !CopyInGuest(localMemory, memory)) {
+            throw std::runtime_error("Videodec2: invalid argument pointer");
+        }
+        if (Trace()) std::fprintf(stderr, "[videodec2] QueryDecoderMemoryInfo config=%llu memory=%llu codec=%u profile=%u %dx%d dpb=%d\n", static_cast<unsigned long long>(localConfig.thisSize), static_cast<unsigned long long>(localMemory.thisSize), localConfig.codecType, localConfig.profile, localConfig.maxFrameWidth, localConfig.maxFrameHeight, localConfig.maxDpbFrameCount);
+        localMemory.cpuMemorySize = WorkMemoryBytes;
+        localMemory.gpuMemorySize = WorkMemoryBytes;
+        localMemory.cpuGpuMemorySize = WorkMemoryBytes;
+        if (localConfig.maxFrameWidth <= 0 || localConfig.maxFrameHeight <= 0) {
+            if (!CopyOutGuest(memory, localMemory)) throw std::runtime_error("Videodec2: invalid argument pointer");
+            throw std::runtime_error("Videodec2: invalid frame dimensions");
+        }
+        const auto width = static_cast<std::uint32_t>(localConfig.maxFrameWidth);
+        const auto height = static_cast<std::uint32_t>(localConfig.maxFrameHeight);
+        localMemory.maxFrameBufferSize = LumaBytes(width, height, ConfiguredSampleBytes(localConfig.codecType, localConfig.profile)) * 3 / 2;
+        localMemory.frameBufferAlignment = PitchAlignment;
         if (!CopyOutGuest(memory, localMemory)) throw std::runtime_error("Videodec2: invalid argument pointer");
-        throw std::runtime_error("Videodec2: invalid frame dimensions");
+        return 0;
+    } catch (const std::exception& error) {
+        return Videodec2Failure(__func__, error);
     }
-    const auto width = static_cast<std::uint32_t>(localConfig.maxFrameWidth);
-    const auto height = static_cast<std::uint32_t>(localConfig.maxFrameHeight);
-    localMemory.maxFrameBufferSize = LumaBytes(width, height, ConfiguredSampleBytes(localConfig.codecType, localConfig.profile)) * 3 / 2;
-    localMemory.frameBufferAlignment = PitchAlignment;
-    if (!CopyOutGuest(memory, localMemory)) throw std::runtime_error("Videodec2: invalid argument pointer");
-    return 0;
 }
 
 static int CreateDecoderInternal(const DecoderConfigInfo& localConfig, const DecoderMemoryInfo& localMemory, std::uint64_t* handle) {
@@ -684,24 +714,32 @@ static int CreateDecoderInternal(const DecoderConfigInfo& localConfig, const Dec
 }
 
 int APS5_VABI sceVideodec2CreateDecoder_nid_postfix(const DecoderConfigInfo* config, const DecoderMemoryInfo* memory, std::uint64_t* handle) {
-    DecoderConfigInfo localConfig{};
-    DecoderMemoryInfo localMemory{};
-    if (!config || !memory || !handle || !CopyInGuest(localConfig, config) || !CopyInGuest(localMemory, memory)) {
-        throw std::runtime_error("Videodec2: invalid argument pointer");
+    try {
+        DecoderConfigInfo localConfig{};
+        DecoderMemoryInfo localMemory{};
+        if (!config || !memory || !handle || !CopyInGuest(localConfig, config) || !CopyInGuest(localMemory, memory)) {
+            throw std::runtime_error("Videodec2: invalid argument pointer");
+        }
+        return CreateDecoderInternal(localConfig, localMemory, handle);
+    } catch (const std::exception& error) {
+        return Videodec2Failure(__func__, error);
     }
-    return CreateDecoderInternal(localConfig, localMemory, handle);
 }
 
 int APS5_VABI sceVideodec2CreateDecoderBid(std::uint32_t bid, const DecoderConfigInfo* config, const DecoderMemoryInfo* memory, std::uint64_t* handle) {
-    if (!config) throw std::runtime_error("Videodec2: invalid argument pointer");
-    DecoderConfigInfo localConfig{};
-    if (!CopyInGuest(localConfig, config)) throw std::runtime_error("Videodec2: invalid argument pointer");
-    if (localConfig.resourceType == 1) return Videodec2ErrorResourceType;
-    if (!memory || !handle) throw std::runtime_error("Videodec2: invalid argument pointer");
-    DecoderMemoryInfo localMemory{};
-    if (!CopyInGuest(localMemory, memory)) throw std::runtime_error("Videodec2: invalid argument pointer");
-    if (bid != 1) NotImplemented_nid_no_patch(__func__);
-    return CreateDecoderInternal(localConfig, localMemory, handle);
+    try {
+        if (!config) throw std::runtime_error("Videodec2: invalid argument pointer");
+        DecoderConfigInfo localConfig{};
+        if (!CopyInGuest(localConfig, config)) throw std::runtime_error("Videodec2: invalid argument pointer");
+        if (localConfig.resourceType == 1) return Videodec2ErrorResourceType;
+        if (!memory || !handle) throw std::runtime_error("Videodec2: invalid argument pointer");
+        DecoderMemoryInfo localMemory{};
+        if (!CopyInGuest(localMemory, memory)) throw std::runtime_error("Videodec2: invalid argument pointer");
+        if (bid != 1) NotImplemented_nid_no_patch(__func__);
+        return CreateDecoderInternal(localConfig, localMemory, handle);
+    } catch (const std::exception& error) {
+        return Videodec2Failure(__func__, error);
+    }
 }
 
 int APS5_VABI sceVideodec2MapMemory(std::uint64_t handle, void* memory, std::uint64_t size) {
@@ -722,150 +760,166 @@ int APS5_VABI sceVideodec2QueryHevcDecoderMemoryInfo(const DecoderConfigInfo* co
 }
 
 int APS5_VABI sceVideodec2DeleteDecoder_nid_postfix(std::uint64_t handle) {
-    std::lock_guard guard(lock);
-    if (decoders.erase(handle) == 0) throw std::runtime_error("Videodec2: invalid decoder handle");
-    std::erase_if(pictureOwners, [handle](const auto& owner) { return owner.second == handle; });
-    return 0;
+    try {
+        std::lock_guard guard(lock);
+        if (decoders.erase(handle) == 0) throw std::runtime_error("Videodec2: invalid decoder handle");
+        std::erase_if(pictureOwners, [handle](const auto& owner) { return owner.second == handle; });
+        return 0;
+    } catch (const std::exception& error) {
+        return Videodec2Failure(__func__, error);
+    }
 }
 
 int APS5_VABI sceVideodec2Decode_nid_postfix(std::uint64_t handle, const InputData* input, FrameBuffer* frame, OutputInfo* output) {
-    InputData localInput{};
-    OutputInfo localOutput{};
-    FrameBuffer localFrame{};
-    if (!input || !output || !CopyInGuest(localInput, input)) {
-        throw std::runtime_error("Videodec2: invalid argument pointer");
-    }
-    const auto outputStatus = ReadOutputGuest(localOutput, output);
-    if (outputStatus == SizedReadStatus::BadPointer) throw std::runtime_error("Videodec2: invalid argument pointer");
-    if (outputStatus == SizedReadStatus::BadSize) return Videodec2ErrorStructureSize;
-    if (frame && !CopyInGuest(localFrame, frame)) {
-        throw std::runtime_error("Videodec2: invalid argument pointer");
-    }
-    const auto found = FindDecoder(handle);
-    if (!found) throw std::runtime_error("Videodec2: invalid decoder handle");
-    auto& decoder = *found;
-    std::lock_guard guard(decoder.mutex);
-    if (!localInput.auData || localInput.auSize == 0) {
-        ClearOutput(decoder, frame, frame ? &localFrame : nullptr, output, localOutput);
-        return localInput.auData ? Videodec2ErrorAccessUnitSize : Videodec2ErrorAccessUnitPointer;
-    }
-    if (Trace() && decoder.decoded < 3) std::fprintf(stderr, "[videodec2] Decode input=%llu frame=%llu output=%llu au=%llu pts=%llu size=%ux%u fb=%p/%llu\n", static_cast<unsigned long long>(localInput.thisSize), static_cast<unsigned long long>(frame ? localFrame.thisSize : 0), static_cast<unsigned long long>(localOutput.thisSize), static_cast<unsigned long long>(localInput.auSize), static_cast<unsigned long long>(localInput.ptsData), decoder.width, decoder.height, frame ? localFrame.frameBuffer : nullptr, static_cast<unsigned long long>(frame ? localFrame.frameBufferSize : 0));
-    ++decoder.decoded;
-    const Picture picture{localInput.ptsData, localInput.dtsData, localInput.attachedData};
-    if (decoder.flushing) {
-        avcodec_flush_buffers(decoder.context);
-        decoder.hevc.afterEnd = true;
-        decoder.flushing = false;
-    }
-    if (localInput.auSize > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) throw std::runtime_error("Videodec2: invalid access unit");
-    std::vector<std::uint8_t> auBytes(static_cast<std::size_t>(localInput.auSize));
-    if (!CopyInGuestBytes(auBytes.data(), localInput.auData, auBytes.size())) {
-        throw std::runtime_error("Videodec2: invalid argument pointer");
-    }
-    if (decoder.codec == CodecVp9) {
-        auto references = decoder.vp9References;
-        auto colors = decoder.vp9Colors;
-        const auto units = ParseVp9Packet(auBytes, references, colors);
-        for (const auto& unit : units) {
-            AVPacket* packet = av_packet_alloc();
-            if (!packet) throw std::runtime_error("Videodec2: cannot allocate VP9 packet");
-            const auto freePacket = [](AVPacket* value) { av_packet_free(&value); };
-            const std::unique_ptr<AVPacket, decltype(freePacket)> packetOwner(packet, freePacket);
-            if (av_new_packet(packet, static_cast<int>(unit.bytes.size())) < 0) throw std::runtime_error("Videodec2: cannot allocate VP9 packet data");
-            std::memcpy(packet->data, unit.bytes.data(), unit.bytes.size());
-            packet->pts = decoder.nextKey;
-            auto tagged = picture;
-            tagged.vp9 = unit.info;
-            tagged.vp9.ptsData = picture.pts;
-            tagged.vp9.dtsData = picture.dts;
-            tagged.vp9.attachedData = picture.attached;
-            const auto key = decoder.nextKey++;
-            decoder.inputs.emplace(key, tagged);
-            Send(decoder, packet);
-            if (!unit.shown) decoder.inputs.erase(key);
+    try {
+        InputData localInput{};
+        OutputInfo localOutput{};
+        FrameBuffer localFrame{};
+        if (!input || !output || !CopyInGuest(localInput, input)) {
+            throw std::runtime_error("Videodec2: invalid argument pointer");
         }
-        decoder.vp9References = references;
-        decoder.vp9Colors = colors;
+        const auto outputStatus = ReadOutputGuest(localOutput, output);
+        if (outputStatus == SizedReadStatus::BadPointer) throw std::runtime_error("Videodec2: invalid argument pointer");
+        if (outputStatus == SizedReadStatus::BadSize) return Videodec2ErrorStructureSize;
+        if (frame && !CopyInGuest(localFrame, frame)) {
+            throw std::runtime_error("Videodec2: invalid argument pointer");
+        }
+        const auto found = FindDecoder(handle);
+        if (!found) throw std::runtime_error("Videodec2: invalid decoder handle");
+        auto& decoder = *found;
+        std::lock_guard guard(decoder.mutex);
+        if (!localInput.auData || localInput.auSize == 0) {
+            ClearOutput(decoder, frame, frame ? &localFrame : nullptr, output, localOutput);
+            return localInput.auData ? Videodec2ErrorAccessUnitSize : Videodec2ErrorAccessUnitPointer;
+        }
+        if (Trace() && decoder.decoded < 3) std::fprintf(stderr, "[videodec2] Decode input=%llu frame=%llu output=%llu au=%llu pts=%llu size=%ux%u fb=%p/%llu\n", static_cast<unsigned long long>(localInput.thisSize), static_cast<unsigned long long>(frame ? localFrame.thisSize : 0), static_cast<unsigned long long>(localOutput.thisSize), static_cast<unsigned long long>(localInput.auSize), static_cast<unsigned long long>(localInput.ptsData), decoder.width, decoder.height, frame ? localFrame.frameBuffer : nullptr, static_cast<unsigned long long>(frame ? localFrame.frameBufferSize : 0));
+        ++decoder.decoded;
+        const Picture picture{localInput.ptsData, localInput.dtsData, localInput.attachedData};
+        if (decoder.flushing) {
+            avcodec_flush_buffers(decoder.context);
+            decoder.hevc.afterEnd = true;
+            decoder.flushing = false;
+        }
+        if (localInput.auSize > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) throw std::runtime_error("Videodec2: invalid access unit");
+        std::vector<std::uint8_t> auBytes(static_cast<std::size_t>(localInput.auSize));
+        if (!CopyInGuestBytes(auBytes.data(), localInput.auData, auBytes.size())) {
+            throw std::runtime_error("Videodec2: invalid argument pointer");
+        }
+        if (decoder.codec == CodecVp9) {
+            auto references = decoder.vp9References;
+            auto colors = decoder.vp9Colors;
+            const auto units = ParseVp9Packet(auBytes, references, colors);
+            for (const auto& unit : units) {
+                AVPacket* packet = av_packet_alloc();
+                if (!packet) throw std::runtime_error("Videodec2: cannot allocate VP9 packet");
+                const auto freePacket = [](AVPacket* value) { av_packet_free(&value); };
+                const std::unique_ptr<AVPacket, decltype(freePacket)> packetOwner(packet, freePacket);
+                if (av_new_packet(packet, static_cast<int>(unit.bytes.size())) < 0) throw std::runtime_error("Videodec2: cannot allocate VP9 packet data");
+                std::memcpy(packet->data, unit.bytes.data(), unit.bytes.size());
+                packet->pts = decoder.nextKey;
+                auto tagged = picture;
+                tagged.vp9 = unit.info;
+                tagged.vp9.ptsData = picture.pts;
+                tagged.vp9.dtsData = picture.dts;
+                tagged.vp9.attachedData = picture.attached;
+                const auto key = decoder.nextKey++;
+                decoder.inputs.emplace(key, tagged);
+                Send(decoder, packet);
+                if (!unit.shown) decoder.inputs.erase(key);
+            }
+            decoder.vp9References = references;
+            decoder.vp9Colors = colors;
+            EmitDecoded(handle, decoder, frame, frame ? &localFrame : nullptr, output, localOutput);
+            return 0;
+        }
+        const auto* unit = ToAnnexB(decoder, auBytes.data(), auBytes.size());
+        if ((decoder.codec == CodecAvc && !CarriesAvcSlice(*unit)) || (decoder.codec == CodecHevc && !CarriesHevcSlice(*unit))) {
+            if (decoder.parameterSets.size() + unit->size() > MaxParameterSetsBytes) throw std::runtime_error("Videodec2: invalid access unit");
+            if (decoder.codec == CodecAvc) Videodec2Avc::Parse_nid_no_patch(decoder.avc, *unit);
+            else Videodec2Hevc::Parse_nid_no_patch(decoder.hevc, *unit);
+            decoder.parameterSets.insert(decoder.parameterSets.end(), unit->begin(), unit->end());
+            EmitDecoded(handle, decoder, frame, frame ? &localFrame : nullptr, output, localOutput);
+            return 0;
+        }
+        AVPacket* packet = av_packet_alloc();
+        if (!packet) throw std::runtime_error("Videodec2: cannot allocate packet");
+        const auto freePacket = [](AVPacket* value) { av_packet_free(&value); };
+        const std::unique_ptr<AVPacket, decltype(freePacket)> packetOwner(packet, freePacket);
+        if (decoder.parameterSets.size() + unit->size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) throw std::runtime_error("Videodec2: invalid access unit");
+        if (av_new_packet(packet, static_cast<int>(decoder.parameterSets.size() + unit->size())) < 0) throw std::runtime_error("Videodec2: cannot allocate packet data");
+        if (!decoder.parameterSets.empty()) std::memcpy(packet->data, decoder.parameterSets.data(), decoder.parameterSets.size());
+        std::memcpy(packet->data + decoder.parameterSets.size(), unit->data(), unit->size());
+        decoder.parameterSets.clear();
+        packet->pts = decoder.nextKey;
+        auto tagged = picture;
+        tagged.hevcIdr = decoder.codec == CodecHevc && StartsHevcIdr(*unit);
+        tagged.avcIdr = decoder.codec == CodecAvc && StartsAvcIdr(*unit);
+        if (decoder.codec == CodecHevc) {
+            tagged.hevc = Videodec2Hevc::Parse_nid_no_patch(decoder.hevc, *unit);
+            tagged.hevc.info.ptsData = picture.pts;
+            tagged.hevc.info.dtsData = picture.dts;
+            tagged.hevc.info.attachedData = picture.attached;
+        }
+        if (decoder.codec == CodecAvc) {
+            tagged.avc = Videodec2Avc::Parse_nid_no_patch(decoder.avc, *unit);
+            tagged.avc.info.ptsData = picture.pts;
+            tagged.avc.info.dtsData = picture.dts;
+            tagged.avc.info.attachedData = picture.attached;
+        }
+        decoder.inputs.emplace(decoder.nextKey++, tagged);
+        Send(decoder, packet);
         EmitDecoded(handle, decoder, frame, frame ? &localFrame : nullptr, output, localOutput);
         return 0;
+    } catch (const std::exception& error) {
+        return Videodec2Failure(__func__, error);
     }
-    const auto* unit = ToAnnexB(decoder, auBytes.data(), auBytes.size());
-    if ((decoder.codec == CodecAvc && !CarriesAvcSlice(*unit)) || (decoder.codec == CodecHevc && !CarriesHevcSlice(*unit))) {
-        if (decoder.parameterSets.size() + unit->size() > MaxParameterSetsBytes) throw std::runtime_error("Videodec2: invalid access unit");
-        if (decoder.codec == CodecAvc) Videodec2Avc::Parse_nid_no_patch(decoder.avc, *unit);
-        else Videodec2Hevc::Parse_nid_no_patch(decoder.hevc, *unit);
-        decoder.parameterSets.insert(decoder.parameterSets.end(), unit->begin(), unit->end());
-        EmitDecoded(handle, decoder, frame, frame ? &localFrame : nullptr, output, localOutput);
-        return 0;
-    }
-    AVPacket* packet = av_packet_alloc();
-    if (!packet) throw std::runtime_error("Videodec2: cannot allocate packet");
-    const auto freePacket = [](AVPacket* value) { av_packet_free(&value); };
-    const std::unique_ptr<AVPacket, decltype(freePacket)> packetOwner(packet, freePacket);
-    if (decoder.parameterSets.size() + unit->size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) throw std::runtime_error("Videodec2: invalid access unit");
-    if (av_new_packet(packet, static_cast<int>(decoder.parameterSets.size() + unit->size())) < 0) throw std::runtime_error("Videodec2: cannot allocate packet data");
-    if (!decoder.parameterSets.empty()) std::memcpy(packet->data, decoder.parameterSets.data(), decoder.parameterSets.size());
-    std::memcpy(packet->data + decoder.parameterSets.size(), unit->data(), unit->size());
-    decoder.parameterSets.clear();
-    packet->pts = decoder.nextKey;
-    auto tagged = picture;
-    tagged.hevcIdr = decoder.codec == CodecHevc && StartsHevcIdr(*unit);
-    tagged.avcIdr = decoder.codec == CodecAvc && StartsAvcIdr(*unit);
-    if (decoder.codec == CodecHevc) {
-        tagged.hevc = Videodec2Hevc::Parse_nid_no_patch(decoder.hevc, *unit);
-        tagged.hevc.info.ptsData = picture.pts;
-        tagged.hevc.info.dtsData = picture.dts;
-        tagged.hevc.info.attachedData = picture.attached;
-    }
-    if (decoder.codec == CodecAvc) {
-        tagged.avc = Videodec2Avc::Parse_nid_no_patch(decoder.avc, *unit);
-        tagged.avc.info.ptsData = picture.pts;
-        tagged.avc.info.dtsData = picture.dts;
-        tagged.avc.info.attachedData = picture.attached;
-    }
-    decoder.inputs.emplace(decoder.nextKey++, tagged);
-    Send(decoder, packet);
-    EmitDecoded(handle, decoder, frame, frame ? &localFrame : nullptr, output, localOutput);
-    return 0;
 }
 
 int APS5_VABI sceVideodec2Flush_nid_postfix(std::uint64_t handle, FrameBuffer* frame, OutputInfo* output) {
-    OutputInfo localOutput{};
-    FrameBuffer localFrame{};
-    const auto outputStatus = ReadOutputGuest(localOutput, output);
-    if (outputStatus == SizedReadStatus::BadPointer) throw std::runtime_error("Videodec2: invalid argument pointer");
-    if (outputStatus == SizedReadStatus::BadSize) return Videodec2ErrorStructureSize;
-    if (frame && !CopyInGuest(localFrame, frame)) throw std::runtime_error("Videodec2: invalid argument pointer");
-    const auto found = FindDecoder(handle);
-    if (!found) throw std::runtime_error("Videodec2: invalid decoder handle");
-    auto& decoder = *found;
-    std::lock_guard guard(decoder.mutex);
-    if (!decoder.flushing && decoder.ready.empty() && !decoder.inputs.empty()) {
-        Send(decoder, nullptr);
-        decoder.flushing = true;
+    try {
+        OutputInfo localOutput{};
+        FrameBuffer localFrame{};
+        const auto outputStatus = ReadOutputGuest(localOutput, output);
+        if (outputStatus == SizedReadStatus::BadPointer) throw std::runtime_error("Videodec2: invalid argument pointer");
+        if (outputStatus == SizedReadStatus::BadSize) return Videodec2ErrorStructureSize;
+        if (frame && !CopyInGuest(localFrame, frame)) throw std::runtime_error("Videodec2: invalid argument pointer");
+        const auto found = FindDecoder(handle);
+        if (!found) throw std::runtime_error("Videodec2: invalid decoder handle");
+        auto& decoder = *found;
+        std::lock_guard guard(decoder.mutex);
+        if (!decoder.flushing && decoder.ready.empty() && !decoder.inputs.empty()) {
+            Send(decoder, nullptr);
+            decoder.flushing = true;
+        }
+        EmitDecoded(handle, decoder, frame, frame ? &localFrame : nullptr, output, localOutput);
+        return 0;
+    } catch (const std::exception& error) {
+        return Videodec2Failure(__func__, error);
     }
-    EmitDecoded(handle, decoder, frame, frame ? &localFrame : nullptr, output, localOutput);
-    return 0;
 }
 
 int APS5_VABI sceVideodec2Reset_nid_postfix(std::uint64_t handle) {
-    const auto found = FindDecoder(handle);
-    if (!found) throw std::runtime_error("Videodec2: invalid decoder handle");
-    auto& decoder = *found;
-    std::lock_guard guard(decoder.mutex);
-    decoder.pictures.clear();
-    decoder.vp9References = {};
-    decoder.vp9Colors = {};
-    {
-        std::lock_guard ownersGuard(lock);
-        std::erase_if(pictureOwners, [handle](const auto& owner) { return owner.second == handle; });
+    try {
+        const auto found = FindDecoder(handle);
+        if (!found) throw std::runtime_error("Videodec2: invalid decoder handle");
+        auto& decoder = *found;
+        std::lock_guard guard(decoder.mutex);
+        decoder.pictures.clear();
+        decoder.vp9References = {};
+        decoder.vp9Colors = {};
+        {
+            std::lock_guard ownersGuard(lock);
+            std::erase_if(pictureOwners, [handle](const auto& owner) { return owner.second == handle; });
+        }
+        avcodec_flush_buffers(decoder.context);
+        decoder.hevc.afterEnd = true;
+        decoder.ready.clear();
+        decoder.inputs.clear();
+        decoder.flushing = false;
+        return 0;
+    } catch (const std::exception& error) {
+        return Videodec2Failure(__func__, error);
     }
-    avcodec_flush_buffers(decoder.context);
-    decoder.hevc.afterEnd = true;
-    decoder.ready.clear();
-    decoder.inputs.clear();
-    decoder.flushing = false;
-    return 0;
 }
 
 static std::uint64_t PictureInfoSize(const void* info) {

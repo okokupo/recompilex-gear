@@ -15,7 +15,7 @@ namespace {
 using Vector = std::array<double, 3>;
 
 Vector ReadVector(const Ngs2GeomVector& value) {
-    if (!std::isfinite(value.x) || !std::isfinite(value.y) || !std::isfinite(value.z)) APS5_INVALID_ARG_EX;
+    if (!std::isfinite(value.x) || !std::isfinite(value.y) || !std::isfinite(value.z)) Ngs2Reject(std::string(__func__) + ": a geometry vector is not finite", SCE_NGS2_ERROR_INVALID_PARAM_ID);
     return {value.x, value.y, value.z};
 }
 
@@ -29,7 +29,7 @@ Vector Cross(const Vector& left, const Vector& right) {
 
 Vector Unit(Vector value) {
     const double length = std::hypot(value[0], value[1], value[2]);
-    if (!(length > 0.0)) APS5_INVALID_ARG_EX;
+    if (!(length > 0.0)) Ngs2Reject(std::string(__func__) + ": a zero-length vector has no unit vector", SCE_NGS2_ERROR_INVALID_PARAM_ID);
     for (auto& component : value) component /= length;
     return value;
 }
@@ -44,7 +44,10 @@ int Ngs2GeomCalcListener(const Ngs2GeomListenerParam* param, Ngs2GeomListenerWor
     if (param == nullptr) return SCE_NGS2_ERROR_INVALID_GEOM_LISTENER_ADDRESS;
     if (outWork == nullptr) return SCE_NGS2_ERROR_INVALID_OUT_ADDRESS;
     if (flags > 1) return SCE_NGS2_ERROR_INVALID_GEOM_FLAG;
-    if (!std::isfinite(param->sound_speed) || param->sound_speed <= 0.0f) APS5_INVALID_ARG_EX;
+    if (!std::isfinite(param->sound_speed) || param->sound_speed <= 0.0f) {
+        APS5_LOG_ERR("NGS2: sceNgs2GeomCalcListener rejected sound speed %g", static_cast<double>(param->sound_speed));
+        return SCE_NGS2_ERROR_INVALID_PARAM_ID;
+    }
     const Vector position = ReadVector(param->position);
     ReadVector(param->velocity);
     const Vector front = Unit(ReadVector(param->orient_front));
@@ -62,7 +65,10 @@ int Ngs2GeomCalcListener(const Ngs2GeomListenerParam* param, Ngs2GeomListenerWor
     for (std::size_t row = 0; row < axes.size(); row++) {
         for (std::size_t column = 0; column < 3; column++) work.matrix[row][column] = static_cast<float>(axes[row][column]);
         const double translation = -Dot(axes[row], position);
-        if (std::abs(translation) > std::numeric_limits<float>::max()) APS5_INVALID_ARG_EX;
+        if (std::abs(translation) > std::numeric_limits<float>::max()) {
+            APS5_LOG_ERR("NGS2: sceNgs2GeomCalcListener rejected a listener translation of %g", translation);
+            return SCE_NGS2_ERROR_INVALID_PARAM_ID;
+        }
         work.matrix[row][3] = static_cast<float>(translation);
     }
     work.matrix[3][3] = 1.0f;
@@ -102,7 +108,10 @@ int Ngs2GeomResetSourceParam(Ngs2GeomSourceParam* out_source_param) {
 }
 
 int Ngs2GeomApply(const Ngs2GeomListenerWork* listener, const Ngs2GeomSourceParam* source, Ngs2GeomAttribute* out_attrib, std::uint32_t flags) {
-    if (listener == nullptr || source == nullptr) APS5_INVALID_ARG_EX;
+    if (listener == nullptr || source == nullptr) {
+        APS5_LOG_CHARS_ERR("NGS2: sceNgs2GeomApply requires a listener work and a source");
+        return SCE_NGS2_ERROR_INVALID_GEOM_LISTENER_ADDRESS;
+    }
     if (out_attrib == nullptr) return SCE_NGS2_ERROR_INVALID_OUT_ADDRESS;
     (void)flags;
     std::memset(out_attrib, 0, sizeof(*out_attrib));

@@ -562,7 +562,10 @@ int APS5_VABI sceNgs2SystemGetUserData(uintptr_t system_handle, uintptr_t* user_
     const Ngs2Lock lock;
     const auto* system = Ngs2FindSystem(system_handle);
     if (system == nullptr) return SCE_NGS2_ERROR_INVALID_SYSTEM_HANDLE;
-    if (user_data == nullptr || !WriteGuest(user_data, system->userData)) APS5_INVALID_ARG_EX;
+    if (user_data == nullptr || !WriteGuest(user_data, system->userData)) {
+        APS5_LOG_CHARS_ERR("NGS2: sceNgs2SystemGetUserData rejected the user data output");
+        return SCE_NGS2_ERROR_INVALID_OUT_ADDRESS;
+    }
     return SCE_NGS2_OK;
 }
 
@@ -669,7 +672,10 @@ int APS5_VABI sceNgs2SystemResetOption(Ngs2SystemOption* option) {
 
 int APS5_VABI sceNgs2ReportRegisterHandler(uint32_t report_type, Ngs2ReportHandler handler, uintptr_t user_data, Ngs2Handle* out_handle) {
     if (out_handle == nullptr) return SCE_NGS2_ERROR_INVALID_OUT_ADDRESS;
-    if (handler == nullptr) APS5_INVALID_ARG_EX;
+    if (handler == nullptr) {
+        APS5_LOG_CHARS_ERR("NGS2: sceNgs2ReportRegisterHandler requires a handler");
+        return SCE_NGS2_ERROR_INVALID_PARAM_ID;
+    }
     const Ngs2Lock lock;
     std::unique_ptr<Ngs2ReportRegistration> registration(new Ngs2ReportRegistration{report_type, handler, user_data});
     if (!WriteGuest(out_handle, reinterpret_cast<Ngs2Handle>(registration.get()))) return SCE_NGS2_ERROR_INVALID_OUT_ADDRESS;

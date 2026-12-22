@@ -127,6 +127,29 @@ def needed_libraries(elf):
     return re.findall(r"\(NEEDED\)\s+Shared library: \[([^\]]+)\]", text)
 
 
+NID = re.compile(r"[0-9A-Za-z+-]{11}")
+STOP_HANDLER = "_NotImplemented_nid_no_patch"
+
+
+def missing_imports(system):
+    return [name for name in system if NID.fullmatch(name.removeprefix("_"))]
+
+
+def missing_imports_source(symbols):
+    def quoted(text):
+        return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+    text = ".section __TEXT,__text,regular,pure_instructions\n"
+    for index, symbol in enumerate(symbols):
+        name, label = quoted(symbol), f"Lrx_missing_{index}"
+        text += f".p2align 2\n.globl {name}\n{name}:\n"
+        text += f"    adrp x0, {label}@PAGE\n    add x0, x0, {label}@PAGEOFF\n    b {STOP_HANDLER}\n"
+    text += ".section __TEXT,__cstring,cstring_literals\n"
+    for index, symbol in enumerate(symbols):
+        text += f"Lrx_missing_{index}:\n    .asciz {quoted(symbol.removeprefix('_'))}\n"
+    return text
+
+
 def link(work, prx, runtime, app):
     objdump, nm, ld = tool("llvm-objdump-18", "llvm-objdump"), tool("llvm-nm-18", "llvm-nm"), tool("ld64.lld-18", "ld64.lld")
     objects = sorted((work / "objects").glob("*.o"))
@@ -145,13 +168,29 @@ def link(work, prx, runtime, app):
     unexpected = [name for name in system if name.startswith("__ZN2rx") or name.endswith("_nid_no_patch") or name.endswith("_nid_postfix")]
     if unexpected:
         sys.exit("convert: no library exports " + ", ".join(unexpected[:10]))
+    stub, stubs = work / "MissingImports.o", []
+    stub.unlink(missing_ok=True)
+    missing = missing_imports(system)
+    if missing:
+        if STOP_HANDLER not in exports(objdump, runtime):
+            provider = next((name for name in order if STOP_HANDLER in exports(objdump, prx / name)), None)
+            if provider is None:
+                sys.exit("convert: no library exports " + STOP_HANDLER)
+            if provider not in chosen:
+                chosen.append(provider)
+        source = work / "MissingImports.s"
+        source.write_text(missing_imports_source(missing))
+        run([tool("clang-18", "clang"), "--target=" + TARGET, "-c", source, "-o", stub])
+        stubs = [stub]
+        system = [name for name in system if name not in missing]
+        log(f"{len(missing)} imports no library provides yet ({', '.join(name.removeprefix('_') for name in missing)}); the game stops with the import's name if it calls one")
     tbd = work / "libSystem.tbd"
     tbd.write_text("--- !tapi-tbd\ntbd-version: 4\ntargets: [ arm64-ios ]\ninstall-name: '/usr/lib/libSystem.B.dylib'\ncurrent-version: 0\ncompatibility-version: 0\nexports:\n  - targets: [ arm64-ios ]\n    symbols: [ "
                    + ", ".join(f"'{name}'" for name in ["dyld_stub_binder", *system]) + " ]\n...\n")
     log(f"linking against {len(chosen)} libraries; from the system: {', '.join(system) or 'nothing'}")
     output = work / "Game.dylib"
     run([ld, "-dylib", "-arch", "arm64", "-platform_version", "ios", "18.0", "18.0", "-install_name", "@rpath/Game.dylib", "-rpath", "@loader_path", "-rpath", "@executable_path/Frameworks",
-         "-o", output, *objects, *[prx / name for name in chosen], runtime, tbd])
+         "-o", output, *objects, *stubs, *[prx / name for name in chosen], runtime, tbd])
     return output
 
 

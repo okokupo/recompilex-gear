@@ -43,7 +43,7 @@ static bool MatrixInfoThrows(uintptr_t voice, std::uint32_t matrixId) {
     std::memset(&info, 0xa5, sizeof(info));
     bool threw = false;
     try {
-        sceNgs2VoiceGetMatrixInfo(voice, matrixId, &info, sizeof(info));
+        threw = sceNgs2VoiceGetMatrixInfo(voice, matrixId, &info, sizeof(info)) != SCE_NGS2_OK;
 
     } catch (const TException&) {
         threw = true;

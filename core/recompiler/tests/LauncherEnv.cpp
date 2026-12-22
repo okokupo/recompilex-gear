@@ -52,7 +52,7 @@ int main() {
         Check(Has(plan.set, "ANYPS5_UPSCALE", "fsr"), "page: upscale from the page");
         Check(Has(plan.set, "ANYPS5_FPS_LIMIT", "60"), "page: fps limit from the page");
         Check(Has(plan.set, "ANYPS5_RUMBLE", "100"), "page: rumble at its default");
-        Check(Has(plan.set, "ANYPS5_LANGUAGE", "1"), "page: language at its default");
+        Check(Has(plan.set, "ANYPS5_LANGUAGE", "auto"), "page: language at its default");
         Check(Has(plan.set, "ANYPS5_FSR_SHARPNESS", "0.2"), "page: sharpness at its default");
         Check(Has(plan.set, "ANYPS5_PRESENT_MODE", "fifo"), "page: present mode at its default");
         Check(Has(plan.set, "ANYPS5_ASPECT", "keep"), "page: aspect at its default");
@@ -155,7 +155,7 @@ int main() {
     }
     {
         Plan plan = Compose(Make("", "ANYPS5_LANGUAGE=31\n", ""));
-        Check(!Has(plan.set, "ANYPS5_LANGUAGE", "31") && Has(plan.set, "ANYPS5_LANGUAGE", "1"), "invalid: a language number out of range never reaches the game");
+        Check(!Has(plan.set, "ANYPS5_LANGUAGE", "31") && Has(plan.set, "ANYPS5_LANGUAGE", "auto"), "invalid: a language number out of range never reaches the game");
     }
     {
         Plan plan = Compose(Make("rumble=007\n", "", ""));

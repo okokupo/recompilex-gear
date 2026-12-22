@@ -31,7 +31,7 @@ const Sample kValid[]{
     {SettingId::Language, "0", true, "0"}, {SettingId::Language, "1", true, "1"}, {SettingId::Language, "30", true, "30"},
     {SettingId::Language, "21", true, "21"}, {SettingId::Language, "auto", true, "auto"}, {SettingId::Language, "AUTO", true, "auto"},
     {SettingId::Language, "Auto", true, "auto"}, {SettingId::Language, "01", true, "1"}, {SettingId::Language, "-0", true, "0"},
-    {SettingId::Language, "", true, "1"}, {SettingId::Language, " 11 ", true, "11"},
+    {SettingId::Language, "", true, "auto"}, {SettingId::Language, " 11 ", true, "11"},
     {SettingId::Rumble, "0", true, "0"}, {SettingId::Rumble, "100", true, "100"}, {SettingId::Rumble, "50", true, "50"},
     {SettingId::Rumble, "007", true, "7"}, {SettingId::Rumble, "000", true, "0"}, {SettingId::Rumble, " 60 ", true, "60"},
     {SettingId::FpsLimit, "0", true, "0"}, {SettingId::FpsLimit, "0.000", true, "0"}, {SettingId::FpsLimit, "0.00", true, "0"},

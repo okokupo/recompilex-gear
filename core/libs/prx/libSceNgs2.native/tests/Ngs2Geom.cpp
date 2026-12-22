@@ -107,7 +107,7 @@ static void RejectListener(const Ngs2GeomListenerParam* param, std::uint32_t fla
     std::memcpy(before, &work, sizeof(work));
     bool rejected = false;
     try {
-        sceNgs2GeomCalcListener(param, &work, flags);
+        rejected = sceNgs2GeomCalcListener(param, &work, flags) != SCE_NGS2_OK;
 
     } catch (const std::exception&) {
         rejected = true;

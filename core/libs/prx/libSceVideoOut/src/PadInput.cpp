@@ -13,7 +13,9 @@
 
 #include "SDL.h"
 #include "prx/libSceVideoOut/include/PadInput.hpp"
+#include "prx/libSceVideoOut/include/PadMappingStatus.hpp"
 #include "prx/libSceVideoOut/include/Pro2Ble.hpp"
+#include "prx/libSceVideoOut/include/Switch2Proto.hpp"
 #include "prx/libSceVideoOut/include/DualSenseStatus.hpp"
 #include "prx/libScePad/include/PadTriggerEffect.hpp"
 #include "prx/libSceVideoOut/include/PadStatusSdl.hpp"
@@ -91,6 +93,22 @@ PadInput::PadInput() : PadInput(Pad::LoadInputMapping(appTitleId())) {
 
 static_assert(PAD_MAX_CONTROLLERS == AgcDriver::PadStatusSlots, "the pad status panel lists one line per controller slot");
 static_assert(PAD_MAX_CONTROLLERS == Pad::ControllerAssignmentSlots, "controller assignment must cover every pad slot");
+static_assert(PAD_MAX_CONTROLLERS == PadMappingStatus::Slots, "the button mapping page follows one of the pad slots");
+
+namespace {
+
+PadMappingStatus::Registry mappingStatus;
+
+int ExposedPaddles(SDL_GameController* controller) {
+    const bool pro2 = SDL_GameControllerGetVendor(controller) == Pad::Pro2::VendorId && SDL_GameControllerGetProduct(controller) == Pad::Pro2::ProProductId;
+    if (pro2) return 0x3;
+    return (SDL_GameControllerHasButton(controller, SDL_CONTROLLER_BUTTON_PADDLE1) == SDL_TRUE ? 1 : 0) |
+        (SDL_GameControllerHasButton(controller, SDL_CONTROLLER_BUTTON_PADDLE2) == SDL_TRUE ? 2 : 0) |
+        (SDL_GameControllerHasButton(controller, SDL_CONTROLLER_BUTTON_PADDLE3) == SDL_TRUE ? 4 : 0) |
+        (SDL_GameControllerHasButton(controller, SDL_CONTROLLER_BUTTON_PADDLE4) == SDL_TRUE ? 8 : 0);
+}
+
+}
 
 PadInput::PadInput(Pad::InputConfiguration configuration) : mappings(std::move(configuration)), appliedMapping(mappings.Snapshot()), keyboardMouse(*appliedMapping), statusProvider{[this] { return statusSnapshot(); }}, port0Mode(PadScriptActive_nid_postfix() ? Port0Presence::Mode::Default : Port0Presence::ConfiguredMode()), port0(port0Mode, false) {
     static_cast<void>(Pad::RumblePercent());
@@ -171,10 +189,12 @@ void PadInput::openController(int deviceIndex) {
     const char* name = SDL_GameControllerName(gc);
     slots[slot].kind = PadKindFromSdl(SDL_GameControllerGetType(gc));
     slots[slot].name = name != nullptr ? name : "";
-    APS5_LOG_OUT("Pad: connected game controller (slot %d): %s (type %d, sensors accel=%d gyro=%d, touchpads=%d, led=%d, trigger rumble=%d)",
+    const int paddles = ExposedPaddles(gc);
+    mappingStatus.Connect(static_cast<std::size_t>(slot), static_cast<std::uint32_t>(paddles), slots[slot].name.c_str());
+    APS5_LOG_OUT("Pad: connected game controller (slot %d): %s (type %d, sensors accel=%d gyro=%d, touchpads=%d, led=%d, trigger rumble=%d, paddles=0x%x)",
         slot, name != nullptr ? name : "unknown", static_cast<int>(SDL_GameControllerGetType(gc)),
         SDL_GameControllerHasSensor(gc, SDL_SENSOR_ACCEL) == SDL_TRUE, SDL_GameControllerHasSensor(gc, SDL_SENSOR_GYRO) == SDL_TRUE,
-        SDL_GameControllerGetNumTouchpads(gc), SDL_GameControllerHasLED(gc) == SDL_TRUE, SDL_GameControllerHasRumbleTriggers(gc) == SDL_TRUE);
+        SDL_GameControllerGetNumTouchpads(gc), SDL_GameControllerHasLED(gc) == SDL_TRUE, SDL_GameControllerHasRumbleTriggers(gc) == SDL_TRUE, paddles);
     if (identifyMode != Pad::IdentifyMode::Off) {
         if (SDL_GameControllerHasRumble(gc) == SDL_TRUE) {
             slots[slot].identify.Bind(std::chrono::steady_clock::now(), static_cast<unsigned>(slot) + 1, identifyMode);
@@ -301,6 +321,7 @@ void PadInput::closeController(int slot) {
     if (slot == 0) closeHaptics();
     if (slots[slot].controller == nullptr) return;
     controllerAssignment.Disconnect(slot);
+    mappingStatus.Disconnect(static_cast<std::size_t>(slot));
     SDL_GameControllerClose(slots[slot].controller);
     slots[slot].controller = nullptr;
     slots[slot].instanceId = -1;
@@ -562,6 +583,7 @@ void PadInput::HandleEvent(const SDL_Event& event, DisplayWindow& window) {
         for (int slot = 0; slot < PAD_MAX_CONTROLLERS; ++slot) {
             if (slots[slot].controller != nullptr && slots[slot].instanceId == which) {
                 slots[slot].state = sampleController(slot);
+                if (event.type == SDL_CONTROLLERBUTTONDOWN) mappingStatus.Press(static_cast<std::size_t>(slot), SDL_GameControllerGetStringForButton(static_cast<SDL_GameControllerButton>(event.cbutton.button)));
                 const bool trigger = event.type == SDL_CONTROLLERAXISMOTION &&
                     (event.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT || event.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
                 if (slot == 0 && (event.type == SDL_CONTROLLERBUTTONDOWN || event.type == SDL_CONTROLLERBUTTONUP || trigger)) dispatchPadChords(window);
@@ -718,4 +740,9 @@ void PadInput::publish(std::uint64_t frame, int slot) {
     } else {
         PadPublishInputForPort_nid_postfix(slot, handOff(slot, slots[slot].state));
     }
+}
+
+extern "C" void PadMappingStatus_nid_no_patch(PadMappingStatus::Snapshot* snapshot) {
+    if (snapshot == nullptr) return;
+    *snapshot = mappingStatus.Read();
 }
