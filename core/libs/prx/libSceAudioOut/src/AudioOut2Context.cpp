@@ -514,7 +514,11 @@ int APS5_VABI sceAudioOut2ContextPush(AudioOut2ContextHandle ctx, uint32_t block
     }
     if (blocking) now = WaitForRoom(*context, lock);
     if (context->advancedMode && context->advancedGrains.empty()) {
-        if (!blocking) throw std::runtime_error("AudioOut2: a non-blocking push without a rendered grain is not implemented");
+        if (!blocking) {
+            context->fullRejects++;
+            if (context->fullRejects <= CALL_TRACE_FULL) AUDIOOUT2_TRACE("t=%.3f Push ctx %p non-blocking in advanced mode without a rendered grain: rejected\n", AudioOut2TraceSeconds(), static_cast<void*>(context));
+            return SCE_AUDIO_OUT2_ERROR_QUEUE_FULL;
+        }
         if (!context->grainReady.wait(lock, LibcShutdownToken_nid_postfix(), [&] { return !context->advancedGrains.empty(); })) throw ProcessShutdown{};
         now = Now(*context);
         Drain(*context, now);
