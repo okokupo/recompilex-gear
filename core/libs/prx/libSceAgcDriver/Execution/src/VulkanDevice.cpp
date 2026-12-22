@@ -927,6 +927,10 @@ struct VulkanDevice::State {
     std::unique_ptr<PerformanceOverlay> overlay;
     std::unique_ptr<PresentationUpscaler> upscaler;
     std::unique_ptr<MetalFxUpscaler> metalFx;
+    VkSemaphore metalFxTimeline = VK_NULL_HANDLE;
+    VkExtent2D metalFxStageExtent{};
+    std::uint64_t metalFxTimelineValue = 0;
+    bool metalFxObjects = false;
     std::unique_ptr<PerformanceOverlay> keyboard;
     std::unique_ptr<PerformanceOverlay> padStatus;
     VkFormat surfaceFormat = VK_FORMAT_B8G8R8A8_UNORM;
@@ -1440,6 +1444,7 @@ struct VulkanDevice::State {
             detiler.reset();
             colorTransfer.reset();
             overlay.reset();
+            metalFx.reset();
             upscaler.reset();
             planePass.reset();
             keyboard.reset();
@@ -1460,6 +1465,10 @@ struct VulkanDevice::State {
             const auto destroySemaphore = reinterpret_cast<PFN_vkDestroySemaphore>(deviceProc(device, "vkDestroySemaphore"));
             for (auto semaphore : rendered) {
                 if (semaphore) destroySemaphore(device, semaphore, nullptr);
+            }
+            if (metalFxTimeline) {
+                destroySemaphore(device, metalFxTimeline, nullptr);
+                metalFxTimeline = VK_NULL_HANDLE;
             }
             DestroyRetiredSwapchains();
             if (uploadMapping) reinterpret_cast<PFN_vkUnmapMemory>(deviceProc(device, "vkUnmapMemory"))(device, uploadMemory);
@@ -2011,6 +2020,10 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     if (window != nullptr && hasExtension(VK_EXT_HDR_METADATA_EXTENSION_NAME)) {
         deviceExtensions.push_back(VK_EXT_HDR_METADATA_EXTENSION_NAME);
         state->hdrMetadata = true;
+    }
+    if (window != nullptr && SelectUpscaleMode(std::getenv("ANYPS5_UPSCALE"), nullptr).metalfx && hasExtension("VK_EXT_metal_objects")) {
+        deviceExtensions.push_back("VK_EXT_metal_objects");
+        state->metalFxObjects = true;
     }
     if (state->fragmentBarycentricBuiltins) {
         deviceExtensions.push_back(VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME);
@@ -3281,9 +3294,21 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
         if (PresentationStretches_nid_postfix()) std::fprintf(stderr, "[present] ANYPS5_ASPECT=stretch: the display buffer fills the window, without keeping its aspect ratio\n");
         const auto upscale = SelectUpscaleMode(std::getenv("ANYPS5_UPSCALE"), std::getenv("ANYPS5_FSR_SHARPNESS"));
         if (upscale.metalfx) {
-            state->metalFx = std::make_unique<MetalFxUpscaler>();
+            const char* reason = "VK_EXT_metal_objects or timeline semaphores are unavailable";
+            const bool wired = state->metalFxObjects && state->timelineSemaphores;
+            if (wired) {
+                VkSemaphoreTypeCreateInfo type{};
+                type.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO;
+                type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+                VkSemaphoreCreateInfo semaphore{};
+                semaphore.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+                semaphore.pNext = &type;
+                check(state->DeviceFunction<PFN_vkCreateSemaphore>("vkCreateSemaphore")(state->device, &semaphore, nullptr, &state->metalFxTimeline), "vkCreateSemaphore MetalFX timeline");
+            }
+            state->metalFx = MetalFxUpscaler::Create(state->device, state->instance, wired ? state->instanceProc : nullptr, state->queue, state->metalFxTimeline);
+            if (wired) reason = state->metalFx->Reason();
             const auto& fx = state->metalFx->Support();
-            std::fprintf(stderr, "[present] ANYPS5_UPSCALE=metalfx: %s (Metal 4 spatial scaler %d, compiler %d, queue %d, scaler %d, colour usage 0x%x, output usage 0x%x, Metal 3 spatial scaler %d); the presentation scales with FSR 1 until the MetalFX frame path is wired\n", state->metalFx->Status(), fx.metal4Scaler, fx.compiler, fx.queue, fx.scaler, static_cast<unsigned>(fx.colorTextureUsage), static_cast<unsigned>(fx.outputTextureUsage), fx.metal3Scaler);
+            std::fprintf(stderr, "[present] ANYPS5_UPSCALE=metalfx: %s (Metal 4 spatial scaler %d, compiler %d, queue %d, scaler %d, colour usage 0x%x, output usage 0x%x, Metal 3 spatial scaler %d); %s%s\n", state->metalFx->Status(), fx.metal4Scaler, fx.compiler, fx.queue, fx.scaler, static_cast<unsigned>(fx.colorTextureUsage), static_cast<unsigned>(fx.outputTextureUsage), fx.metal3Scaler, reason, state->metalFx->Available() ? "; frames it cannot scale use FSR" : "; using FSR");
         }
         if (upscale.fsr || upscale.metalfx) {
             state->upscaler = std::make_unique<PresentationUpscaler>(graphicsContext(), state->presentSlots.size(), upscale.sharpness);
@@ -4510,6 +4535,7 @@ void VulkanDevice::recreateSwapchain(std::uint32_t width, std::uint32_t height, 
     state->retiredSwapchains.reserve(state->retiredSwapchains.size() + 1);
     VkSwapchainKHR replacement = VK_NULL_HANDLE;
     check(state->DeviceFunction<PFN_vkCreateSwapchainKHR>("vkCreateSwapchainKHR")(state->device, &create, nullptr, &replacement), "vkCreateSwapchainKHR resize");
+    if (state->metalFx != nullptr) state->metalFx->Invalidate();
     state->retiredSwapchains.push_back({state->swapchain, std::move(state->rendered)});
     state->swapchain = replacement;
     state->extent = create.imageExtent;
@@ -5021,6 +5047,7 @@ bool VulkanDevice::present(std::uint32_t width, std::uint32_t height, bool opaqu
     // (PresentWaitsForSlots); this is the fallback.
     const bool shared = !clearOnly && !direct && !drawn;
     const bool upscaled = state->upscaler != nullptr && !clearOnly && PresentationUpscaler::Upscales(width, height, state->extent);
+    bool metalfxFrame = false;
     if (shared && state->SharedSlotInFlight()) RetirePresents(0);
     // The next slot is the oldest; a caller that did not retire it first (PresentPixels) waits here.
     if (state->presentSlots[state->presentCursor].inFlight) RetirePresents(state->presentSlots.size() - 1);
@@ -5161,6 +5188,10 @@ bool VulkanDevice::present(std::uint32_t width, std::uint32_t height, bool opaqu
         if (upscaled) {
             const auto stageExtent = PresentationUpscaler::StageExtent(width, height, state->extent);
             const auto stage = state->upscaler->Stage(slotIndex, state->surfaceFormat, stageExtent);
+            if (state->metalFx != nullptr && (state->metalFxStageExtent.width != stageExtent.width || state->metalFxStageExtent.height != stageExtent.height)) {
+                state->metalFx->Invalidate();
+                state->metalFxStageExtent = stageExtent;
+            }
             if (drawn) {
                 state->presentation->Bind(slotIndex, resident->Image(), width, height, display->pixelFormat, whiteNits, residentLayer);
                 state->presentation->RecordStage(commands, slotIndex, stage, state->surfaceFormat, state->surfaceColorSpace, stageExtent, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -5171,7 +5202,18 @@ bool VulkanDevice::present(std::uint32_t width, std::uint32_t height, bool opaqu
                 else scaler->RecordStretch(commands, stage, whole);
                 state->upscaler->RecordStageWritten(commands, slotIndex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
             }
-            state->upscaler->RecordPresent(commands, slotIndex, width, height, barrier.image, state->extent, drawsOver ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+            metalfxFrame = !drawsOver && !PresentsOnOwnQueue() && state->metalFx != nullptr && state->metalFx->Available()
+                && state->metalFx->Select(stage, width, height, barrier.image, state->extent.width, state->extent.height);
+            if (metalfxFrame) {
+                VkImageMemoryBarrier present = barrier;
+                present.srcAccessMask = 0;
+                present.dstAccessMask = 0;
+                present.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                present.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+                pipelineBarrier(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &present);
+            } else {
+                state->upscaler->RecordPresent(commands, slotIndex, width, height, barrier.image, state->extent, drawsOver ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+            }
         } else if (drawn) {
             state->presentation->Bind(slotIndex, resident->Image(), width, height, display->pixelFormat, whiteNits, residentLayer);
             state->presentation->RecordPresent(commands, slotIndex, barrier.image, state->surfaceFormat, state->surfaceColorSpace, state->extent, drawsOver ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
@@ -5249,15 +5291,36 @@ bool VulkanDevice::present(std::uint32_t width, std::uint32_t height, bool opaqu
     if (slot.blitTimed && slot.queries != VK_NULL_HANDLE) state->DeviceFunction<PFN_vkCmdWriteTimestamp>("vkCmdWriteTimestamp")(commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot.queries, 1);
     check(state->DeviceFunction<PFN_vkEndCommandBuffer>("vkEndCommandBuffer")(commands), "vkEndCommandBuffer");
     APS5_LOG_CHARS_OUT_DEBUG("Presentation command buffer recorded");
+    VkSemaphore signalSemaphores[2] = {rendered, state->metalFxTimeline};
+    VkTimelineSemaphoreSubmitInfo metalfxSignal{};
+    metalfxSignal.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &commands;
     submit.signalSemaphoreCount = 1;
     submit.pSignalSemaphores = &rendered;
+    std::uint64_t metalfxReady = 0;
+    std::uint64_t metalfxDone = 0;
+    if (metalfxFrame) {
+        metalfxReady = state->metalFxTimelineValue + 1;
+        metalfxDone = metalfxReady + 1;
+        metalfxSignal.signalSemaphoreValueCount = 1;
+        metalfxSignal.pSignalSemaphoreValues = &metalfxReady;
+        submit.pNext = &metalfxSignal;
+        submit.signalSemaphoreCount = 2;
+        submit.pSignalSemaphores = signalSemaphores;
+    }
     timing.Mark("command_record_scale");
     // The slot's fence signaled (retired above) or was never used: the reset cannot block.
     check(state->DeviceFunction<PFN_vkResetFences>("vkResetFences")(state->device, 1, &slot.fence), "vkResetFences present");
     check(state->DeviceFunction<PFN_vkQueueSubmit>("vkQueueSubmit")(state->queue, 1, &submit, slot.fence), "vkQueueSubmit clear");
+    if (metalfxFrame) {
+        state->metalFxTimelineValue = metalfxDone;
+        if (!state->metalFx->Submit(metalfxReady, metalfxDone)) {
+            static std::once_flag reported;
+            std::call_once(reported, [] { std::fprintf(stderr, "[present] MetalFX could not submit a frame it had selected; that frame shows the swapchain image as it was\n"); });
+        }
+    }
     const auto submittedAt = std::chrono::steady_clock::now();
     timing.Mark("queue_submit");
     APS5_LOG_CHARS_OUT_DEBUG("Presentation vkQueueSubmit OK");

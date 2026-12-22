@@ -68,7 +68,7 @@ inline constexpr KeyInfo kKeys[]{
     {SettingId::FpsLimit, "fps_limit", "帧率上限", "ANYPS5_FPS_LIMIT", Kind::Decimal, "0",
      "每秒 0.5 到 1000000 帧，最多三位小数；0 为不限", {}, kFpsPresets},
     {SettingId::Upscale, "upscale", "画面放大", "ANYPS5_UPSCALE", Kind::Enum, "",
-     "fsr 用 FSR 1 放大；metalfx 记录 MetalFX（Metal 4，iOS 26 起）支持情况，画面暂同 FSR 1；关闭时保持双线性", kUpscaleChoices, {}},
+     "fsr 用 FSR 1 放大；metalfx 用 MetalFX（Metal 4，iOS 26 起）空间升频，设备或帧不支持时同 FSR 1；关闭时保持双线性", kUpscaleChoices, {}},
     {SettingId::FsrSharpness, "fsr_sharpness", "FSR 锐化", "ANYPS5_FSR_SHARPNESS", Kind::Decimal, "0.2",
      "0.0（最锐）到 2.0（最弱），仅在画面放大为 FSR 1 时生效", {}, {}},
     {SettingId::PresentMode, "present_mode", "呈现模式", "ANYPS5_PRESENT_MODE", Kind::Enum, "fifo",

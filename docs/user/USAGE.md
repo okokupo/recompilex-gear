@@ -676,7 +676,7 @@ FSR works on SDR and HDR10 output alike, on the values the display receives: sRG
 
 An empty value of either variable is the same as an unset one. The start fails on any other value of `ANYPS5_UPSCALE` than `fsr` and `metalfx`, and on an `ANYPS5_FSR_SHARPNESS` that is not a number from 0.0 to 2.0.
 
-`ANYPS5_UPSCALE=metalfx` (in the launcher settings: MetalFX (Metal 4)) asks for the MetalFX spatial scaler of Metal 4, which exists on iOS and iPadOS 26 and later. It currently only logs what the device supports, in the player log line starting with `[present] ANYPS5_UPSCALE=metalfx:`, and presents like `fsr` until the MetalFX frame path lands.
+`ANYPS5_UPSCALE=metalfx` (in the launcher settings: MetalFX (Metal 4)) asks for the MetalFX spatial scaler of Metal 4, which exists on iOS and iPadOS 26 and later. The player log line starting with `[present] ANYPS5_UPSCALE=metalfx:` states what the device offers; frames the scaler cannot take, and every frame on a device without it, scale like `fsr`.
 
 ### Benchmark reports
 
