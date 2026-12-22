@@ -11,6 +11,10 @@
 #include "prx/libSceAgc/Shader/include/ShaderUtils.hpp"
 #include "prx/libSceAgc/Shader/include/ShaderConstants.hpp"
 
+namespace {
+constexpr int GRAPHICS5_ERROR_INVALID_ALIGNMENT = static_cast<int>(0x8a6c0002u);
+}
+
 extern "C" {
 
 int APS5_VABI sceAgcCreateShader(Shader** dst, void* header, const volatile void* code) {
@@ -40,11 +44,13 @@ int APS5_VABI sceAgcCreateShader(Shader** dst, void* header, const volatile void
     auto* h = static_cast<Shader*>(header);
 
     if (h->file_header != ShaderRegs::SHADER_FILE_HEADER_MAGIC || h->version != ShaderRegs::SHADER_VERSION) {
-        throw std::runtime_error(std::string(fn) + ": invalid shader header or version");
+        APS5_LOG_ERR("%s: invalid shader header 0x%x or version %u", fn, static_cast<unsigned>(h->file_header), static_cast<unsigned>(h->version));
+        return ShaderRegs::GRAPHICS5_ERROR_INVALID_SHADER_PROGRAM;
     }
     const auto base = reinterpret_cast<std::uint64_t>(code);
     if ((base & ShaderRegs::SHADER_BASE_ALIGN_MASK) != 0 || h->shader_size == 0 || (h->shader_size & 3u) != 0) {
-        throw std::runtime_error(std::string(fn) + ": invalid shader code address or size");
+        APS5_LOG_ERR("%s: invalid shader code address 0x%llx or size 0x%x", fn, static_cast<unsigned long long>(base), static_cast<unsigned>(h->shader_size));
+        return GRAPHICS5_ERROR_INVALID_ALIGNMENT;
     }
     std::uint32_t programOffset = 0;
     (void)GetProgramAddressRegisterOffset(h->type, programOffset);

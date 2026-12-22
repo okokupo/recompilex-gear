@@ -1464,7 +1464,10 @@ static void* StartNativeThread(void* opaque) {
 extern "C" {
 
 int APS5_VABI scePthreadCreate(Pthread* thread, const PthreadAttr* attr, PthreadEntry entry, void* arg, const char* name) {
-    if (!thread || !entry) throw std::runtime_error("scePthreadCreate: null arg");
+    if (!thread || !entry) {
+        if (thread) *thread = nullptr;
+        return SCE_KERNEL_ERROR_EINVAL;
+    }
     std::string nameCopy;
     if (name) {
         const int error = CopyGuestString_nid_no_patch(name, GUEST_THREAD_NAME_CAPACITY, nameCopy);
@@ -1535,8 +1538,11 @@ int APS5_VABI scePthreadCreate(Pthread* thread, const PthreadAttr* attr, Pthread
 #else
     const auto reserve = HostStackReserve();
     const auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
-    if (p->stackSize < 16384 || p->stackSize > std::numeric_limits<std::size_t>::max() - reserve - HOST_STACK_MARGIN - page)
-        throw std::runtime_error("scePthreadCreate: invalid stack size");
+    if (p->stackSize < 16384 || p->stackSize > std::numeric_limits<std::size_t>::max() - reserve - HOST_STACK_MARGIN - page) {
+        std::fprintf(stderr, "[thread] scePthreadCreate: refused stack size %zu\n", p->stackSize);
+        *thread = nullptr;
+        return SCE_KERNEL_ERROR_EINVAL;
+    }
     const std::size_t nativeStack = (p->stackSize + reserve + HOST_STACK_MARGIN + page - 1) / page * page;
     sigset_t creatorMask;
     pthread_sigmask(SIG_SETMASK, nullptr, &creatorMask);
@@ -1550,7 +1556,9 @@ int APS5_VABI scePthreadCreate(Pthread* thread, const PthreadAttr* attr, Pthread
     pthread_attr_t nativeAttr;
     if (const int result = pthread_attr_init(&nativeAttr); result != 0) {
         FreeGuestStack(p.get());
-        throw std::system_error(result, std::generic_category(), "Creating guest thread");
+        std::fprintf(stderr, "[thread] scePthreadCreate: pthread_attr_init failed, error=%d\n", result);
+        *thread = nullptr;
+        return SceKernelError(result);
     }
 #if defined(__linux__)
     int created = pthread_attr_setstack(&nativeAttr, static_cast<char*>(p->guestStack) + GUEST_STACK_GUARD, p->guestStackBytes - GUEST_STACK_GUARD);
@@ -1570,21 +1578,28 @@ int APS5_VABI scePthreadCreate(Pthread* thread, const PthreadAttr* attr, Pthread
     pthread_attr_destroy(&nativeAttr);
     if (created != 0) {
         FreeGuestStack(p.get());
-        throw std::system_error(created, std::generic_category(), "Creating guest thread");
+        std::fprintf(stderr, "[thread] scePthreadCreate: the host refused the thread, error=%d\n", created);
+        *thread = nullptr;
+        return SceKernelError(created);
     }
     native.release();
+    int failure = 0;
     try {
         initialized.get();
         if (detached) {
-            if (const int result = pthread_detach(p->hostThread); result != 0)
-                throw std::system_error(result, std::generic_category(), "Detaching guest thread");
-            RetireGuestStack(p.get());
+            if (const int result = pthread_detach(p->hostThread); result != 0) failure = SceKernelError(result);
+            else RetireGuestStack(p.get());
         }
     } catch (...) {
+        failure = SCE_KERNEL_ERROR_EAGAIN;
+    }
+    if (failure != 0) {
+        std::fprintf(stderr, "[thread] scePthreadCreate: the thread stopped before it started, error=0x%x\n", static_cast<unsigned>(failure));
         start.set_value(false);
         pthread_join(p->hostThread, nullptr);
         FreeGuestStack(p.get());
-        throw;
+        *thread = nullptr;
+        return failure;
     }
     auto* published = p.release();
     published->_handleStorage = thread;

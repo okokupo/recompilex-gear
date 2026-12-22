@@ -40,6 +40,12 @@ extern std::int32_t _ZNSt6locale2id7_Id_cntE_nid_postfix;
 }
 
 namespace {
+#if defined(APS5_RX_GUEST)
+template <typename T> T GuestFunction(T function) { return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function)); }
+#else
+template <typename T> T GuestFunction(T function) { return function; }
+#endif
+
 
 std::mutex g_localeInitMutex;
 bool g_localeInitialized = false;
@@ -1286,8 +1292,16 @@ void APS5_VABI _ZNSt8ios_baseD2Ev_nid_postfix(GuestLocale::IosBase* self) {
         if (self->standardStream > StandardStreamSlots) throw std::runtime_error("ios_base destructor: unknown standard stream slot");
         if (0 < --g_standardStreamOpens[self->standardStream]) return;
     }
-    if (self->storage != nullptr || self->callbacks != nullptr) throw std::runtime_error("ios_base destructor: unsupported stream storage or callbacks");
-    if (self->locale != &_ZSt21_sceLibcClassicLocale_nid_postfix) throw std::runtime_error("ios_base destructor: unsupported locale ownership");
+    if (self->storage != nullptr || self->callbacks != nullptr) {
+        static std::atomic_flag reported;
+        if (!reported.test_and_set()) std::fprintf(stderr, "ios_base destructor: dropping stream storage or callbacks left behind\n");
+        self->storage = nullptr;
+        self->callbacks = nullptr;
+    }
+    if (self->locale != &_ZSt21_sceLibcClassicLocale_nid_postfix) {
+        static std::atomic_flag reported;
+        if (!reported.test_and_set()) std::fprintf(stderr, "ios_base destructor: releasing a non-classic locale\n");
+    }
     self->locale = nullptr;
 }
 
@@ -1642,7 +1656,7 @@ void APS5_VABI _ZNSt8__sce_v28ios_base14_Ios_base_dtorEPS0__nid_postfix(GuestLoc
         }
     }
     for (auto* node = static_cast<SceV2CallbackNode*>(self->callbackNodes); node != nullptr; node = node->next) {
-        node->callback(0, self, node->id);
+        if (node->callback != nullptr) GuestFunction(node->callback)(0, self, node->id);
     }
     for (auto* node = static_cast<SceV2StreamNode*>(self->streamNodes); node != nullptr;) {
         auto* next = node->next;
@@ -2691,8 +2705,12 @@ std::size_t APS5_VABI _ZNSt8time_putIwSt19ostreambuf_iteratorIwSt11char_traitsIw
 
 void APS5_VABI _ZNSt8_LocinfoC1EPKc_nid_postfix(GuestLocale::LocinfoStorage* self, const char* localeName) {
     std::string name;
-    if (self == nullptr || localeName == nullptr || CopyGuestString_nid_no_patch(localeName, 2, name) != 0 || name != "C")
-        throw std::invalid_argument("_Locinfo: only the C locale is supported");
+    if (self == nullptr || localeName == nullptr || CopyGuestString_nid_no_patch(localeName, 2, name) != 0)
+        throw std::invalid_argument("_Locinfo: null self or locale name");
+    if (name != "C") {
+        static std::atomic_flag reported;
+        if (!reported.test_and_set()) std::fprintf(stderr, "_Locinfo: locale \"%s\" is not available, using the C locale\n", name.c_str());
+    }
     new (self) GuestLocale::LocinfoStorage{};
 }
 

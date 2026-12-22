@@ -2,7 +2,10 @@
 #define CORE_LIBS_PRX_LIBKERNEL_DIRECTMEMORY_DIRECTMEMORY_HPP
 
 #include <cstdint>
+#include <cstdio>
+#include <algorithm>
 #include <cstddef>
+#include <exception>
 #include <mutex>
 #include <vector>
 
@@ -82,3 +85,17 @@ bool FileMappingPastEnd(std::uintptr_t address);
 #endif
 
 #endif
+
+constexpr std::size_t DirectMemoryUnit = 64u * 1024u;
+
+constexpr std::size_t ClampDirectMemoryBudget(std::size_t requested, std::size_t arenaContiguous, std::size_t physical) {
+    std::size_t budget = requested;
+    if (arenaContiguous != 0) budget = std::min(budget, arenaContiguous - arenaContiguous / 4);
+    if (physical != 0) budget = std::min(budget, physical / 2);
+    return budget / DirectMemoryUnit * DirectMemoryUnit;
+}
+
+std::size_t LargestContiguousGuestArena();
+std::size_t HostPhysicalMemory();
+std::size_t DirectMemoryBudget(std::size_t requested);
+int DirectMemoryErrorFromException(const char* site, const std::exception& error) noexcept;

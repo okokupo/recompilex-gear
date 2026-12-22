@@ -47,7 +47,8 @@ int APS5_VABI sceAgcCreatePrimState(ShaderRegister* cx_regs, ShaderRegister* uc_
         throw std::runtime_error(std::string(__func__) + ": gs or hs is not readable");
     }
     if (gsShader.type != static_cast<std::uint8_t>(ShaderRegs::ShaderBinaryType::Gs) || gsShader.specials == nullptr || (hs != nullptr && (hsShader.type != static_cast<std::uint8_t>(ShaderRegs::ShaderBinaryType::Hs) || hsShader.specials == nullptr))) {
-        throw std::runtime_error(std::string(__func__) + ": invalid shader type or missing special registers");
+        APS5_LOG_ERR("%s: invalid shader type or missing special registers", __func__);
+        return ShaderRegs::GRAPHICS5_ERROR_INVALID_SHADER_PROGRAM;
     }
     ShaderSpecialRegs gsSpecials{};
     ShaderSpecialRegs hsSpecials{};

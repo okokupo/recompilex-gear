@@ -249,16 +249,55 @@ void WriteReturn(GuestContext* context, const std::remove_reference_t<T>& value,
     }
 }
 
-template <typename R, typename Call>
-void InvokeAndReturn(GuestContext* context, std::uint64_t hidden, Call&& call) {
+template <typename R>
+constexpr R FailureValue() noexcept {
+    if constexpr (std::is_enum_v<R>) {
+        using Base = std::underlying_type_t<R>;
+        return static_cast<R>(std::is_signed_v<Base> ? Base(-1) : Base(0));
+    } else if constexpr (std::is_integral_v<R>) {
+        return std::is_signed_v<R> ? R(-1) : R(0);
+    } else if constexpr (std::is_floating_point_v<R>) {
+        return R(0);
+    } else if constexpr (std::is_pointer_v<R>) {
+        return nullptr;
+    } else {
+        return R{};
+    }
+}
+
+template <typename R>
+inline constexpr bool HasFailureValue = std::is_void_v<R> || (!std::is_reference_v<R> && std::is_default_constructible_v<R>);
+
+template <typename R>
+void WriteFailure(GuestContext* context, std::uint64_t hidden) {
     if constexpr (std::is_void_v<R>) {
-        call();
     } else if constexpr (ClassOf<R>() == ArgumentClass::Indirect) {
-        new (reinterpret_cast<void*>(hidden)) R(call());
+        new (reinterpret_cast<void*>(hidden)) R();
         context->gpr[Rax] = hidden;
     } else {
-        decltype(auto) result = call();
-        WriteReturn<R>(context, result, hidden);
+        WriteReturn<R>(context, FailureValue<R>(), hidden);
+    }
+}
+
+template <typename R, typename Call>
+void InvokeAndReturn(GuestContext* context, std::uint64_t hidden, const char* signature, Call&& call) {
+    try {
+        if constexpr (std::is_void_v<R>) {
+            call();
+        } else if constexpr (ClassOf<R>() == ArgumentClass::Indirect) {
+            new (reinterpret_cast<void*>(hidden)) R(call());
+            context->gpr[Rax] = hidden;
+        } else {
+            decltype(auto) result = call();
+            WriteReturn<R>(context, result, hidden);
+        }
+    } catch (const std::exception& error) {
+        if constexpr (!HasFailureValue<R>) {
+            throw;
+        } else {
+            ReportExportFailure(signature, context->gpr[Rsp], typeid(error).name(), error.what());
+            WriteFailure<R>(context, hidden);
+        }
     }
 }
 
@@ -283,7 +322,7 @@ void BridgeCall(GuestContext* context, std::tuple<Args...>*) {
     std::uint64_t hidden = 0;
     if constexpr (UsesHiddenResult<R>) hidden = reader.NextInteger();
     std::tuple<Args...> arguments{reader.template Next<Args>()...};
-    InvokeAndReturn<R>(context, hidden, [&]() -> decltype(auto) { return std::apply(Function, std::move(arguments)); });
+    InvokeAndReturn<R>(context, hidden, __PRETTY_FUNCTION__, [&]() -> decltype(auto) { return std::apply(Function, std::move(arguments)); });
     context->gpr[Rsp] += 8;
 }
 
@@ -374,7 +413,7 @@ void VariadicBridgeCall(GuestContext* context, std::tuple<Fixed...>*) {
     for (int index = 0; index < 8; ++index) std::memcpy(save.vector[index], context->vector[index], 16);
     GuestVaList list{reader.gpr * 8, 48 + reader.sse * 16, reader.stack, reinterpret_cast<std::uint64_t>(&save)};
     auto arguments = std::tuple_cat(std::move(fixed), std::tuple<List>(reinterpret_cast<List>(&list)));
-    InvokeAndReturn<R>(context, hidden, [&]() -> decltype(auto) { return std::apply(Function, std::move(arguments)); });
+    InvokeAndReturn<R>(context, hidden, __PRETTY_FUNCTION__, [&]() -> decltype(auto) { return std::apply(Function, std::move(arguments)); });
     context->gpr[Rsp] += 8;
 }
 
@@ -416,7 +455,7 @@ void VariadicForwardCall(GuestContext* context, std::tuple<Fixed...>*) {
     const auto call = [&](auto&&... arguments) {
         return Function(std::forward<decltype(arguments)>(arguments)..., extra[0], extra[1], extra[2], extra[3], extra[4], extra[5], extra[6], extra[7]);
     };
-    InvokeAndReturn<R>(context, hidden, [&]() -> decltype(auto) { return std::apply(call, std::move(fixed)); });
+    InvokeAndReturn<R>(context, hidden, __PRETTY_FUNCTION__, [&]() -> decltype(auto) { return std::apply(call, std::move(fixed)); });
     context->gpr[Rsp] += 8;
 }
 

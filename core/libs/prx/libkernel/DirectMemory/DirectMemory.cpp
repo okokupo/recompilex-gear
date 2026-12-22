@@ -1534,10 +1534,14 @@ int DoMapDirect(void** addr, size_t len, int prot, int flags, int64_t physStart,
     try {
         mapped = MapAligned(placed, len, PROT_NONE, flags, alignment);
     } catch (const std::system_error& error) {
-        if ((flags & GuestMapFixedFlag) != 0 || error.code() != std::errc::not_enough_memory) throw;
-        std::fprintf(stderr, "map direct: ENOMEM hint=%p bytes=0x%zx alignment=0x%zx phys=0x%llx prot=0x%x flags=0x%x\n",
-            placed, len, alignment, static_cast<unsigned long long>(physStart), prot, flags);
-        return SCE_KERNEL_ERROR_ENOMEM;
+        if ((flags & GuestMapFixedFlag) == 0 && error.code() == std::errc::not_enough_memory) {
+            std::fprintf(stderr, "map direct: ENOMEM hint=%p bytes=0x%zx alignment=0x%zx phys=0x%llx prot=0x%x flags=0x%x\n",
+                placed, len, alignment, static_cast<unsigned long long>(physStart), prot, flags);
+            return SCE_KERNEL_ERROR_ENOMEM;
+        }
+        std::fprintf(stderr, "map direct: %s flags=0x%x fixed=%d\n", error.what(), flags, (flags & GuestMapFixedFlag) != 0 ? 1 : 0);
+        if ((flags & GuestMapFixedFlag) != 0 && error.code() == std::errc::not_enough_memory) return SCE_KERNEL_ERROR_ENOMEM;
+        return DirectMemoryErrorFromException(__func__, error);
     }
     try {
         AddMapping(reinterpret_cast<std::uintptr_t>(mapped), len, static_cast<std::uint64_t>(physStart), LinuxProtFromSce(prot));
@@ -2403,4 +2407,29 @@ bool DirectMemoryMapHeld(std::uint64_t first, std::uint64_t last) {
 void DirectMemoryRemoveReleaseClaim(std::uint64_t first) {
     std::lock_guard lock(g_directLock);
     g_releaseClaims.erase(first);
+}
+
+int DirectMemoryErrorFromException(const char* site, const std::exception& error) noexcept {
+    int result = SCE_KERNEL_ERROR_EIO;
+    if (const auto* system = dynamic_cast<const std::system_error*>(&error)) {
+        switch (system->code().value()) {
+        case ENOMEM: result = SCE_KERNEL_ERROR_ENOMEM; break;
+        case EINVAL: result = SCE_KERNEL_ERROR_EINVAL; break;
+        case EACCES: case EPERM: result = SCE_KERNEL_ERROR_EACCES; break;
+        case ENOTSUP: result = SCE_KERNEL_ERROR_ENOTSUP; break;
+        case EFAULT: result = SCE_KERNEL_ERROR_EFAULT; break;
+        case EEXIST: result = SCE_KERNEL_ERROR_EEXIST; break;
+        case EBADF: result = SCE_KERNEL_ERROR_EBADF; break;
+        case EBUSY: result = SCE_KERNEL_ERROR_EBUSY; break;
+        case ERANGE: result = SCE_KERNEL_ERROR_ERANGE; break;
+        default: break;
+        }
+    } else if (dynamic_cast<const std::invalid_argument*>(&error) != nullptr || dynamic_cast<const std::out_of_range*>(&error) != nullptr ||
+               dynamic_cast<const std::length_error*>(&error) != nullptr) {
+        result = SCE_KERNEL_ERROR_EINVAL;
+    } else if (dynamic_cast<const std::bad_alloc*>(&error) != nullptr) {
+        result = SCE_KERNEL_ERROR_ENOMEM;
+    }
+    std::fprintf(stderr, "%s: %s -> 0x%08x\n", site, error.what(), static_cast<unsigned>(result));
+    return result;
 }

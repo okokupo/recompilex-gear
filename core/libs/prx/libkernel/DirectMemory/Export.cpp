@@ -26,6 +26,11 @@
 #include <sstream>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#else
+#include <unistd.h>
+#endif
 #ifdef __APPLE__
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
@@ -311,12 +316,57 @@ void ReleaseFlexibleMappingRange(std::uintptr_t address, size_t len) {
     _releaseFlexible(address, len);
 }
 
+std::size_t LargestContiguousGuestArena() {
+    constexpr std::size_t page = 4096;
+    if (GuestArena::GuestArenaHighestFree_nid_no_patch(DirectMemoryUnit, page) == 0) return 0;
+    std::size_t low = DirectMemoryUnit;
+    std::size_t high = DIRECT_MEMORY_SIZE;
+    while (high - low > DirectMemoryUnit) {
+        const std::size_t mid = low + (high - low) / 2 / DirectMemoryUnit * DirectMemoryUnit;
+        if (GuestArena::GuestArenaHighestFree_nid_no_patch(mid, page) != 0) low = mid;
+        else high = mid;
+    }
+    return low;
+}
+
+std::size_t HostPhysicalMemory() {
+#if defined(__APPLE__)
+    std::uint64_t bytes = 0;
+    std::size_t length = sizeof(bytes);
+    if (sysctlbyname("hw.memsize", &bytes, &length, nullptr, 0) != 0) return 0;
+    return static_cast<std::size_t>(bytes);
+#elif !defined(_WIN32)
+    const long pages = ::sysconf(_SC_PHYS_PAGES);
+    const long pageSize = ::sysconf(_SC_PAGESIZE);
+    if (pages <= 0 || pageSize <= 0) return 0;
+    return static_cast<std::size_t>(pages) * static_cast<std::size_t>(pageSize);
+#else
+    return 0;
+#endif
+}
+
+std::size_t DirectMemoryBudget(std::size_t requested) {
+    std::size_t budget = requested;
+    if (const char* cap = std::getenv("APS5_DIRECT_MEMORY_CAP")) {
+        char* end = nullptr;
+        const unsigned long long mib = std::strtoull(cap, &end, 10);
+        if (end != cap && mib > 0) budget = std::min(budget, static_cast<std::size_t>(mib) << 20);
+    }
+    return ClampDirectMemoryBudget(budget, LargestContiguousGuestArena(), HostPhysicalMemory());
+}
+
 size_t DirectMemorySize() {
     static const size_t size = [] {
-        if (std::getenv("APS5_DIRECT_MEMORY_FROM_FLEXIBLE") == nullptr) return DIRECT_MEMORY_SIZE;
-        const size_t flexible = _configuredFlexibleSize();
-        if (flexible >= GAME_MEMORY_SIZE) throw std::runtime_error("param.json kernel.flexibleMemorySize leaves no direct memory");
-        return GAME_MEMORY_SIZE - flexible;
+        const size_t requested = [&] {
+            if (std::getenv("APS5_DIRECT_MEMORY_FROM_FLEXIBLE") == nullptr) return DIRECT_MEMORY_SIZE;
+            const size_t flexible = _configuredFlexibleSize();
+            if (flexible >= GAME_MEMORY_SIZE) throw std::runtime_error("param.json kernel.flexibleMemorySize leaves no direct memory");
+            return GAME_MEMORY_SIZE - flexible;
+        }();
+        const size_t budget = DirectMemoryBudget(requested);
+        if (budget != requested)
+            std::fprintf(stderr, "direct memory: reporting 0x%zx of the requested 0x%zx bytes\n", budget, requested);
+        return budget;
     }();
     return size;
 }
@@ -332,7 +382,7 @@ bool DirectMemoryAllocationValid(int64_t searchStart, int64_t searchEnd, size_t 
 
 extern "C" {
 
-int APS5_VABI sceKernelAllocateDirectMemory(int64_t search_start, int64_t search_end, size_t len, size_t alignment, int memory_type, int64_t* phys_addr_out) {
+int APS5_VABI sceKernelAllocateDirectMemory(int64_t search_start, int64_t search_end, size_t len, size_t alignment, int memory_type, int64_t* phys_addr_out) try {
  if (!DirectMemoryAllocationValid(search_start, search_end, len, alignment, phys_addr_out)) return SCE_KERNEL_ERROR_EINVAL;
  search_end = DirectMemorySearchEnd(search_start, search_end);
  int64_t physical = 0;
@@ -341,17 +391,23 @@ int APS5_VABI sceKernelAllocateDirectMemory(int64_t search_start, int64_t search
  if (GuestCopyOut_nid_no_patch(phys_addr_out, &physical, sizeof(physical))) return 0;
  DirectMemoryFree(physical, len);
  return SCE_KERNEL_ERROR_EFAULT;
+} catch (const std::exception& error) {
+    return DirectMemoryErrorFromException(__func__, error);
 }
 
-int APS5_VABI sceKernelAllocateMainDirectMemory(size_t len, size_t alignment, int memory_type, int64_t* phys_addr_out) {
+int APS5_VABI sceKernelAllocateMainDirectMemory(size_t len, size_t alignment, int memory_type, int64_t* phys_addr_out) try {
  return sceKernelAllocateDirectMemory(0, static_cast<int64_t>(DirectMemorySize()), len, alignment, memory_type, phys_addr_out);
+} catch (const std::exception& error) {
+    return DirectMemoryErrorFromException(__func__, error);
 }
 
-int APS5_VABI sceKernelAllocateDirectMemoryForApp(int64_t search_start, int64_t search_end, size_t len, size_t alignment, int memory_type, int64_t* phys_addr_out) {
+int APS5_VABI sceKernelAllocateDirectMemoryForApp(int64_t search_start, int64_t search_end, size_t len, size_t alignment, int memory_type, int64_t* phys_addr_out) try {
  return sceKernelAllocateDirectMemory(search_start, search_end, len, alignment, memory_type, phys_addr_out);
+} catch (const std::exception& error) {
+    return DirectMemoryErrorFromException(__func__, error);
 }
 
-int APS5_VABI sceKernelAvailableDirectMemorySize(int64_t search_start, int64_t search_end, size_t alignment, int64_t* phys_addr_out, size_t* size_out) {
+int APS5_VABI sceKernelAvailableDirectMemorySize(int64_t search_start, int64_t search_end, size_t alignment, int64_t* phys_addr_out, size_t* size_out) try {
  int64_t start = 0;
  size_t size = 0;
  const int result = DirectMemoryLargestFree(search_start, std::min<int64_t>(search_end, static_cast<int64_t>(DirectMemorySize())), alignment, &start, &size);
@@ -359,9 +415,11 @@ int APS5_VABI sceKernelAvailableDirectMemorySize(int64_t search_start, int64_t s
  if (phys_addr_out && !GuestCopyOut_nid_no_patch(phys_addr_out, &start, sizeof(start))) return SCE_KERNEL_ERROR_EFAULT;
  if (size_out && !GuestCopyOut_nid_no_patch(size_out, &size, sizeof(size))) return SCE_KERNEL_ERROR_EFAULT;
  return 0;
+} catch (const std::exception& error) {
+    return DirectMemoryErrorFromException(__func__, error);
 }
 
-int APS5_VABI sceKernelDirectMemoryQuery(int64_t offset, int flags, void* info, size_t info_size) {
+int APS5_VABI sceKernelDirectMemoryQuery(int64_t offset, int flags, void* info, size_t info_size) try {
  constexpr unsigned FindNextFlag = 0x1u;
  constexpr unsigned IgnoredFlags = 0x0ffffffeu;
  constexpr unsigned InvalidFlag = 0x10000000u;
@@ -391,6 +449,9 @@ int APS5_VABI sceKernelDirectMemoryQuery(int64_t offset, int flags, void* info, 
  static std::atomic<std::uint64_t> truncations{0};
  TraceTruncatedQuery(__func__, truncations, info_size, sizeof(q));
  return 0;
+} catch (const std::exception& error) {
+    DirectMemoryErrorFromException(__func__, error);
+    return SCE_KERNEL_ERROR_EINVAL;
 }
 
 int APS5_VABI sceKernelGetDirectMemoryType(int64_t offset, int* memory_type, int64_t* start, int64_t* end) {
@@ -522,7 +583,7 @@ int APS5_VABI sceKernelReleaseFlexibleMemory(void* addr, size_t len) {
  return 0;
 }
 
-int APS5_VABI sceKernelReleaseDirectMemory(int64_t start, size_t len) {
+int APS5_VABI sceKernelReleaseDirectMemory(int64_t start, size_t len) try {
  if (start < 0 || len == 0) return SCE_KERNEL_ERROR_EINVAL;
  if ((static_cast<std::uint64_t>(start) & (PS5_PAGE_SIZE - 1)) != 0 || (len & (PS5_PAGE_SIZE - 1)) != 0 ||
      len > DIRECT_MEMORY_SIZE || static_cast<std::uint64_t>(start) > DIRECT_MEMORY_SIZE - len)
@@ -530,6 +591,8 @@ int APS5_VABI sceKernelReleaseDirectMemory(int64_t start, size_t len) {
  if (!AmmClaimRelease_nid_no_patch(start, len, false)) return 0;
  ReleaseClaimedDirectMemory(start, len);
  return 0;
+} catch (const std::exception& error) {
+    return DirectMemoryErrorFromException(__func__, error);
 }
 
 int APS5_VABI sceKernelReserveVirtualRange(void** addr, size_t len, int flags, size_t alignment) {
@@ -640,7 +703,7 @@ static int QueryVirtualRange(const void* addr, int flags, VirtualQueryInfo* info
  return 0;
 }
 
-int APS5_VABI sceKernelVirtualQuery(const void* addr, int flags, VirtualQueryInfo* info, uint64_t info_size) {
+int APS5_VABI sceKernelVirtualQuery(const void* addr, int flags, VirtualQueryInfo* info, uint64_t info_size) try {
  constexpr int findNext = 1;
  constexpr std::uintptr_t firstRejectedAddress = 0x800000004000;
  if ((flags & ~findNext) != 0) return SCE_KERNEL_ERROR_EINVAL;
@@ -655,19 +718,23 @@ int APS5_VABI sceKernelVirtualQuery(const void* addr, int flags, VirtualQueryInf
  static std::atomic<std::uint64_t> truncations{0};
  TraceTruncatedQuery(__func__, truncations, info_size, sizeof(found));
  return 0;
+} catch (const std::exception& error) {
+    return DirectMemoryErrorFromException(__func__, error);
 }
 
 // ---------------------------------------------------------------------------
 // Moved as-is (not yet implemented) from the monolithic libkernel/Export.cpp.
 // ---------------------------------------------------------------------------
 
-int APS5_VABI sceKernelCheckedReleaseDirectMemory(int64_t start, size_t len) {
+int APS5_VABI sceKernelCheckedReleaseDirectMemory(int64_t start, size_t len) try {
  if (start < 0 || (static_cast<uint64_t>(start) & (PS5_PAGE_SIZE - 1)) != 0 || (len & (PS5_PAGE_SIZE - 1)) != 0) return SCE_KERNEL_ERROR_EINVAL;
  if (len == 0) return 0;
  if (static_cast<uint64_t>(start) >= DIRECT_MEMORY_SIZE || len > DIRECT_MEMORY_SIZE - static_cast<uint64_t>(start)) return SCE_KERNEL_ERROR_ENOENT;
  if (!AmmClaimRelease_nid_no_patch(start, len, true)) return SCE_KERNEL_ERROR_ENOENT;
  ReleaseClaimedDirectMemory(start, len);
  return 0;
+} catch (const std::exception& error) {
+    return DirectMemoryErrorFromException(__func__, error);
 }
 
 int APS5_VABI sceKernelMtypeprotect(const void* addr, size_t len, int type, int prot) {

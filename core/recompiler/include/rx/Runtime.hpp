@@ -90,6 +90,7 @@ template <typename T>
 }
 
 [[noreturn]] void Unimplemented(GuestContext* context, std::uint64_t address, const char* instruction);
+void ReportExportFailure(const char* signature, std::uint64_t stackPointer, const char* type, const char* what) noexcept;
 [[noreturn]] void Trap(GuestContext* context, std::uint64_t address);
 [[noreturn]] void DivideError(GuestContext* context, std::uint64_t address);
 [[noreturn]] void UnknownTarget(GuestContext* context, std::uint64_t address, std::uint64_t target);

@@ -130,7 +130,7 @@ int PoolDecommit(void* addr, uint64_t len) {
 
 extern "C" {
 
-int APS5_VABI sceKernelMemoryPoolBatch(const KernelMemoryPoolBatchEntry* entries, int num_entries, int* num_entries_out, int flags) {
+int APS5_VABI sceKernelMemoryPoolBatch(const KernelMemoryPoolBatchEntry* entries, int num_entries, int* num_entries_out, int flags) try {
  (void)flags;
  if (!entries || num_entries < 0) return SCE_KERNEL_ERROR_EINVAL;
  if (num_entries_out != nullptr) {
@@ -183,19 +183,25 @@ int APS5_VABI sceKernelMemoryPoolBatch(const KernelMemoryPoolBatchEntry* entries
   throw;
  }
  return copyDone() ? ret : SCE_KERNEL_ERROR_EFAULT;
+} catch (const std::exception& error) {
+    return DirectMemoryErrorFromException(__func__, error);
 }
 
-int APS5_VABI sceKernelMemoryPoolCommit(void* addr, size_t len, int type, int prot, int flags) {
+int APS5_VABI sceKernelMemoryPoolCommit(void* addr, size_t len, int type, int prot, int flags) try {
  (void)flags;
  return PoolCommit(addr, len, type, prot);
+} catch (const std::exception& error) {
+    return DirectMemoryErrorFromException(__func__, error);
 }
 
-int APS5_VABI sceKernelMemoryPoolDecommit(void* addr, size_t len, int flags) {
+int APS5_VABI sceKernelMemoryPoolDecommit(void* addr, size_t len, int flags) try {
  (void)flags;
  return PoolDecommit(addr, len);
+} catch (const std::exception& error) {
+    return DirectMemoryErrorFromException(__func__, error);
 }
 
-int APS5_VABI sceKernelMemoryPoolExpand(int64_t search_start, int64_t search_end, size_t len, size_t alignment, int64_t* phys_addr_out) {
+int APS5_VABI sceKernelMemoryPoolExpand(int64_t search_start, int64_t search_end, size_t len, size_t alignment, int64_t* phys_addr_out) try {
  if (search_start < 0 || search_end <= search_start || len == 0 || !PageAligned(len) || !phys_addr_out
   || (alignment != 0 && !PageAligned(alignment))) {
   return SCE_KERNEL_ERROR_EINVAL;
@@ -211,6 +217,8 @@ int APS5_VABI sceKernelMemoryPoolExpand(int64_t search_start, int64_t search_end
  std::lock_guard<std::mutex> lock(pool.mutex);
  pool.expandedBytes += len;
  return 0;
+} catch (const std::exception& error) {
+    return DirectMemoryErrorFromException(__func__, error);
 }
 
 int APS5_VABI sceKernelMemoryPoolGetBlockStats(KernelMemoryPoolBlockStats* output, size_t output_size) {
@@ -230,7 +238,7 @@ int APS5_VABI sceKernelMemoryPoolGetBlockStats(KernelMemoryPoolBlockStats* outpu
  return copied ? 0 : SCE_KERNEL_ERROR_EFAULT;
 }
 
-int APS5_VABI sceKernelMemoryPoolReserve(void* addr_in, size_t len, size_t alignment, int flags, void** addr_out) {
+int APS5_VABI sceKernelMemoryPoolReserve(void* addr_in, size_t len, size_t alignment, int flags, void** addr_out) try {
  if (!addr_out || len == 0 || !PageAligned(len) || (alignment != 0 && !PageAligned(alignment))) {
   return SCE_KERNEL_ERROR_EINVAL;
  }
@@ -246,6 +254,8 @@ int APS5_VABI sceKernelMemoryPoolReserve(void* addr_in, size_t len, size_t align
   return SCE_KERNEL_ERROR_EFAULT;
  }
  return 0;
+} catch (const std::exception& error) {
+    return DirectMemoryErrorFromException(__func__, error);
 }
 
 }
