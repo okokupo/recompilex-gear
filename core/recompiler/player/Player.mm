@@ -1319,9 +1319,11 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
 
 - (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
     if (section != 0) return nil;
-    return [NSString stringWithFormat:@"保存到 %@。运行中的游戏会在一两秒内应用更改。\n\n背键对应哪个键：Pro 2 手柄只有两个背键，背键 1 = 左背键 GL，背键 2 = 右背键 GR，背键 3、4 不起作用；"
-                     @"四个背键的手柄（如 Xbox Elite 2）：背键 1 = 右上，背键 2 = 左上，背键 3 = 右下，背键 4 = 左下。"
-                     @"手柄没有背键时，这四行按了没反应。", self.fileDescription];
+    return [NSString stringWithFormat:@"保存到 %@。运行中的游戏会在一两秒内应用更改。\n\n背键在哪：括号里「/」前面是 Switch 2 Pro 手柄上的位置，后面是四背键手柄（如 Xbox Elite 2）上的位置；写「仅四背键手柄」的行，Switch 2 Pro 手柄没有。"
+                     @"Switch 2 Pro 手柄：背键 1 = 左背键 GL，背键 2 = 右背键 GR，没有背键 3、4。"
+                     @"四背键手柄（如 Xbox Elite 2）：背键 1 = 右上，背键 2 = 左上，背键 3 = 右下，背键 4 = 左下。"
+                     @"其它手柄的背键对应哪个编号没有查到，以按键映射页的实际反应为准。手柄没有背键时，背键这几行按了没反应。"
+                     @"Misc 1 = Switch 2 Pro 手柄的 Capture 键、Xbox 的 Share 键。", self.fileDescription];
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
