@@ -18,6 +18,7 @@
 #include "prx/libkernel/Apr/include/AprCommandBuffer.hpp"
 #include "prx/libkernel/DirectMemory/DirectMemory.hpp"
 #include "prx/libkernel/AppMetadata/include/ParamJsonParser.hpp"
+#include "prx/libkernel/AppMetadata/include/AppMetadata.hpp"
 #include "prx/libkernel/Pthread/include/Pthread.hpp"
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -357,12 +358,18 @@ std::size_t DirectMemoryCapBytes() {
     return end != cap && mib > 0 ? static_cast<std::size_t>(mib) << 20 : 0;
 }
 
+const char* LegacyDirectMemoryTitle() {
+    try {
+        const char* titles = std::getenv("APS5_DIRECT_MEMORY_LEGACY_TITLES");
+        static const char* legacy = IsLegacyDirectMemoryTitle(GetAppTitleId_nid_postfix().value, titles) ? GetAppTitleId_nid_postfix().value : nullptr;
+        return legacy;
+    } catch (const std::exception&) {
+        return nullptr;
+    }
+}
+
 std::size_t DirectMemoryBudget(std::size_t requested) {
-    const auto parts = DirectMemoryBudgetLimits(requested, DirectMemoryCapBytes(), LargestContiguousGuestArena(), HostPhysicalMemory());
-    std::size_t budget = parts.capped;
-    if (parts.arenaLimit != 0) budget = std::min(budget, parts.arenaLimit);
-    if (parts.physicalLimit != 0) budget = std::min(budget, parts.physicalLimit);
-    return budget / DirectMemoryUnit * DirectMemoryUnit;
+    return ReportedDirectMemoryBudget(DirectMemoryBudgetLimits(requested, DirectMemoryCapBytes(), LargestContiguousGuestArena(), HostPhysicalMemory()), LegacyDirectMemoryTitle() != nullptr);
 }
 
 size_t DirectMemorySize() {
@@ -376,12 +383,10 @@ size_t DirectMemorySize() {
         const size_t arena = LargestContiguousGuestArena();
         const size_t physical = HostPhysicalMemory();
         const auto parts = DirectMemoryBudgetLimits(requested, DirectMemoryCapBytes(), arena, physical);
-        std::size_t budget = parts.capped;
-        if (parts.arenaLimit != 0) budget = std::min(budget, parts.arenaLimit);
-        if (parts.physicalLimit != 0) budget = std::min(budget, parts.physicalLimit);
-        budget = budget / DirectMemoryUnit * DirectMemoryUnit;
+        const char* legacy = LegacyDirectMemoryTitle();
+        const std::size_t budget = ReportedDirectMemoryBudget(parts, legacy != nullptr);
         char line[512];
-        FormatDirectMemorySizeReport(line, sizeof(line), parts, arena, physical, budget);
+        FormatDirectMemorySizeReport(line, sizeof(line), parts, arena, physical, budget, legacy);
         std::fputs(line, stderr);
         return budget;
     }();
