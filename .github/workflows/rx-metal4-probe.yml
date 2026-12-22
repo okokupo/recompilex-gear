@@ -1,0 +1,317 @@
+name: Rx Metal 4 toolchain probe
+
+on:
+  push:
+    branches:
+      - 'metal4/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rx-metal4-probe:
+    runs-on: macos-26
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Record the toolchain
+        continue-on-error: true
+        run: |
+          sw_vers
+          uname -m
+          echo "runner_arch=$RUNNER_ARCH"
+          xcode-select -p
+          xcodebuild -version
+          xcrun clang --version | head -2
+          xcrun metal --version
+          echo "default_sdk=$(xcrun --show-sdk-path) version=$(xcrun --show-sdk-version)"
+          ios=$(xcrun --sdk iphoneos --show-sdk-path)
+          echo "iphoneos_sdk=$ios"
+          xcrun --sdk iphoneos --show-sdk-version
+          echo "ios_sdk=$ios" >> "$GITHUB_ENV"
+
+      - name: List the Metal 4 and MetalFX declarations in the iOS SDK
+        continue-on-error: true
+        run: |
+          m="$ios_sdk/System/Library/Frameworks/Metal.framework/Headers"
+          f="$ios_sdk/System/Library/Frameworks/MetalFX.framework/Headers"
+          echo "--- Metal headers named MTL4"
+          ls "$m" | grep -E '^MTL4' | tr '\n' ' ' || true
+          echo
+          echo "--- MetalFX headers"
+          ls "$f" | tr '\n' ' ' || true
+          echo
+          echo "--- device: Metal 4 queues, compilers, allocators, buffers, shared events"
+          grep -rn -E 'MTL4CommandQueue \*|MTL4Compiler \*|MTL4CommandAllocator \*|MTL4CommandBuffer \*|MTLSharedEvent \*newSharedEvent' "$m" --include='*.h' | head -30 || true
+          echo "--- queue: commit and events"
+          grep -rn -E '^\s*-\s*\(.*\)\s*(commit|waitForEvent|signalEvent|waitForDrawable|signalDrawable)' "$m" --include='MTL4CommandQueue.h' | head -20 || true
+          echo "--- buffer: begin, end, encoders"
+          grep -rn -E '^\s*-\s*\(.*\)\s*(beginCommandBuffer|endCommandBuffer|computeCommandEncoder|blitCommandEncoder)' "$m" --include='MTL4CommandBuffer.h' | head -20 || true
+          echo "--- MetalFX: supports, make, usage, encode"
+          grep -rn -E 'supportsMetal4FX|supportsDevice|newSpatialScalerWithDevice|makeSpatialScaler|colorTextureUsage|outputTextureUsage|encodeToCommandBuffer|colorProcessingMode' "$f" | head -40 || true
+
+      - name: Compile a minimal Metal shader as Metal Shading Language 4.0
+        continue-on-error: true
+        run: |
+          mkdir -p metal4-probe && cd metal4-probe
+          cat > probe.metal <<'EOF'
+          #include <metal_stdlib>
+          using namespace metal;
+          kernel void probe_copy(texture2d<float, access::read> source [[texture(0)]], texture2d<float, access::write> target [[texture(1)]], uint2 gid [[thread_position_in_grid]]) {
+              if (gid.x >= source.get_width() || gid.y >= source.get_height()) return;
+              target.write(source.read(gid), gid);
+          }
+          EOF
+          cat > probe_version.metal <<'EOF'
+          #include <metal_stdlib>
+          using namespace metal;
+          kernel void probe_version(device uint *out [[buffer(0)]], uint gid [[thread_position_in_grid]]) {
+              out[gid] = __METAL_VERSION__;
+          }
+          #if __METAL_VERSION__ < 400
+          #error "__METAL_VERSION__ is below 400: this is not Metal Shading Language 4.0"
+          #endif
+          EOF
+          echo "--- -std values the compiler accepts"
+          (xcrun metal --help || xcrun metal -help) 2>&1 | grep -n -A8 -e '-std=' | head -24 || true
+          rc=0; xcrun metal -std=metal4.0 -c probe.metal -o probe.air || rc=$?
+          echo "PROBE shader_metal4 rc=$rc"; echo "shader_metal4 rc=$rc" >> "$GITHUB_WORKSPACE/metal4-probe-results.txt"
+          rc=0; xcrun metal -std=metal4.0 -c probe_version.metal -o probe_version.air || rc=$?
+          echo "PROBE version_gate_metal4 rc=$rc"; echo "version_gate_metal4 rc=$rc" >> "$GITHUB_WORKSPACE/metal4-probe-results.txt"
+          rc=0; xcrun metal -c probe_version.metal -o probe_version_default.air || rc=$?
+          echo "PROBE version_gate_default_std rc=$rc"
+          rc=0; xcrun metallib probe.air -o probe.metallib || rc=$?
+          echo "PROBE metallib rc=$rc"; echo "metallib rc=$rc" >> "$GITHUB_WORKSPACE/metal4-probe-results.txt"
+          ls -la probe.air probe.metallib 2>&1 || true
+
+      - name: Compile and link minimal Metal 4 and MetalFX calls for iOS
+        continue-on-error: true
+        run: |
+          mkdir -p metal4-probe && cd metal4-probe
+          cat > api_queue.mm <<'EOF'
+          #import <Foundation/Foundation.h>
+          #import <Metal/Metal.h>
+
+          id<MTL4CommandQueue> probe_queue(void) {
+              id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+              if (device == nil) return nil;
+              if (@available(iOS 26.0, macOS 26.0, *)) {
+                  NSError *error = nil;
+                  id<MTL4CommandQueue> queue = [device newMTL4CommandQueueWithDescriptor:[MTL4CommandQueueDescriptor new] error:&error];
+                  return queue ? queue : [device makeMTL4CommandQueue];
+              }
+              return nil;
+          }
+          EOF
+          cat > api_compiler.mm <<'EOF'
+          #import <Foundation/Foundation.h>
+          #import <Metal/Metal.h>
+
+          void probe_compiler(void) {
+              if (@available(iOS 26.0, macOS 26.0, *)) {
+                  id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+                  if (device == nil) return;
+                  NSError *error = nil;
+                  id<MTL4Compiler> compiler = [device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&error];
+                  id<MTL4CommandAllocator> allocator = [device newCommandAllocatorWithDescriptor:[MTL4CommandAllocatorDescriptor new] error:&error];
+                  [allocator reset];
+                  (void)compiler;
+              }
+          }
+          EOF
+          cat > api_metalfx.mm <<'EOF'
+          #import <Foundation/Foundation.h>
+          #import <Metal/Metal.h>
+          #import <MetalFX/MetalFX.h>
+
+          bool probe_metalfx(void) {
+              id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+              if (device == nil) return false;
+              if (![MTLFXSpatialScalerDescriptor supportsDevice:device]) return false;
+              if (@available(iOS 26.0, macOS 26.0, *)) {
+                  if (![MTLFXSpatialScalerDescriptor supportsMetal4FX:device]) return false;
+                  NSError *error = nil;
+                  id<MTL4Compiler> compiler = [device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&error];
+                  MTLFXSpatialScalerDescriptor *descriptor = [MTLFXSpatialScalerDescriptor new];
+                  descriptor.inputWidth = 1920;
+                  descriptor.inputHeight = 1080;
+                  descriptor.outputWidth = 2560;
+                  descriptor.outputHeight = 1440;
+                  descriptor.colorTextureFormat = MTLPixelFormatBGRA8Unorm;
+                  descriptor.outputTextureFormat = MTLPixelFormatBGRA8Unorm;
+                  descriptor.colorProcessingMode = MTLFXSpatialScalerColorProcessingModePerceptual;
+                  id<MTL4FXSpatialScaler> scaler = [descriptor newSpatialScalerWithDevice:device compiler:compiler];
+                  if (scaler == nil) return false;
+                  return (scaler.colorTextureUsage & MTLTextureUsageShaderRead) != 0 && scaler.outputTextureUsage != 0;
+              }
+              return false;
+          }
+          EOF
+          cat > api_sync.mm <<'EOF'
+          #import <Foundation/Foundation.h>
+          #import <Metal/Metal.h>
+
+          void probe_sync(void) {
+              if (@available(iOS 26.0, macOS 26.0, *)) {
+                  id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+                  if (device == nil) return;
+                  NSError *error = nil;
+                  id<MTL4CommandQueue> queue = [device newMTL4CommandQueueWithDescriptor:[MTL4CommandQueueDescriptor new] error:&error];
+                  id<MTL4CommandAllocator> allocator = [device newCommandAllocatorWithDescriptor:[MTL4CommandAllocatorDescriptor new] error:&error];
+                  id<MTL4CommandBuffer> buffer = [device newCommandBuffer];
+                  [buffer beginCommandBufferWithAllocator:allocator];
+                  [buffer endCommandBuffer];
+                  id<MTLSharedEvent> event = [device newSharedEvent];
+                  [queue waitForEvent:event value:1];
+                  id<MTL4CommandBuffer> buffers[] = {buffer};
+                  [queue commit:buffers count:1];
+                  [queue signalEvent:event value:2];
+              }
+          }
+          EOF
+          cat > api_interop.mm <<'EOF'
+          #import <Foundation/Foundation.h>
+          #import <Metal/Metal.h>
+          #define VK_NO_PROTOTYPES
+          #include <vulkan/vulkan.h>
+
+          void probe_interop(VkDevice device, VkQueue queue, VkImage image, VkTimelineSemaphore timeline, id<MTLCommandBuffer> classic, PFN_vkExportMetalObjectsEXT exportObjects) {
+              VkExportMetalObjectsInfoEXT objects = {VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECTS_INFO_EXT};
+              VkExportMetalCommandQueueInfoEXT queueInfo = {VK_STRUCTURE_TYPE_EXPORT_METAL_COMMAND_QUEUE_INFO_EXT};
+              queueInfo.queue = queue;
+              VkExportMetalTextureInfoEXT texture = {VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT};
+              texture.image = image;
+              texture.plane = VK_IMAGE_ASPECT_PLANE_0_BIT;
+              VkExportMetalSharedEventInfoEXT shared = {VK_STRUCTURE_TYPE_EXPORT_METAL_SHARED_EVENT_INFO_EXT};
+              shared.semaphore = timeline;
+              objects.pNext = &queueInfo;
+              queueInfo.pNext = &texture;
+              texture.pNext = &shared;
+              exportObjects(device, &objects);
+              [classic encodeWaitForEvent:shared.mtlSharedEvent value:1];
+          }
+          EOF
+          git submodule update --init --depth=1 3rdparty/Vulkan-Headers
+          check() {
+            local name=$1; shift
+            local rc=0
+            xcrun clang++ -x objective-c++ -fobjc-arc -std=c++20 -arch arm64 -miphoneos-version-min=18.0 -isysroot "$ios_sdk" -Wall -Wextra -Werror=unguarded-availability-new -I../3rdparty/Vulkan-Headers/include "$@" -o "bin_$name" > "log_$name.txt" 2>&1 || rc=$?
+            if [ $rc -eq 0 ]; then echo "PROBE $name OK"; else echo "PROBE $name FAIL rc=$rc"; head -14 "log_$name.txt"; fi
+            echo "$name rc=$rc" >> "$GITHUB_WORKSPACE/metal4-probe-results.txt"
+            return 0
+          }
+          check api_queue api_queue.mm -framework Metal -framework Foundation
+          check api_compiler api_compiler.mm -framework Metal -framework Foundation
+          check api_metalfx api_metalfx.mm -framework Metal -framework MetalFX -framework Foundation
+          check api_sync api_sync.mm -framework Metal -framework Foundation
+          check api_interop api_interop.mm -framework Metal -framework Foundation
+          echo "--- load commands of the iOS MetalFX binary"
+          xcrun otool -l bin_api_metalfx 2>/dev/null | grep -A5 LC_BUILD_VERSION | head -8 || true
+          xcrun otool -L bin_api_metalfx 2>/dev/null || true
+
+      - name: Compile the MetalFX skeleton of metal4/spatial-upscale
+        continue-on-error: true
+        run: |
+          git fetch --depth=1 origin metal4/spatial-upscale
+          git worktree add --detach ../skeleton FETCH_HEAD
+          git -C ../skeleton log --format='%H %s' -3
+          git -C ../skeleton submodule update --init --depth=1 3rdparty/Vulkan-Headers 3rdparty/SPIRV-Headers 3rdparty/SDL2
+          cd ../skeleton
+          mkdir -p stub/prx/libSceAgcDriver/Graphics/shaders
+          printf '#pragma once\n#include <cstdint>\ninline constexpr uint32_t SPLIT_SELECT_SPV[] = {\n0x00000000u,\n};\n' > stub/prx/libSceAgcDriver/Graphics/shaders/SplitSelect_spv.h
+          printf '#pragma once\n#define APS5_TRACE_COMMIT "probe"\n#define APS5_TRACE_DIRTY 1\n' > stub/prx/libSceAgcDriver/TraceRevision.hpp
+          inc=(-Icore/libs -Icore/recompiler/include -Icore/shader/recompiler -Icore/shader/recompiler/IntermediateRepresentation/include -Icore/shader/recompiler/ControlFlow/include -Icore/shader/recompiler/RdnaDecoder/include -I3rdparty/Vulkan-Headers/include -I3rdparty/SDL2/include -I3rdparty/SPIRV-Headers/include -Istub)
+          common=(-std=c++20 -Wall -Wextra -Werror=unguarded-availability-new "${inc[@]}")
+          rc=0; xcrun clang++ -x objective-c++ -fobjc-arc -arch arm64 -miphoneos-version-min=18.0 -isysroot "$ios_sdk" "${common[@]}" -c core/libs/prx/libSceAgcDriver/Execution/src/MetalFxUpscaler.mm -o /tmp/MetalFxUpscaler.o > /tmp/skeleton_mm.log 2>&1 || rc=$?
+          if [ $rc -eq 0 ]; then echo "PROBE skeleton_mm OK"; else echo "PROBE skeleton_mm FAIL rc=$rc"; head -20 /tmp/skeleton_mm.log; fi
+          echo "skeleton_mm rc=$rc" >> "$GITHUB_WORKSPACE/metal4-probe-results.txt"
+          syntax() {
+            local name=$1; shift
+            local rc=0
+            xcrun clang++ "${common[@]}" -x c++ -fsyntax-only "$@" > "/tmp/skeleton_$name.log" 2>&1 || rc=$?
+            if [ $rc -eq 0 ]; then echo "PROBE $name OK"; else echo "PROBE $name FAIL rc=$rc"; grep -m 12 ' error' "/tmp/skeleton_$name.log"; fi
+            echo "$name rc=$rc" >> "$GITHUB_WORKSPACE/metal4-probe-results.txt"
+            return 0
+          }
+          syntax skeleton_hpp core/libs/prx/libSceAgcDriver/Execution/include/MetalFxUpscaler.hpp
+          syntax skeleton_upscalemode_hpp core/libs/prx/libSceAgcDriver/Execution/include/UpscaleMode.hpp
+          syntax skeleton_launcher_hpp core/recompiler/player/LauncherSettings.hpp
+          syntax skeleton_vulkandevice -DVK_ENABLE_BETA_EXTENSIONS -DAPS5_ENABLE_TIMING_LOG=0 core/libs/prx/libSceAgcDriver/Execution/src/VulkanDevice.cpp
+
+      - name: Run the support probe on the runner's GPU
+        continue-on-error: true
+        run: |
+          cd metal4-probe
+          cat > host_probe.mm <<'EOF'
+          #import <Foundation/Foundation.h>
+          #import <Metal/Metal.h>
+          #import <MetalFX/MetalFX.h>
+
+          int main() {
+              @autoreleasepool {
+                  id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+                  if (device == nil) { printf("HOST no Metal device on the runner\n"); return 0; }
+                  printf("HOST device=%s\n", device.name.UTF8String);
+                  printf("HOST spatial supportsDevice=%d\n", [MTLFXSpatialScalerDescriptor supportsDevice:device]);
+                  if (@available(macOS 26.0, *)) {
+                      printf("HOST supportsMetal4FX spatial=%d temporal=%d\n", [MTLFXSpatialScalerDescriptor supportsMetal4FX:device], [MTLFXTemporalScalerDescriptor supportsMetal4FX:device]);
+                      NSError *error = nil;
+                      id<MTL4Compiler> compiler = [device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&error];
+                      id<MTL4CommandQueue> queue = [device newMTL4CommandQueueWithDescriptor:[MTL4CommandQueueDescriptor new] error:&error];
+                      printf("HOST compiler=%d queue=%d\n", compiler != nil, queue != nil);
+                      MTLFXSpatialScalerDescriptor *descriptor = [MTLFXSpatialScalerDescriptor new];
+                      descriptor.inputWidth = 1920;
+                      descriptor.inputHeight = 1080;
+                      descriptor.outputWidth = 2560;
+                      descriptor.outputHeight = 1440;
+                      descriptor.colorTextureFormat = MTLPixelFormatBGRA8Unorm;
+                      descriptor.outputTextureFormat = MTLPixelFormatBGRA8Unorm;
+                      id<MTL4FXSpatialScaler> scaler = [descriptor newSpatialScalerWithDevice:device compiler:compiler];
+                      if (scaler == nil) { printf("HOST scaler=0 error=%s\n", error.localizedDescription.UTF8String); return 0; }
+                      printf("HOST scaler=1 colorTextureUsage=0x%lx outputTextureUsage=0x%lx\n", (unsigned long)scaler.colorTextureUsage, (unsigned long)scaler.outputTextureUsage);
+                  }
+              }
+              return 0;
+          }
+          EOF
+          rc=0; xcrun clang++ -x objective-c++ -fobjc-arc -std=c++20 -mmacosx-version-min=26.0 -Wall host_probe.mm -framework Metal -framework MetalFX -framework Foundation -o host_probe > host_compile.log 2>&1 || rc=$?
+          echo "PROBE host_compile rc=$rc"; echo "host_compile rc=$rc" >> "$GITHUB_WORKSPACE/metal4-probe-results.txt"
+          head -20 host_compile.log || true
+          if [ $rc -eq 0 ]; then ./host_probe && echo "PROBE host_run rc=0" || echo "PROBE host_run rc=$?"; fi
+          cat > host_probe2.mm <<'EOF'
+          #import <Foundation/Foundation.h>
+          #import <Metal/Metal.h>
+          #import <MetalFX/MetalFX.h>
+
+          int main() {
+              @autoreleasepool {
+                  id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+                  if (device == nil) return 0;
+                  printf("HOST temporal supportsDevice=%d denoised=%d\n", [MTLFXTemporalScalerDescriptor supportsDevice:device], [MTLFXTemporalDenoisedScalerDescriptor supportsDevice:device]);
+                  if (@available(macOS 26.0, *)) {
+                      printf("HOST denoised supportsMetal4FX=%d frameInterpolator supportsDevice=%d supportsMetal4FX=%d\n", [MTLFXTemporalDenoisedScalerDescriptor supportsMetal4FX:device], [MTLFXFrameInterpolatorDescriptor supportsDevice:device], [MTLFXFrameInterpolatorDescriptor supportsMetal4FX:device]);
+                  }
+              }
+              return 0;
+          }
+          EOF
+          rc=0; xcrun clang++ -x objective-c++ -fobjc-arc -std=c++20 -mmacosx-version-min=26.0 -Wall host_probe2.mm -framework Metal -framework MetalFX -framework Foundation -o host_probe2 > host_compile2.log 2>&1 || rc=$?
+          echo "PROBE host_compile2 rc=$rc"
+          head -12 host_compile2.log || true
+          if [ $rc -eq 0 ]; then ./host_probe2 && echo "PROBE host_run2 rc=0" || echo "PROBE host_run2 rc=$?"; fi
+
+      - name: Summarize
+        if: always()
+        run: |
+          echo "--- results"
+          cat metal4-probe-results.txt 2>/dev/null || echo "no results file"
+          if grep -q -v ' rc=0$' metal4-probe-results.txt 2>/dev/null; then echo "PROBE SUMMARY some checks failed"; exit 1; fi
+          echo "PROBE SUMMARY all recorded checks passed"
