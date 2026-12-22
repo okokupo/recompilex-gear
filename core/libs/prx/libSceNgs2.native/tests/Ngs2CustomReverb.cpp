@@ -339,6 +339,14 @@ struct ReverbRoutingGraph {
         Control(voices[0], SCE_NGS2_CUSTOM_VOICE_PARAM_GAIN | (module + moduleOffset), param);
     }
 
+    int RenderResult() {
+        std::vector<std::vector<float>> out(bufferCount * voiceCount, std::vector<float>(RenderGrain * channels, -123.0f));
+        std::vector<Ngs2RenderBufferInfo> info;
+        for (auto& buffer : out)
+            info.push_back({buffer.data(), buffer.size() * sizeof(float), SCE_NGS2_WAVEFORM_TYPE_PCM_F32L, channels});
+        return sceNgs2SystemRender(system, info.data(), info.size());
+    }
+
     std::vector<std::vector<float>> Render() {
         std::vector<std::vector<float>> out(bufferCount * voiceCount, std::vector<float>(RenderGrain * channels, -123.0f));
         std::vector<Ngs2RenderBufferInfo> info;
@@ -501,7 +509,7 @@ static void TestUnconfiguredReverbRouting() {
     ReverbRoutingGraph graph(2, 2, {{SCE_NGS2_CUSTOM_MODULE_ID_REVERB, 1, 0}});
     bool threw = false;
     try {
-        graph.Render();
+        threw = graph.RenderResult() != SCE_NGS2_OK;
     } catch (const std::runtime_error&) {
         threw = true;
     }
@@ -521,7 +529,7 @@ static void TestUnconfiguredReverbRouting() {
     Event(graph.voices[0], SCE_NGS2_VOICE_EVENT_PLAY);
     threw = false;
     try {
-        graph.Render();
+        threw = graph.RenderResult() != SCE_NGS2_OK;
     } catch (const std::runtime_error&) {
         threw = true;
     }

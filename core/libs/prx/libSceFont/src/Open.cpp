@@ -46,7 +46,7 @@ FontHandle PrepareHandle(FontLibNative* library, FontHandle existing) {
         RemoveState(existing);
         return existing;
     }
-    auto handle = static_cast<FontHandle>(library->iface->alloc(library->alloc_ctx, sizeof(FontHandleOpaque)));
+    auto handle = static_cast<FontHandle>(BridgeInterface(library->iface)->alloc(library->alloc_ctx, sizeof(FontHandleOpaque)));
     if (!handle) return nullptr;
     std::memset(handle, 0, sizeof(FontHandleOpaque));
     GetNativeFont(handle)->flags = HANDLE_OWNED;
@@ -61,7 +61,7 @@ void DiscardHandle(FontLibNative* library, FontHandle handle) {
     const std::uint16_t previousFlags = font->flags;
     font->flags = 0;
     RemoveState(handle);
-    if ((previousFlags & HANDLE_OWNED) != 0) library->iface->dealloc(library->alloc_ctx, handle);
+    if ((previousFlags & HANDLE_OWNED) != 0) BridgeInterface(library->iface)->dealloc(library->alloc_ctx, handle);
 }
 
 void InitializeOpenedHandle(FontHandleNative* font, FontLibNative* library, FontObj* obj, std::uint32_t modeLow, std::uint32_t packedId, std::uint32_t entryIndex, std::uint32_t subFontIndex) {
@@ -372,7 +372,7 @@ static int OpenFontInstanceLocal(FontHandle fontHandle, FontHandle setupFont, Fo
     bool owned = false;
     if (!target) {
         if (!library->iface || !library->iface->alloc || !library->iface->dealloc) return fail(SCE_FONT_ERROR_INVALID_FONT_HANDLE);
-        target = static_cast<FontHandle>(library->iface->alloc(library->alloc_ctx, sizeof(FontHandleOpaque)));
+        target = static_cast<FontHandle>(BridgeInterface(library->iface)->alloc(library->alloc_ctx, sizeof(FontHandleOpaque)));
         if (!target) return fail(SCE_FONT_ERROR_ALLOCATION_FAILED);
         owned = true;
     } else {
@@ -386,7 +386,7 @@ static int OpenFontInstanceLocal(FontHandle fontHandle, FontHandle setupFont, Fo
     auto* entries = static_cast<FontCtxEntry*>(header->base);
     if (!entries || header->max_entries < 1) {
         font->magic = 0;
-        if (owned) library->iface->dealloc(library->alloc_ctx, target);
+        if (owned) BridgeInterface(library->iface)->dealloc(library->alloc_ctx, target);
         return fail(SCE_FONT_ERROR_INVALID_PARAMETER);
     }
     int rc = SCE_FONT_OK;
@@ -418,7 +418,7 @@ static int OpenFontInstanceLocal(FontHandle fontHandle, FontHandle setupFont, Fo
         font->library = library;
         const std::uint16_t previousFlags = font->flags;
         font->flags = 0;
-        if ((previousFlags & HANDLE_OWNED) != 0) library->iface->dealloc(library->alloc_ctx, target);
+        if ((previousFlags & HANDLE_OWNED) != 0) BridgeInterface(library->iface)->dealloc(library->alloc_ctx, target);
         RemoveState(target);
         return fail(rc);
     }
@@ -518,7 +518,7 @@ int APS5_VABI sceFontCloseFont(FontHandle fontHandle) {
     font->renderer = nullptr;
     font->flags = 0;
     font->lock_word = 0;
-    if ((flags & HANDLE_OWNED) != 0) library->iface->dealloc(library->alloc_ctx, fontHandle);
+    if ((flags & HANDLE_OWNED) != 0) BridgeInterface(library->iface)->dealloc(library->alloc_ctx, fontHandle);
     ReleaseLibraryLock(library, libraryLock);
     return SCE_FONT_OK;
 }

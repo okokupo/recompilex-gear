@@ -104,15 +104,30 @@ ParserState* StateOf(const XmlHandle* self) {
 }
 
 void* Allocate(ParserState* state, std::size_t size) {
-    return state->allocator->vtable->allocate(state->allocator, size, state->allocatorData);
+    return GuestFunction(state->allocator->vtable->allocate)(state->allocator, size, state->allocatorData);
 }
 
 void Deallocate(ParserState* state, void* block) {
-    state->allocator->vtable->deallocate(state->allocator, block, state->allocatorData);
+    GuestFunction(state->allocator->vtable->deallocate)(state->allocator, block, state->allocatorData);
 }
 
 const HandlerVtable& Vtable(const ParserState* state) {
-    return **static_cast<const HandlerVtable* const*>(state->handler);
+    const HandlerVtable* const* slot = static_cast<const HandlerVtable* const*>(state->handler);
+    static thread_local const HandlerVtable* cached = nullptr;
+    static thread_local HandlerVtable bridged{};
+    if (*slot != cached) {
+        bridged = **slot;
+        bridged.startDocument = GuestFunction(bridged.startDocument);
+        bridged.startElement = GuestFunction(bridged.startElement);
+        bridged.characters = GuestFunction(bridged.characters);
+        bridged.endElement = GuestFunction(bridged.endElement);
+        bridged.endDocument = GuestFunction(bridged.endDocument);
+        bridged.node = GuestFunction(bridged.node);
+        bridged.reference = GuestFunction(bridged.reference);
+        bridged.error = GuestFunction(bridged.error);
+        cached = *slot;
+    }
+    return bridged;
 }
 
 bool IsSpace(char c) {

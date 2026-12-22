@@ -68,6 +68,16 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
+template <typename T> T GuestFunction(T function) {
+#if defined(APS5_RX_GUEST)
+    return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function));
+#else
+    return function;
+#endif
+}
 #include <cstring>
 #include <limits>
 #include <new>
@@ -180,7 +190,7 @@ std::uint8_t* Plane(WebRtcI420Buffer* buffer, std::size_t slot, const char* func
     const void* entry = nullptr;
     if (!CopyInVtableSlot(vtable, slot, entry) || !IsExecutableAddress(entry))
         throw std::invalid_argument(function);
-    const auto getter = reinterpret_cast<PlaneGetter>(const_cast<void*>(entry));
+    const auto getter = GuestFunction(reinterpret_cast<PlaneGetter>(const_cast<void*>(entry)));
     return const_cast<std::uint8_t*>(getter(buffer));
 }
 

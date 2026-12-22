@@ -269,9 +269,7 @@ void TestInitializeAndTerminate() {
 }
 
 void TestRegisterCallbacks() {
-    Require(ThrowsWith([] { sceUsbStorageRegisterCallback(1, Callback(), nullptr); },
-                       "sceUsbStorageRegisterCallback: registering before sceUsbStorageInit is not implemented"),
-            "register a callback before initialize did not throw");
+    Require(sceUsbStorageRegisterCallback(1, Callback(), nullptr) == UsbStorage::InvalidArgument, "register a callback before initialize");
     Require(ThrowsWith([] { sceUsbStorageUnregisterCallback(1, Callback()); }, "sceUsbStorageUnregisterCallback not implemented"),
             "unregister a callback before initialize did not throw its marker");
     Require(sceUsbStorageRegisterCallback(1, nullptr, nullptr) == UsbStorage::InvalidArgument, "register a null callback");
@@ -281,9 +279,7 @@ void TestRegisterCallbacks() {
     Require(sceUsbStorageInit(nullptr) == 0, "initialize for callbacks");
     Require(sceUsbStorageRegisterCallback(1, Callback(), nullptr) == 0, "register a mount callback");
     Require(sceUsbStorageRegisterCallback(2, Callback(), &g_attr) == 0, "register an unmount callback");
-    Require(ThrowsWith([] { sceUsbStorageRegisterCallback(1, Callback(), &g_attr); },
-                       "sceUsbStorageRegisterCallback: registering a registered callback again is not implemented"),
-            "register a registered callback again did not throw");
+    Require(sceUsbStorageRegisterCallback(1, Callback(), &g_attr) == UsbStorage::InvalidArgument, "register a registered callback again");
     Require(sceUsbStorageUnregisterCallback(1, nullptr) == UsbStorage::InvalidArgument, "unregister a null callback");
     Require(sceUsbStorageUnregisterCallback(0, Callback()) == UsbStorage::InvalidArgument, "unregister callback of event type 0");
     Require(sceUsbStorageUnregisterCallback(3, Callback()) == UsbStorage::InvalidArgument, "unregister callback of event type 3");

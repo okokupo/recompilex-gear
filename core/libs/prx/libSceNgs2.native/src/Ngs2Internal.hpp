@@ -19,6 +19,9 @@
 #include "prx/libc/include/General.hpp"
 #include "prx/libSceNgs2.native/include/Ngs2Types.hpp"
 #include "PitchShift.hpp"
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
 
 static constexpr std::uint32_t NGS2_MAX_CHANNELS = 8;
 static constexpr std::uint32_t NGS2_MAX_RACK_CHANNELS = SCE_NGS2_CUSTOM_SUBMIXER_MAX_CHANNELS;
@@ -82,6 +85,11 @@ struct Ngs2Voice;
 struct Ngs2ReturnCode {
     int code;
 };
+
+[[noreturn]] inline void Ngs2Reject(const std::string& message, int code) {
+    APS5_LOG_ERR("%s", message.c_str());
+    throw Ngs2ReturnCode{code};
+}
 
 struct Ngs2FilterHistory {
     float x1 = 0.0f;
@@ -443,7 +451,7 @@ Ngs2System* Ngs2FindSystem(Ngs2Handle handle);
 
 template <typename TParam>
 const TParam& ParamAs(const Ngs2VoiceParamHeader& param) {
-    if (param.size < sizeof(TParam)) throw std::invalid_argument("NGS2: voice param " + Ngs2Hex(param.id) + " is too small");
+    if (param.size < sizeof(TParam)) Ngs2Reject("NGS2: voice param " + Ngs2Hex(param.id) + " is too small", SCE_NGS2_ERROR_INVALID_VOICE_CONTROL_SIZE);
     return reinterpret_cast<const TParam&>(param);
 }
 
@@ -512,8 +520,8 @@ void Ngs2ProcessLegacyUserFx(Ngs2Voice& voice, std::uint32_t grain, std::uint32_
 void Ngs2PublishSamplerState(Ngs2Voice& voice);
 void Ngs2ResetJobSchedulerOption(Ngs2JobSchedulerOption& option);
 void Ngs2ResetUserFx2(Ngs2Voice& voice);
-void Ngs2RenderSystem(Ngs2System& system, const Ngs2RenderBufferInfo* bufferInfo, std::uint32_t numBufferInfo);
-void Ngs2RenderSilence(const Ngs2System& system, const Ngs2RenderBufferInfo* bufferInfo, std::uint32_t numBufferInfo);
+int Ngs2RenderSystem(Ngs2System& system, const Ngs2RenderBufferInfo* bufferInfo, std::uint32_t numBufferInfo);
+int Ngs2RenderSilence(const Ngs2System& system, const Ngs2RenderBufferInfo* bufferInfo, std::uint32_t numBufferInfo);
 inline bool Ngs2Ps4UnsupportedChannels(std::uint32_t channels) {
     return channels == 3 || channels == 4 || channels == 5 || channels == 7;
 }
@@ -529,6 +537,12 @@ int Ngs2GeomResetListenerParam(Ngs2GeomListenerParam* out_listener_param);
 int Ngs2GeomCalcListener(const Ngs2GeomListenerParam* param, Ngs2GeomListenerWork* outWork, std::uint32_t flags);
 int Ngs2GeomApply(const Ngs2GeomListenerWork* listener, const Ngs2GeomSourceParam* source, Ngs2GeomAttribute* outAttrib, std::uint32_t flags);
 int Ngs2GeomResetSourceParam(Ngs2GeomSourceParam* out_source_param);
+
+#if defined(APS5_RX_GUEST)
+template <typename T> T Ngs2GuestFunction(T function) { return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function)); }
+#else
+template <typename T> T Ngs2GuestFunction(T function) { return function; }
+#endif
 
 inline bool ReadGuestBytes(void* local, const void* guest, std::size_t bytes) {
     const int savedErrno = errno;

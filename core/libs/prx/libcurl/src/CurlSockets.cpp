@@ -1,5 +1,8 @@
 #include "prx/libcurl/src/CurlSockets.hpp"
 #include "prx/libc/include/General.hpp"
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libkernel/include/Api.hpp"
 #include "prx/libkernel/Socket/include/SocketBorrow.hpp"
@@ -341,6 +344,17 @@ int ObserveMode_nid_no_patch(curl_socket_t socket, int nonblocking) {
     return result;
 }
 
+#if defined(APS5_RX_GUEST)
+template<class T> T GuestCallback(T function) { return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function)); }
+#else
+template<class T> T GuestCallback(T function) { return function; }
+#endif
+
+template<class T>
+void* GuestCallbackPointer(void* value) {
+    return reinterpret_cast<void*>(GuestCallback(reinterpret_cast<T>(value)));
+}
+
 void BindEasy_nid_no_patch(CURL* easy, Easy* context) {
     ::curl_easy_setopt(easy, CURLOPT_OPENSOCKETFUNCTION, Open);
     ::curl_easy_setopt(easy, CURLOPT_OPENSOCKETDATA, context);
@@ -352,11 +366,11 @@ void BindEasy_nid_no_patch(CURL* easy, Easy* context) {
 
 CURLcode SetEasy_nid_no_patch(CURL* easy, Easy* context, CURLoption option, void* value) {
     switch (option) {
-    case CURLOPT_OPENSOCKETFUNCTION: context->open.function = value; break;
+    case CURLOPT_OPENSOCKETFUNCTION: context->open.function = GuestCallbackPointer<int (APS5_VABI*)(void*, int, guest_curl_sockaddr*)>(value); break;
     case CURLOPT_OPENSOCKETDATA: context->open.data = value; break;
-    case CURLOPT_CLOSESOCKETFUNCTION: context->close.function = value; break;
+    case CURLOPT_CLOSESOCKETFUNCTION: context->close.function = GuestCallbackPointer<int (APS5_VABI*)(void*, int)>(value); break;
     case CURLOPT_CLOSESOCKETDATA: context->close.data = value; break;
-    case CURLOPT_SOCKOPTFUNCTION: context->option.function = value; break;
+    case CURLOPT_SOCKOPTFUNCTION: context->option.function = GuestCallbackPointer<int (APS5_VABI*)(void*, int, int)>(value); break;
     case CURLOPT_SOCKOPTDATA: context->option.data = value; break;
     default: return CURLE_UNKNOWN_OPTION;
     }
@@ -370,7 +384,7 @@ void BindMulti_nid_no_patch(CURLM* multi, Multi* context) {
 }
 
 CURLMcode SetMulti_nid_no_patch(CURLM* multi, Multi* context, CURLMoption option, void* value) {
-    if (option == CURLMOPT_SOCKETFUNCTION) context->callback.function = value;
+    if (option == CURLMOPT_SOCKETFUNCTION) context->callback.function = GuestCallbackPointer<int (APS5_VABI*)(CURL*, int, int, void*, void*)>(value);
     else if (option == CURLMOPT_SOCKETDATA) context->callback.data = value;
     else return CURLM_UNKNOWN_OPTION;
     BindMulti_nid_no_patch(multi, context);

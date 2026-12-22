@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -28,6 +29,7 @@
 #include <optional>
 #include <set>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 namespace AgcDriver::DriverDetail {
@@ -61,6 +63,22 @@ void NotePipelineReady(std::uint64_t address) {
     std::fprintf(stderr, "[dispatch] compute shader 0x%llx: its pipeline is ready after %llu skipped dispatches\n", static_cast<unsigned long long>(address), static_cast<unsigned long long>(found->second));
     skips.skipped.erase(found);
     skips.any.store(!skips.skipped.empty(), std::memory_order_relaxed);
+}
+
+void ReportUnpreparedDispatch(std::uint64_t address, std::string_view reason) {
+    static std::mutex mutex;
+    static std::set<std::uint64_t> reported;
+    {
+        std::lock_guard lock(mutex);
+        if (!reported.insert(address).second) return;
+    }
+    const auto line = reason.substr(0, reason.find('\n'));
+    std::fprintf(stderr, "[gpu] skipping the dispatches that use shader 0x%llx: its registered binary could not be prepared: %.*s\n", static_cast<unsigned long long>(address), static_cast<int>(line.size()), line.data());
+}
+
+bool UnpreparedRegisteredShader(const ShaderSnapshot& snapshot) {
+    std::lock_guard lock(snapshot.prepared->mutex);
+    return snapshot.prepared->failure != nullptr;
 }
 
 bool AwaitPipelineAhead(VulkanDevice& device, const ShaderRecompiler::RecompileResult& shader) {
@@ -823,6 +841,10 @@ void Driver::dispatch(QueueState& queue, std::span<const std::uint32_t> packet, 
             return;
         } catch (const std::exception& error) {
             if (resolving) throw;
+            if (UnpreparedRegisteredShader(snapshot)) {
+                ReportUnpreparedDispatch(address, error.what());
+                return;
+            }
             if (lateItem && pendingAtStart) {
                 DrawPipeline::Queue0().Drain(DrawPipeline::DrainReason::Packet, 0x15, "item_refused");
                 const RecaptureScope recapture;

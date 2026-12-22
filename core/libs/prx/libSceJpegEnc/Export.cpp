@@ -170,13 +170,13 @@ int toQuality(const JpegEncEncodeParam& param) {
     return 100 - param.compression_ratio * 99 / 255;
 }
 
-Decoder::Jpeg::Sampling toSampling(const JpegEncEncodeParam& param) {
+bool toSampling(const JpegEncEncodeParam& param, Decoder::Jpeg::Sampling& sampling) {
     switch (param.sampling_type) {
-    case SAMPLING_TYPE_FULL: return Decoder::Jpeg::Sampling::Yuv444;
-    case SAMPLING_TYPE_422: return Decoder::Jpeg::Sampling::Yuv422;
-    case SAMPLING_TYPE_420: return Decoder::Jpeg::Sampling::Yuv420;
+    case SAMPLING_TYPE_FULL: sampling = Decoder::Jpeg::Sampling::Yuv444; return true;
+    case SAMPLING_TYPE_422: sampling = Decoder::Jpeg::Sampling::Yuv422; return true;
+    case SAMPLING_TYPE_420: sampling = Decoder::Jpeg::Sampling::Yuv420; return true;
     }
-    throw std::invalid_argument("sceJpegEncEncode: invalid sampling type");
+    return false;
 }
 
 std::optional<std::vector<std::uint8_t>> encodeYuyv(const JpegEncEncodeParam& param, Decoder::Jpeg::Sampling sampling,
@@ -222,7 +222,8 @@ std::optional<std::vector<std::uint8_t>> encodeYuyv(const JpegEncEncodeParam& pa
 }
 
 std::optional<std::vector<std::uint8_t>> encodePixels(const JpegEncEncodeParam& param) {
-    const auto sampling = toSampling(param);
+    Decoder::Jpeg::Sampling sampling = Decoder::Jpeg::Sampling::Yuv444;
+    if (!toSampling(param, sampling)) return std::nullopt;
     const auto restartBlocks = param.restart_interval > 0 ? static_cast<std::uint32_t>(param.restart_interval) : 0;
     const std::uint32_t restartRows = param.restart_interval == RESTART_INTERVAL_PER_ROW ? 1 : 0;
     if (param.pixel_format == PIXEL_FORMAT_Y8U8Y8V8) return encodeYuyv(param, sampling, restartBlocks, restartRows);

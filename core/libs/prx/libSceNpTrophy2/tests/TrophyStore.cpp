@@ -136,7 +136,7 @@ void testPersistence() {
         check(!store.Unlock(InitialUser, 0, 12, 2000), "trophy 12 was unlocked twice");
         check(store.Unlock(InitialUser, 0, 3, 3000), "trophy 3 was not unlocked");
         check(store.Unlock(InitialUser + 1, 0, 12, 4000) && store.Unlock(InitialUser, 1, 12, 5000), "another user or service label shares unlocks");
-        check(throws([&store] { store.Unlock(InitialUser, 0, -1, 6000); }), "a negative trophy id was unlocked");
+        check(!store.Unlock(InitialUser, 0, -1, 6000), "a negative trophy id was unlocked");
         check(store.RecordPath(InitialUser, 0) == directory / "268435456_0.txt", "the record is not named after the user and service label");
     }
     check(read("store/268435456_0.txt") == "3 3000\n12 1000\n", "the record does not list the unlocks");
@@ -156,7 +156,7 @@ void testDamagedRecords() {
         std::filesystem::create_directories(directory);
         write("damaged/268435456_0.txt", text);
         NpTrophy2::TrophyStore store(directory);
-        check(throws([&store] { store.UnlockCount(InitialUser, 0); }), "a damaged record was read");
+        check(store.UnlockCount(InitialUser, 0) == 0, "a damaged record was read");
     }
 }
 

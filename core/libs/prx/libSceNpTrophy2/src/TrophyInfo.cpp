@@ -148,7 +148,8 @@ int APS5_VABI sceNpTrophy2GetTrophyIcon(int context, int handle, int trophy_id, 
             APS5_INVALID_ARG_EX;
         }
     }
-    throw std::runtime_error(std::string(__func__) + ": icon file not found");
+    WriteLogLine(stderr, "[trophy] %s: icon file not found\n", __func__);
+    return SCE_NP_TROPHY2_ERROR_ICON_FILE_NOT_FOUND;
 }
 
 }

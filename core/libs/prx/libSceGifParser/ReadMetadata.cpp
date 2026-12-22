@@ -20,8 +20,15 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include "rx/Bridge.hpp"
 
 namespace {
+
+#if defined(APS5_RX_GUEST)
+template <typename T> T GuestFunction(T function) { return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function)); }
+#else
+template <typename T> T GuestFunction(T function) { return function; }
+#endif
 
 constexpr int kFileError = static_cast<int>(0x809D4038u);
 constexpr int kWrongFormat = static_cast<int>(0x809D4053u);
@@ -64,7 +71,7 @@ Function Virtual(void* object, std::size_t slot) {
         throw std::invalid_argument("GIF metadata: invalid virtual table");
     CopyIn(&function, reinterpret_cast<const void*>(table + slot), sizeof(function));
     if (!function) throw std::invalid_argument("GIF metadata: missing virtual function");
-    return function;
+    return GuestFunction(function);
 }
 
 int ReadPath(const GuestString& path, std::string& text) {

@@ -50,6 +50,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -141,6 +144,12 @@ void APS5_VABI _ZN6webrtc4rtcp14CompoundPacketC1Ev_nid_postfix(WebRtcRtcpCompoun
     WebRtcRtcpCompoundPacket host{};
     if (!compound || !GuestWritable_nid_no_patch(compound, sizeof(*compound)) || !GuestPtr<WebRtcRtcpCompoundPacket>(compound).CopyIn(host))
         throw std::invalid_argument(message);
+#if defined(APS5_RX_GUEST)
+    static const bool vtableBridged = (
+        rx::RegisterBridge<&_ZN6webrtc4rtcp14CompoundPacketD1Ev_nid_postfix>(), rx::RegisterBridge<&DeleteCompound_nid_no_patch>(), rx::RegisterBridge<&CompoundBlockLength_nid_no_patch>(),
+        rx::RegisterBridge<&CompoundCreate_nid_no_patch>(), true);
+    (void)vtableBridged;
+#endif
     host.vtable = Vtable + 2;
     host.senderSsrc = 0;
     host.appendedBegin = nullptr;

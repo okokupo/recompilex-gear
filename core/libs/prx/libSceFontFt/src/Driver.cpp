@@ -27,6 +27,7 @@
 #include FT_TRUETYPE_TABLES_H
 
 #include "prx/libSceFont/include/FontFreeType.hpp"
+#include "prx/libSceFont/include/FontInternal.hpp"
 #include "prx/libSceFontFt/include/FontFtDriver.hpp"
 
 namespace {
@@ -140,14 +141,15 @@ std::uint32_t APS5_VABI LibraryGetPixelResolution() {
 int APS5_VABI LibraryInit(const FontMemory* memory, FontLibNative* library) {
     if (!memory || !library) return SCE_FONT_ERROR_INVALID_PARAMETER;
     if (!memory->iface || !memory->iface->alloc || !memory->iface->dealloc) return SCE_FONT_ERROR_INVALID_MEMORY;
-    const auto allocFn = memory->iface->alloc;
-    const auto freeFn = memory->iface->dealloc;
+    const FontMemoryInterface* const bridgedIface = Font::BridgeInterface(memory->iface);
+    const auto allocFn = bridgedIface->alloc;
+    const auto freeFn = bridgedIface->dealloc;
     void* allocCtx = memory->mspace_handle;
     auto* ctx = static_cast<FtLibraryContext*>(allocFn(allocCtx, sizeof(FtLibraryContext)));
     if (!ctx) return SCE_FONT_ERROR_ALLOCATION_FAILED;
     std::memset(ctx, 0, sizeof(FtLibraryContext));
     ctx->allocCtx = allocCtx;
-    ctx->iface = memory->iface;
+    ctx->iface = bridgedIface;
     auto* ftMemory = static_cast<FT_Memory>(allocFn(allocCtx, sizeof(FT_MemoryRec_)));
     if (!ftMemory) {
         freeFn(allocCtx, ctx);
@@ -174,7 +176,7 @@ int APS5_VABI LibraryInit(const FontMemory* memory, FontLibNative* library) {
 
 int APS5_VABI LibraryTerm(FontLibNative* library) {
     if (!library) return SCE_FONT_ERROR_INVALID_PARAMETER;
-    const auto freeFn = library->iface ? library->iface->dealloc : nullptr;
+    const auto freeFn = library->iface ? Font::BridgeInterface(library->iface)->dealloc : nullptr;
     if (!freeFn) return SCE_FONT_ERROR_INVALID_PARAMETER;
     auto* ctx = static_cast<FtLibraryContext*>(library->fontset_registry);
     if (!ctx) return SCE_FONT_ERROR_INVALID_PARAMETER;
@@ -243,8 +245,9 @@ FT_Error OpenFileFace(FT_Library library, const char* path, FT_Long subFontIndex
 int APS5_VABI LibraryOpenFont(FontLibNative* library, std::uint32_t mode, const void* fontAddress, std::uint32_t fontSize, std::uint32_t subFontIndex, std::uint32_t uniqueWord, FontObj** inoutFontObj) {
     (void)uniqueWord;
     if (!library || !fontAddress || !inoutFontObj) return SCE_FONT_ERROR_INVALID_PARAMETER;
-    const auto allocFn = library->iface ? library->iface->alloc : nullptr;
-    const auto freeFn = library->iface ? library->iface->dealloc : nullptr;
+    const FontMemoryInterface* const libraryIface = Font::BridgeInterface(library->iface);
+    const auto allocFn = libraryIface ? libraryIface->alloc : nullptr;
+    const auto freeFn = libraryIface ? libraryIface->dealloc : nullptr;
     if (!allocFn || !freeFn) return SCE_FONT_ERROR_INVALID_PARAMETER;
     const bool fromMemory = mode == 1;
     if (fromMemory) {

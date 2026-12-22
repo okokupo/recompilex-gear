@@ -369,24 +369,33 @@ static void CheckCharacterConversions() {
     for (std::uint16_t value = 0; value < 128; ++value) {
         std::array<char, MB_LEN_MAX + 1> bytes{};
         bytes.fill('!');
-        std::mbstate_t encodeState{};
-        Require(_Wctombx_nid_postfix(bytes.data(), value, &encodeState) == 1);
+        unsigned char encodeState[16]{};
+        Require(_Wctombx_nid_postfix(bytes.data(), value, reinterpret_cast<mbstate_t*>(encodeState)) == 1);
         Require(bytes[0] == static_cast<char>(value) && bytes[1] == '!');
         std::array<std::uint16_t, 2> wide{0xffff, 0x1234};
-        std::mbstate_t decodeState{};
-        Require(_Mbtowcx_nid_postfix(wide.data(), bytes.data(), 2, &decodeState) == (value == 0 ? 0 : 1));
+        unsigned char decodeState[16]{};
+        Require(_Mbtowcx_nid_postfix(wide.data(), bytes.data(), 2, reinterpret_cast<mbstate_t*>(decodeState)) == (value == 0 ? 0 : 1));
         Require(wide[0] == value && wide[1] == 0x1234);
         const bool alnum = (value >= '0' && value <= '9') || (value >= 'A' && value <= 'Z') || (value >= 'a' && value <= 'z');
         Require(((classification[static_cast<unsigned char>(bytes[0])] & 0x232) != 0) == alnum);
     }
-    std::mbstate_t state{};
+    std::array<char, MB_LEN_MAX + 1> encoded{};
+    unsigned char encodeState[16]{};
+    Require(_Wctombx_nid_postfix(encoded.data(), 0x3042, reinterpret_cast<mbstate_t*>(encodeState)) == 3);
+    unsigned char decodeState[16]{};
+    std::uint16_t decoded = 0;
+    Require(_Mbtowcx_nid_postfix(&decoded, encoded.data(), 3, reinterpret_cast<mbstate_t*>(decodeState)) == 3 && decoded == 0x3042);
+    Require(_Mbtowcx_nid_postfix(&decoded, encoded.data(), 2, reinterpret_cast<mbstate_t*>(decodeState)) == -2);
+    unsigned char invalidState[16]{};
+    Require(_Mbtowcx_nid_postfix(&decoded, "\xff", 1, reinterpret_cast<mbstate_t*>(invalidState)) == -1);
+    unsigned char state[16]{};
     char byte{};
     std::uint16_t wide{};
-    RequireException([&] { _Mbtowcx_nid_postfix(&wide, "]", 0, &state); });
-    RequireException([&] { _Mbtowcx_nid_postfix(nullptr, "]", 1, &state); });
-    RequireException([&] { _Mbtowcx_nid_postfix(&wide, nullptr, 1, &state); });
+    RequireException([&] { _Mbtowcx_nid_postfix(&wide, "]", 0, reinterpret_cast<mbstate_t*>(state)); });
+    RequireException([&] { _Mbtowcx_nid_postfix(nullptr, "]", 1, reinterpret_cast<mbstate_t*>(state)); });
+    RequireException([&] { _Mbtowcx_nid_postfix(&wide, nullptr, 1, reinterpret_cast<mbstate_t*>(state)); });
     RequireException([&] { _Mbtowcx_nid_postfix(&wide, "]", 1, nullptr); });
-    RequireException([&] { _Wctombx_nid_postfix(nullptr, ']', &state); });
+    RequireException([&] { _Wctombx_nid_postfix(nullptr, ']', reinterpret_cast<mbstate_t*>(state)); });
     RequireException([&] { _Wctombx_nid_postfix(&byte, ']', nullptr); });
 }
 

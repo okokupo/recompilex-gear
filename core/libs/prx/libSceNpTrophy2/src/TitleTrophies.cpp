@@ -125,7 +125,10 @@ const TrophyPackage* Package(std::uint32_t serviceLabel) {
 }
 
 void CopyText(char* destination, std::size_t size, std::string_view text) {
-    if (size == 0) throw std::invalid_argument("text cannot be copied into an empty buffer");
+    if (size == 0) {
+        WriteLogLine(stderr, "[trophy] text cannot be copied into an empty buffer\n");
+        return;
+    }
     auto length = std::min(text.size(), size - 1);
     while (length > 0 && length < text.size() && (static_cast<unsigned char>(text[length]) & 0xC0u) == 0x80u) --length;
     std::memcpy(destination, text.data(), length);
@@ -259,7 +262,10 @@ std::optional<std::uint64_t> ProgressTarget(const TrophyDefinition& trophy) {
 
 std::uint64_t TrophyProgress(const TrophyDefinition& trophy, std::optional<std::uint64_t> stat, bool unlocked) {
     const auto target = ProgressTarget(trophy);
-    if (!target) throw std::invalid_argument("trophy " + std::to_string(trophy.id) + " is not progressive or has no target");
+    if (!target) {
+        WriteLogLine(stderr, "[trophy] trophy %d is not progressive or has no target\n", trophy.id);
+        return 0;
+    }
     if (unlocked) return *target;
     return std::min(stat.value_or(0), *target);
 }

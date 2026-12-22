@@ -79,13 +79,8 @@ void TestUserAttributes() {
     Require(context.value == 0 && errno == 73);
     const auto rejects = [&](AudioOut2UserHandle handle, bool nullContext, bool nullPort) {
         context.value = port.value = 0xFFFFFFFFu;
-        bool threw = false;
-        try {
-            sceAudioOut2UserGetSupportedAttributes(handle, nullContext ? nullptr : &context.value, nullPort ? nullptr : &port.value);
-        } catch (const std::runtime_error& error) {
-            threw = std::string(error.what()).find("sceAudioOut2UserGetSupportedAttributes") != std::string::npos;
-        }
-        Require(threw && context.value == 0xFFFFFFFFu && port.value == 0xFFFFFFFFu);
+        const int result = sceAudioOut2UserGetSupportedAttributes(handle, nullContext ? nullptr : &context.value, nullPort ? nullptr : &port.value);
+        Require(result == static_cast<int>(0x80268010) && context.value == 0xFFFFFFFFu && port.value == 0xFFFFFFFFu);
     };
     context.value = port.value = 0xFFFFFFFFu;
     Require(sceAudioOut2UserGetSupportedAttributes(first, nullptr, &port.value) == 0);

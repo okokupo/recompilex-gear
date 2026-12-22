@@ -54,6 +54,9 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
 #include <cstring>
 #include <initializer_list>
 #include <stdexcept>
@@ -290,6 +293,11 @@ void APS5_VABI _ZN6webrtc11AudioBufferC1Emmmmmm_nid_postfix(WebRtcAudioBuffer* b
     if (inputChannels == 0 || inputChannels > MaxConcurrentChannels || bufferChannels == 0 || bufferChannels > inputChannels)
         throw std::invalid_argument("AudioBuffer needs 1 to 8 input channels and 1 to input_num_channels buffer channels");
     WebRtcAudioBuffer built{};
+#if defined(APS5_RX_GUEST)
+    static const bool vtableBridged = (
+        rx::RegisterBridge<&DestroyAudioBuffer_nid_no_patch>(), rx::RegisterBridge<&DeleteAudioBuffer_nid_no_patch>(), true);
+    (void)vtableBridged;
+#endif
     built.vtable = Vtable + 2;
     built.inputNumFrames = inputFrames;
     built.inputNumChannels = inputChannels;

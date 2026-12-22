@@ -35,6 +35,7 @@
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "prx/libkernel/File/include/FileFlags.hpp"
 #include <cstring>
+#include <cstdio>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -130,7 +131,11 @@ extern "C" int APS5_VABI mkstemps_nid_postfix(char* pattern, int suffixLength) {
 }
 
 extern "C" char* APS5_VABI mkdtemp_nid_postfix(char* pattern) {
-    if (!pattern) throw std::invalid_argument("mkdtemp: null template");
+    if (!pattern) {
+        std::fprintf(stderr, "libScePosixForWebKit: mkdtemp: null template\n");
+        Failure(22);
+        return nullptr;
+    }
     return CreateFromTemplate(pattern, 0, [](char* name) { return mkdir_nid_postfix(name, 0700); }) < 0 ? nullptr : pattern;
 }
 
@@ -138,6 +143,9 @@ extern "C" int APS5_VABI mkostemp_nid_postfix(char* pattern, int flags) {
     constexpr int accepted = SCE_KERNEL_O_APPEND | SCE_KERNEL_O_DIRECT | SharedLock | ExclusiveLock |
         SCE_KERNEL_O_SYNC | SCE_KERNEL_O_CLOEXEC;
     if (flags & ~accepted) return Failure(22);
-    if (!pattern) throw std::invalid_argument("mkostemp: null template");
+    if (!pattern) {
+        std::fprintf(stderr, "libScePosixForWebKit: mkostemp: null template\n");
+        return Failure(22);
+    }
     return TemporaryFile(pattern, flags);
 }

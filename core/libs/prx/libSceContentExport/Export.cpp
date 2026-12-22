@@ -279,9 +279,16 @@ int CheckTitleIdList(std::string_view list) {
     return 0;
 }
 
-void RequireSession(const char* function, std::int32_t expId) {
-    if (!g_initialized.load()) throw std::logic_error(std::string(function) + ": not initialized");
-    if (!g_sessions.contains(expId)) throw std::invalid_argument(std::string(function) + ": unknown export session");
+int RequireSession(const char* function, std::int32_t expId) {
+    if (!g_initialized.load()) {
+        APS5_LOG_ERR("%s: rejected, the library is not initialized", function);
+        return ErrorNotInitialized;
+    }
+    if (!g_sessions.contains(expId)) {
+        APS5_LOG_ERR("%s: rejected unknown export session %d", function, expId);
+        return ErrorInvalidArgument;
+    }
+    return 0;
 }
 
 bool SupportedContentType(const char* contentType, std::int32_t sdkVersion) {
@@ -396,16 +403,26 @@ int APS5_VABI sceContentExportInit2(const ContentExportInitParam2* init_param) {
     const bool copied = GuestCopyIn_nid_no_patch(&localParam, init_param, sizeof(localParam));
     errno = savedErrno;
     if (!copied) APS5_INVALID_ARG_EX;
-    if (localParam.malloc_func == nullptr || localParam.free_func == nullptr) throw std::invalid_argument(std::string(__func__) + ": missing allocator functions");
-    if (localParam.reserved0 != 0 || localParam.reserved1 != 0) throw std::invalid_argument(std::string(__func__) + ": reserved fields are not zero");
+    if (localParam.malloc_func == nullptr || localParam.free_func == nullptr) {
+        APS5_LOG_CHARS_ERR("sceContentExportInit2: rejected, the allocator functions are missing");
+        return ErrorInvalidArgument;
+    }
+    if (localParam.reserved0 != 0 || localParam.reserved1 != 0) {
+        APS5_LOG_CHARS_ERR("sceContentExportInit2: rejected, the reserved fields are not zero");
+        return ErrorInvalidArgument;
+    }
     bool expected = false;
-    if (!g_initialized.compare_exchange_strong(expected, true)) throw std::logic_error(std::string(__func__) + ": already initialized");
+    if (!g_initialized.compare_exchange_strong(expected, true)) {
+        APS5_LOG_CHARS_ERR("sceContentExportInit2: rejected, already initialized");
+        return ErrorInvalidState;
+    }
     return 0;
 }
 
 int APS5_VABI sceContentExportFinish(std::int32_t expId) {
     std::lock_guard lock(g_sessionMutex);
-    RequireSession(__func__, expId);
+    const int session = RequireSession(__func__, expId);
+    if (session != 0) return session;
     g_sessions.erase(expId);
     return 0;
 }
@@ -442,14 +459,16 @@ int APS5_VABI sceContentExportFromData(std::int32_t expId, const ContentExportPa
 
 int APS5_VABI sceContentExportFromFile(std::int32_t expId, const ContentExportParam* param, const char* sourcePath, char* path, std::size_t pathBufferLength) {
     std::lock_guard lock(g_sessionMutex);
-    RequireSession(__func__, expId);
+    const int session = RequireSession(__func__, expId);
+    if (session != 0) return session;
     NotImplemented_nid_no_patch(__func__);
     return 0;
 }
 
 int APS5_VABI sceContentExportFromFileWithThumbnail(std::int32_t expId, const ContentExportParam* param, const char* sourcePath, const char* thumbnailPath, char* path, std::size_t pathBufferLength) {
     std::lock_guard lock(g_sessionMutex);
-    RequireSession(__func__, expId);
+    const int session = RequireSession(__func__, expId);
+    if (session != 0) return session;
     NotImplemented_nid_no_patch(__func__);
     return 0;
 }
@@ -476,14 +495,16 @@ int APS5_VABI sceContentExportFrom(void) {
 
 int APS5_VABI sceContentExportFromFileForSf(std::int32_t expId, const ContentExportParam* param, const ContentExportSfParam* sfParam, const char* sourcePath, const char* thumbnailPath, char* path, std::size_t pathBufferLength) {
     std::lock_guard lock(g_sessionMutex);
-    RequireSession(__func__, expId);
+    const int session = RequireSession(__func__, expId);
+    if (session != 0) return session;
     NotImplemented_nid_no_patch(__func__);
     return 0;
 }
 
 int APS5_VABI sceContentExportFromFileWithContentIdList(std::int32_t expId, const ContentExportParam* param, const char* sourcePath, const char* thumbnailPath, const std::int64_t* contentIds, std::uint32_t contentCount, char* path, std::size_t pathBufferLength) {
     std::lock_guard lock(g_sessionMutex);
-    RequireSession(__func__, expId);
+    const int session = RequireSession(__func__, expId);
+    if (session != 0) return session;
     NotImplemented_nid_no_patch(__func__);
     return 0;
 }
@@ -522,9 +543,15 @@ int APS5_VABI sceContentExportInit(const ContentExportInitParam* param) {
     const bool copied = GuestCopyIn_nid_no_patch(&localParam, param, sizeof(localParam));
     errno = savedErrno;
     if (!copied) APS5_INVALID_ARG_EX;
-    if (localParam.mallocFunc == nullptr || localParam.freeFunc == nullptr) throw std::invalid_argument(std::string(__func__) + ": missing allocator functions");
+    if (localParam.mallocFunc == nullptr || localParam.freeFunc == nullptr) {
+        APS5_LOG_CHARS_ERR("sceContentExportInit: rejected, the allocator functions are missing");
+        return ErrorInvalidArgument;
+    }
     bool expected = false;
-    if (!g_initialized.compare_exchange_strong(expected, true)) throw std::logic_error(std::string(__func__) + ": already initialized");
+    if (!g_initialized.compare_exchange_strong(expected, true)) {
+        APS5_LOG_CHARS_ERR("sceContentExportInit: rejected, already initialized");
+        return ErrorInvalidState;
+    }
     return 0;
 }
 
@@ -575,7 +602,8 @@ int APS5_VABI sceContentExportGetProgress(std::int32_t expId) {
 
 int APS5_VABI sceContentExportCancel(std::int32_t expId) {
     std::lock_guard lock(g_sessionMutex);
-    RequireSession(__func__, expId);
+    const int session = RequireSession(__func__, expId);
+    if (session != 0) return session;
     return ErrorInvalidState;
 }
 

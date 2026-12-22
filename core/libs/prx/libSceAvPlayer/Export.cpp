@@ -17,6 +17,7 @@
 #include "prx/libSceAvPlayer/include/AvPlayer.hpp"
 #include "prx/libSceAvPlayer/include/LogCallback.hpp"
 #include "prx/libc/include/WindowsFormatting.hpp"
+#include "rx/Bridge.hpp"
 
 using namespace AvPlayer;
 
@@ -72,6 +73,9 @@ extern "C" {
 
 void SceAvPlayerSetLogCallbackState(void* callback, void* user_data) {
     std::lock_guard lock(LogCallbackMutex);
+#if defined(APS5_RX_GUEST)
+    callback = reinterpret_cast<void*>(rx::GuestCallable<SceAvPlayerLogCallback>(reinterpret_cast<std::uint64_t>(callback)));
+#endif
     LogCallback = reinterpret_cast<SceAvPlayerLogCallback>(callback);
     LogUserData = user_data;
 }

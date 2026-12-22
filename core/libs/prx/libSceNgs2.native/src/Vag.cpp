@@ -45,7 +45,7 @@ void Ngs2CheckVag(std::uint32_t channels, const std::uint8_t* data, const Ngs2Wa
         const auto* unit = data + frame * VAG_FRAME_BYTES;
         const std::uint32_t predictor = (unit[1] & 0xf0u) | (unit[0] >> 4);
         if (predictor > VAG_MAX_PREDICTOR || (unit[0] & 0xfu) > VAG_MAX_SHIFT) {
-            throw std::runtime_error("NGS2: VAG frame " + std::to_string(frame) + " with predictor " + std::to_string(predictor) + " and shift " + std::to_string(unit[0] & 0xfu) + " is not implemented");
+            Ngs2Reject("NGS2: VAG frame " + std::to_string(frame) + " with predictor " + std::to_string(predictor) + " and shift " + std::to_string(unit[0] & 0xfu) + " is not implemented", SCE_NGS2_ERROR_INVALID_WAVEFORM_DATA);
         }
     }
 }

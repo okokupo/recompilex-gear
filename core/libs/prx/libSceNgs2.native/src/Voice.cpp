@@ -211,7 +211,7 @@ void Ngs2Voice::SetEvent(std::uint32_t eventId) {
                 if (Ngs2HasPitchShift(*this) || IsSampler() || IsMixer()) outputTransition = Ngs2VoiceTransition::Resume;
             }
             break;
-        default: throw std::invalid_argument("NGS2: unknown voice event " + Ngs2Hex(eventId));
+        default: Ngs2Reject("NGS2: unknown voice event " + Ngs2Hex(eventId), SCE_NGS2_ERROR_INVALID_PARAM_ID);
     }
 }
 
@@ -219,7 +219,7 @@ static std::uint32_t PendingChannels(const Ngs2Voice& voice);
 
 static void ValidateDeferredEvent(const Ngs2Voice& voice, std::uint32_t event) {
     if (event == SCE_NGS2_VOICE_EVENT_PLAY && PendingChannels(voice) == 0) throw Ngs2ReturnCode{SCE_NGS2_ERROR_INVALID_VOICE_ACCESS};
-    if (!voice.IsSampler() && !voice.IsMixer()) throw std::runtime_error("NGS2: deferred events for this voice configuration are not implemented");
+    if (!voice.IsSampler() && !voice.IsMixer()) Ngs2Reject("NGS2: deferred events for this voice configuration are not implemented", SCE_NGS2_ERROR_INVALID_PARAM_ID);
     switch (event) {
         case SCE_NGS2_VOICE_EVENT_PLAY:
         case SCE_NGS2_VOICE_EVENT_STOP:
@@ -227,7 +227,7 @@ static void ValidateDeferredEvent(const Ngs2Voice& voice, std::uint32_t event) {
         case SCE_NGS2_VOICE_EVENT_KILL:
         case SCE_NGS2_VOICE_EVENT_PAUSE:
         case SCE_NGS2_VOICE_EVENT_RESUME: return;
-        default: throw std::runtime_error("NGS2: this deferred voice event is not implemented");
+        default: Ngs2Reject("NGS2: this deferred voice event is not implemented", SCE_NGS2_ERROR_INVALID_PARAM_ID);
     }
 }
 
@@ -303,7 +303,7 @@ const std::uint8_t* Ngs2Voice::WaveformData() const {
 }
 
 static Ngs2Port& PortAt(Ngs2Voice& voice, std::uint32_t port) {
-    if (port >= voice.ports.size()) throw std::invalid_argument("NGS2: voice port " + std::to_string(port) + " is out of range");
+    if (port >= voice.ports.size()) Ngs2Reject("NGS2: voice port " + std::to_string(port) + " is out of range", SCE_NGS2_ERROR_INVALID_VOICE_OUTPUT_INDEX);
     return voice.ports[port];
 }
 
@@ -335,15 +335,15 @@ static bool EmptySamplerFormat(const Ngs2WaveformFormat& format) {
 
 static void ValidateSamplerFormat(const Ngs2WaveformFormat& format) {
     if (format.waveform_type != SCE_NGS2_WAVEFORM_TYPE_ATRAC9 && format.waveform_type != SCE_NGS2_WAVEFORM_TYPE_VAG) Ngs2PcmSampleBytes(format.waveform_type);
-    if (format.waveform_type == SCE_NGS2_WAVEFORM_TYPE_VAG && format.config_data != 0) throw std::runtime_error("NGS2: configured VAG waveforms are not implemented");
+    if (format.waveform_type == SCE_NGS2_WAVEFORM_TYPE_VAG && format.config_data != 0) Ngs2Reject("NGS2: configured VAG waveforms are not implemented", SCE_NGS2_ERROR_INVALID_WAVEFORM_FORMAT);
     if (format.waveform_type != SCE_NGS2_WAVEFORM_TYPE_PCM_I16L && format.waveform_type != SCE_NGS2_WAVEFORM_TYPE_ATRAC9 && format.config_data != 0) {
-        throw std::runtime_error("NGS2: configured PCM waveforms are not implemented");
+        Ngs2Reject("NGS2: configured PCM waveforms are not implemented", SCE_NGS2_ERROR_INVALID_WAVEFORM_FORMAT);
     }
-    if (format.frame_offset != 0 || format.frame_margin != 0) throw std::runtime_error("NGS2: waveform frame offset and margin are not implemented");
+    if (format.frame_offset != 0 || format.frame_margin != 0) Ngs2Reject("NGS2: waveform frame offset and margin are not implemented", SCE_NGS2_ERROR_INVALID_WAVEFORM_DATA);
     if (format.num_channels == 0 || format.num_channels > NGS2_MAX_CHANNELS || format.sample_rate == 0) APS5_INVALID_ARG_EX;
     Ngs2Atrac9Frame frame;
     if (format.waveform_type == SCE_NGS2_WAVEFORM_TYPE_ATRAC9 && !Ngs2Atrac9FrameInfo(format, frame)) {
-        throw std::invalid_argument("NGS2: the ATRAC9 config does not match the waveform format");
+        Ngs2Reject("NGS2: the ATRAC9 config does not match the waveform format", SCE_NGS2_ERROR_INVALID_WAVEFORM_FORMAT);
     }
 }
 
@@ -357,7 +357,7 @@ static bool IgnoredFlagBitsRan(std::uint32_t waveformType, const Ngs2SamplerVoic
 
 static void ValidateBlocks(std::uint32_t channels, std::uint32_t waveformType, const Ngs2SamplerVoiceWaveformBlocksParam& param) {
     constexpr std::uint32_t knownFlags = SCE_NGS2_WAVEFORM_BLOCKS_FLAG_CONTINUE | SCE_NGS2_WAVEFORM_BLOCKS_FLAG_APPEND | SCE_NGS2_WAVEFORM_BLOCKS_FLAG_RESET | SCE_NGS2_WAVEFORM_BLOCKS_FLAG_SILENCE;
-    if ((param.flags & ~knownFlags) != 0 && !IgnoredFlagBitsRan(waveformType, param)) throw std::runtime_error("NGS2: waveform block flags " + Ngs2Hex(param.flags) + " are not implemented");
+    if ((param.flags & ~knownFlags) != 0 && !IgnoredFlagBitsRan(waveformType, param)) Ngs2Reject("NGS2: waveform block flags " + Ngs2Hex(param.flags) + " are not implemented", SCE_NGS2_ERROR_INVALID_WAVEFORM_DATA);
     if (param.num_blocks != 0 && (channels == 0 || param.blocks == nullptr || param.data == nullptr)) APS5_INVALID_ARG_EX;
 }
 
@@ -449,12 +449,12 @@ static void CheckBlocks(const Ngs2SamplerShape& shape, const Ngs2SamplerVoiceWav
     const bool compressed = atrac9 || vag;
     const std::size_t frameBytes = shape.channels == 0 || compressed ? 0 : shape.channels * Ngs2PcmSampleBytes(shape.waveformType);
     if ((param.flags & SCE_NGS2_WAVEFORM_BLOCKS_FLAG_APPEND) != 0) {
-        if (vag) throw std::runtime_error("NGS2: appending VAG data is not implemented");
+        if (vag) Ngs2Reject("NGS2: appending VAG data is not implemented", SCE_NGS2_ERROR_INVALID_WAVEFORM_FORMAT);
         const bool leadingPiece = !reset && !compressed && shape.channels == 1 && param.num_blocks == 1 && param.blocks[0].data_size != 0;
-        if (param.num_blocks != 0 && (reset || shape.blocks == 0) && !shape.decodePending && !leadingPiece) throw std::invalid_argument("NGS2: appending data requires a waveform");
+        if (param.num_blocks != 0 && (reset || shape.blocks == 0) && !shape.decodePending && !leadingPiece) Ngs2Reject("NGS2: appending data requires a waveform", SCE_NGS2_ERROR_INVALID_WAVEFORM_DATA);
         for (std::uint32_t i = 0; i < param.num_blocks; ++i) {
             if (param.blocks[i].data_size != 0 && !compressed && param.blocks[i].data_size % frameBytes != 0) {
-                throw std::runtime_error("NGS2: appending a partial PCM frame is not implemented");
+                Ngs2Reject("NGS2: appending a partial PCM frame is not implemented", SCE_NGS2_ERROR_INVALID_WAVEFORM_DATA);
             }
         }
         return;
@@ -467,7 +467,7 @@ static void CheckBlocks(const Ngs2SamplerShape& shape, const Ngs2SamplerVoiceWav
         const auto& block = param.blocks[i];
         if (block.num_samples == 0 && block.data_size == 0) continue;
         if (allowsSilence && block.data_size == 0) {
-            if (shape.waveformType != SCE_NGS2_WAVEFORM_TYPE_PCM_I16L) throw std::runtime_error("NGS2: a dataless waveform block under the silence flag is not implemented for this format");
+            if (shape.waveformType != SCE_NGS2_WAVEFORM_TYPE_PCM_I16L) Ngs2Reject("NGS2: a dataless waveform block under the silence flag is not implemented for this format", SCE_NGS2_ERROR_INVALID_WAVEFORM_DATA);
             continue;
         }
         const std::uint64_t bytes = atrac9 ? Ngs2Atrac9BlockBytes(shape.frame, block)
@@ -481,7 +481,7 @@ static void CheckBlocks(const Ngs2SamplerShape& shape, const Ngs2SamplerVoiceWav
                                    (std::any_of(param.blocks + i + 1, param.blocks + param.num_blocks, [](const Ngs2WaveformBlock& next) { return next.num_samples != 0 || next.data_size != 0; }) ||
                                     std::any_of(param.blocks, param.blocks + i, [](const Ngs2WaveformBlock& previous) { return previous.num_repeats == UINT32_MAX && (previous.num_samples != 0 || previous.data_size != 0); }));
         if (block.num_samples == 0 || (bytes > block.data_size && !streaming && !compressedStream && !loopsPastData)) {
-            throw std::invalid_argument("NGS2: waveform block " + std::to_string(i) + " does not fit its data");
+            Ngs2Reject("NGS2: waveform block " + std::to_string(i) + " does not fit its data", SCE_NGS2_ERROR_INVALID_WAVEFORM_DATA);
         }
         if (vag) Ngs2CheckVag(shape.channels, static_cast<const std::uint8_t*>(param.data) + block.data_offset, block);
     }
@@ -608,20 +608,20 @@ static Ngs2Voice* PatchDest(const Ngs2Voice& voice, const Ngs2VoicePatchParam& p
 
 static void CheckSubmixerFilter(const Ngs2Voice& voice, const Ngs2SamplerVoiceFilterParam& param) {
     if (param.index >= voice.rack->maxFilters) APS5_INVALID_ARG_EX;
-    if (param.type != 0) throw std::runtime_error("NGS2: submixer filter type " + std::to_string(param.type) + " is not implemented");
+    if (param.type != 0) Ngs2Reject("NGS2: submixer filter type " + std::to_string(param.type) + " is not implemented", SCE_NGS2_ERROR_INVALID_FILTER_TYPE);
 }
 
 static void CheckSubmixerCompressor(const Ngs2SubmixerVoiceCompressorParam& param) {
     const auto flags = param.flags;
     if (PS4_LIBRARY && (flags & 1u) != 0) return;
     if ((flags & ~0x3fu) != 0 || (PS4_LIBRARY ? (flags & 4u) != 0 : ((flags & 0x6u) == 0x6u || (flags & 0x30u) == 0x30u))) {
-        throw std::runtime_error("NGS2: submixer compressor flags " + Ngs2Hex(flags) + " are not implemented");
+        Ngs2Reject("NGS2: submixer compressor flags " + Ngs2Hex(flags) + " are not implemented", SCE_NGS2_ERROR_INVALID_PARAM_ID);
     }
     if ((flags & 1u) != 0) return;
-    if (!(param.knee >= 0.0f && param.knee <= 2.0f)) throw std::runtime_error("NGS2: a submixer compressor knee outside 0 to 2 is not implemented");
+    if (!(param.knee >= 0.0f && param.knee <= 2.0f)) Ngs2Reject("NGS2: a submixer compressor knee outside 0 to 2 is not implemented", SCE_NGS2_ERROR_INVALID_PARAM_ID);
     if (!(param.threshold > 0.0f) || !std::isfinite(param.threshold) || !std::isfinite(param.ratio) || !std::isfinite(param.level) ||
         !(param.attack_time >= 0.0f) || !std::isfinite(param.attack_time) || !(param.release_time >= 0.0f) || !std::isfinite(param.release_time)) {
-        throw std::runtime_error("NGS2: submixer compressor values outside the measured range are not implemented");
+        Ngs2Reject("NGS2: submixer compressor values outside the measured range are not implemented", SCE_NGS2_ERROR_INVALID_PARAM_ID);
     }
 }
 
@@ -651,7 +651,7 @@ static void CheckMasteringEffect(const Ngs2VoiceParamHeader& param) {
     const auto& effect = reinterpret_cast<const Ngs2MasteringVoiceEffectParam&>(param);
     if (param.id == SCE_NGS2_MASTERING_VOICE_PARAM_PEAK_METER && effect.enable_flag > 2) throw Ngs2ReturnCode{SCE_NGS2_ERROR_INVALID_PEAK_METER_MODE};
     if (param.id == SCE_NGS2_MASTERING_VOICE_PARAM_LFE && effect.enable_flag != 0 && std::bit_cast<std::int32_t>(effect.value) < 0) {
-        throw std::runtime_error("NGS2: mastering LFE cutoff with the high bit set is not implemented");
+        Ngs2Reject("NGS2: mastering LFE cutoff with the high bit set is not implemented", SCE_NGS2_ERROR_INVALID_PARAM_ID);
     }
 }
 
@@ -739,7 +739,7 @@ static Ngs2PendingControl CaptureParamControl(Ngs2Voice& voice, const Ngs2VoiceP
     }
     if (voice.rack->rackId == SCE_NGS2_RACK_ID_SUBMIXER && param.id == SCE_NGS2_SUBMIXER_VOICE_PARAM_SETUP) {
         const auto& value = ParamAs<Ngs2SubmixerVoiceSetupParam>(param);
-        if (value.flags != 0) throw std::runtime_error("NGS2: submixer setup flags are not implemented");
+        if (value.flags != 0) Ngs2Reject("NGS2: submixer setup flags are not implemented", SCE_NGS2_ERROR_INVALID_PARAM_ID);
         if (value.num_io_channels == 0) APS5_INVALID_ARG_EX;
         RejectPs4Channels(voice, value.num_io_channels);
         if (value.num_io_channels > voice.rack->maxChannels) APS5_INVALID_ARG_EX;
@@ -773,7 +773,7 @@ static Ngs2PendingControl CaptureParamControl(Ngs2Voice& voice, const Ngs2VoiceP
         if (voice.rack->rackId == SCE_NGS2_RACK_ID_CUSTOM_SAMPLER) {
             throw Ngs2ReturnCode{PS4_LIBRARY ? SCE_NGS2_ERROR_PS4_INVALID_VOICE_CONTROL_ID : SCE_NGS2_ERROR_INVALID_PARAM_ID};
         }
-        if (voice.rack->rackId != SCE_NGS2_RACK_ID_SAMPLER) throw std::invalid_argument("NGS2: voice param " + Ngs2Hex(param.id) + " belongs to another rack");
+        if (voice.rack->rackId != SCE_NGS2_RACK_ID_SAMPLER) Ngs2Reject("NGS2: voice param " + Ngs2Hex(param.id) + " belongs to another rack", SCE_NGS2_ERROR_INVALID_PARAM_ID);
         CheckFilter(voice, SamplerFilterParam(param));
         return CopyParam(param);
     }
@@ -801,7 +801,7 @@ static Ngs2PendingControl CaptureParamControl(Ngs2Voice& voice, const Ngs2VoiceP
         Ngs2CheckMasteringModuleParam(param);
         return CopyParam(param);
     }
-    throw std::runtime_error("NGS2: this buffered voice parameter is not implemented");
+    Ngs2Reject("NGS2: this buffered voice parameter is not implemented", SCE_NGS2_ERROR_INVALID_PARAM_ID);
 }
 
 static Ngs2PendingControl CaptureCommandControl(Ngs2Voice& voice, const Ngs2VoiceCommand& command) {
@@ -822,7 +822,7 @@ static Ngs2PendingControl CaptureCommandControl(Ngs2Voice& voice, const Ngs2Voic
     }
     if (id == COMMAND_MATRIX_LEVELS && command.type == COMMAND_TYPE_FLOAT_ARRAY)
         return CaptureMatrixControl(voice, index, command.value.levels, command.count);
-    throw std::runtime_error("NGS2: this buffered voice command is not implemented");
+    Ngs2Reject("NGS2: this buffered voice command is not implemented", SCE_NGS2_ERROR_INVALID_PARAM_ID);
 }
 
 static void ApplyParam(Ngs2Voice& voice, const Ngs2VoiceParamHeader& param);
@@ -915,12 +915,12 @@ void Ngs2Voice::ApplyPendingControls() {
 
 static Ngs2Voice* PatchDest(const Ngs2Voice& voice, const Ngs2VoicePatchParam& patch) {
     if (patch.dest_handle == 0) {
-        if (patch.dest_input_id != 0) throw std::runtime_error("NGS2: a disconnected port with a nonzero input id is not implemented");
+        if (patch.dest_input_id != 0) Ngs2Reject("NGS2: a disconnected port with a nonzero input id is not implemented", SCE_NGS2_ERROR_INVALID_PARAM_ID);
         return nullptr;
     }
     auto* dest = Ngs2FindVoice(patch.dest_handle);
     if (dest == nullptr) {
-        if (patch.dest_input_id != 0) throw std::runtime_error("NGS2: a rack destination with a nonzero input id is not implemented");
+        if (patch.dest_input_id != 0) Ngs2Reject("NGS2: a rack destination with a nonzero input id is not implemented", SCE_NGS2_ERROR_INVALID_PARAM_ID);
         dest = FindPatchDest(patch.dest_handle);
     }
     if (dest == nullptr || dest->rack->system != voice.rack->system || dest->rack->rackId == SCE_NGS2_RACK_ID_SAMPLER ||
@@ -929,7 +929,7 @@ static Ngs2Voice* PatchDest(const Ngs2Voice& voice, const Ngs2VoicePatchParam& p
     }
     if (patch.dest_input_id != 0 &&
         ((dest->rack->rackId != SCE_NGS2_RACK_ID_CUSTOM_SUBMIXER && dest->rack->rackId != SCE_NGS2_RACK_ID_SUBMIXER) || patch.dest_input_id >= dest->rack->maxInputs)) {
-        throw std::runtime_error("NGS2: voice input " + std::to_string(patch.dest_input_id) + " is not implemented for this rack");
+        Ngs2Reject("NGS2: voice input " + std::to_string(patch.dest_input_id) + " is not implemented for this rack", SCE_NGS2_ERROR_INVALID_PARAM_ID);
     }
     return dest;
 }
@@ -961,19 +961,19 @@ static void ApplyCommonParam(Ngs2Voice& voice, const Ngs2VoiceParamHeader& param
         case SCE_NGS2_VOICE_PARAM_PORT_DELAY: {
             const auto& delay = ParamAs<Ngs2VoicePortDelayParam>(param);
             PortAt(voice, delay.port);
-            if (delay.num_samples != 0) throw std::runtime_error("NGS2: port delay is not implemented");
+            if (delay.num_samples != 0) Ngs2Reject("NGS2: port delay is not implemented", SCE_NGS2_ERROR_INVALID_PARAM_ID);
             break;
         }
         case SCE_NGS2_VOICE_PARAM_PATCH: Patch(voice, ParamAs<Ngs2VoicePatchParam>(param)); break;
         case SCE_NGS2_VOICE_PARAM_EVENT: SendEvent(voice, ParamAs<Ngs2VoiceEventParam>(param).event_id); break;
         case SCE_NGS2_VOICE_PARAM_CALLBACK: {
             const auto& callback = ParamAs<Ngs2VoiceCallbackParam>(param);
-            voice.callback = callback.callback;
+            voice.callback = Ngs2GuestFunction(callback.callback);
             voice.callbackData = callback.callback_data;
             voice.callbackFlags = callback.flags;
             break;
         }
-        default: throw std::runtime_error("NGS2: voice param " + Ngs2Hex(param.id) + " is not implemented");
+        default: Ngs2Reject("NGS2: voice param " + Ngs2Hex(param.id) + " is not implemented", SCE_NGS2_ERROR_INVALID_PARAM_ID);
     }
 }
 
@@ -1131,7 +1131,7 @@ static void ApplySamplerParam(Ngs2Voice& voice, const Ngs2VoiceParamHeader& para
         }
         case SCE_NGS2_SAMPLER_VOICE_PARAM_FILTER: Ngs2SetFilter(voice, SamplerFilterParam(param)); break;
         case SCE_NGS2_SAMPLER_VOICE_PARAM_PEAK_METER: Ngs2SetPeakMeter(voice, ParamAs<Ngs2VoicePeakMeterParam>(param).detect_type); break;
-        default: throw std::runtime_error("NGS2: sampler voice param " + Ngs2Hex(param.id) + " is not implemented");
+        default: Ngs2Reject("NGS2: sampler voice param " + Ngs2Hex(param.id) + " is not implemented", SCE_NGS2_ERROR_INVALID_PARAM_ID);
     }
 }
 
@@ -1160,7 +1160,7 @@ static void ApplyParam(Ngs2Voice& voice, const Ngs2VoiceParamHeader& param) {
     if (param.id == SCE_NGS2_SAMPLER_VOICE_PARAM_FILTER && voice.rack->rackId == SCE_NGS2_RACK_ID_CUSTOM_SAMPLER) {
         throw Ngs2ReturnCode{PS4_LIBRARY ? SCE_NGS2_ERROR_PS4_INVALID_VOICE_CONTROL_ID : SCE_NGS2_ERROR_INVALID_PARAM_ID};
     }
-    if (rackId != voice.rack->rackId) throw std::invalid_argument("NGS2: voice param " + Ngs2Hex(param.id) + " belongs to another rack");
+    if (rackId != voice.rack->rackId) Ngs2Reject("NGS2: voice param " + Ngs2Hex(param.id) + " belongs to another rack", SCE_NGS2_ERROR_INVALID_PARAM_ID);
     switch (rackId) {
         case SCE_NGS2_RACK_ID_SAMPLER:
         case SCE_NGS2_RACK_ID_CUSTOM_SAMPLER: ApplySamplerParam(voice, param); return;
@@ -1189,14 +1189,14 @@ static void ApplyParam(Ngs2Voice& voice, const Ngs2VoiceParamHeader& param) {
                 return;
             }
             if (param.id != SCE_NGS2_SUBMIXER_VOICE_PARAM_SETUP) break;
-            if (ParamAs<Ngs2SubmixerVoiceSetupParam>(param).flags != 0) throw std::runtime_error("NGS2: submixer setup flags are not implemented");
+            if (ParamAs<Ngs2SubmixerVoiceSetupParam>(param).flags != 0) Ngs2Reject("NGS2: submixer setup flags are not implemented", SCE_NGS2_ERROR_INVALID_PARAM_ID);
             RejectPs4Channels(voice, ParamAs<Ngs2SubmixerVoiceSetupParam>(param).num_io_channels);
             SetupMixer(voice, ParamAs<Ngs2SubmixerVoiceSetupParam>(param).num_io_channels);
             return;
         case SCE_NGS2_RACK_ID_REVERB:
             if (param.id == SCE_NGS2_REVERB_VOICE_PARAM_SETUP) {
                 const auto& setup = ParamAs<Ngs2ReverbVoiceSetupParam>(param);
-                if (setup.flags != 0) throw std::runtime_error("NGS2: reverb setup flags are not implemented");
+                if (setup.flags != 0) Ngs2Reject("NGS2: reverb setup flags are not implemented", SCE_NGS2_ERROR_INVALID_PARAM_ID);
                 for (const auto count : {setup.num_input_channels, setup.num_output_channels}) {
                     if ((count != 1 && count != 2 && count != 6 && count != 8) || count > voice.rack->maxChannels) {
                         if (PS4_LIBRARY) throw Ngs2ReturnCode{SCE_NGS2_ERROR_PS4_INVALID_NUM_CHANNELS};
@@ -1217,7 +1217,7 @@ static void ApplyParam(Ngs2Voice& voice, const Ngs2VoiceParamHeader& param) {
         case SCE_NGS2_RACK_ID_CUSTOM_MASTERING:
             if (param.id == SCE_NGS2_MASTERING_VOICE_PARAM_SETUP || param.id == SCE_NGS2_CUSTOM_MASTERING_VOICE_PARAM_SETUP) {
                 RejectPs4Channels(voice, ParamAs<Ngs2MasteringVoiceSetupParam>(param).num_io_channels);
-                if (std::any_of(voice.customChannelMixer.begin(), voice.customChannelMixer.end(), [](const auto& mixer) { return mixer.configured; })) throw std::runtime_error("NGS2: a mastering setup after a channel mixer is not implemented");
+                if (std::any_of(voice.customChannelMixer.begin(), voice.customChannelMixer.end(), [](const auto& mixer) { return mixer.configured; })) Ngs2Reject("NGS2: a mastering setup after a channel mixer is not implemented", SCE_NGS2_ERROR_INVALID_PARAM_ID);
                 SetupMixer(voice, ParamAs<Ngs2MasteringVoiceSetupParam>(param).num_io_channels);
                 return;
             }
@@ -1255,7 +1255,7 @@ static void ApplyParam(Ngs2Voice& voice, const Ngs2VoiceParamHeader& param) {
             break;
         default: break;
     }
-    throw std::runtime_error("NGS2: voice param " + Ngs2Hex(param.id) + " is not implemented");
+    Ngs2Reject("NGS2: voice param " + Ngs2Hex(param.id) + " is not implemented", SCE_NGS2_ERROR_INVALID_PARAM_ID);
 }
 
 #pragma GCC visibility push(default)
@@ -1370,8 +1370,8 @@ int APS5_VABI sceNgs2VoiceRunCommands(uintptr_t voice_handle, const Ngs2VoiceCom
             const std::uint8_t expectedType = id == COMMAND_MATRIX_LEVELS ? COMMAND_TYPE_FLOAT_ARRAY
                                             : id == COMMAND_PORT_VOLUME ? COMMAND_TYPE_FLOAT
                                             : id == COMMAND_PORT_MATRIX ? COMMAND_TYPE_INT : 0;
-            if (expectedType == 0) throw std::runtime_error("NGS2: voice command " + Ngs2Hex(command.id) + " is not implemented");
-            if (id != COMMAND_PORT_VOLUME && command.type != expectedType) throw std::invalid_argument("NGS2: voice command " + Ngs2Hex(command.id) + " has value type " + Ngs2Hex(command.type));
+            if (expectedType == 0) Ngs2Reject("NGS2: voice command " + Ngs2Hex(command.id) + " is not implemented", SCE_NGS2_ERROR_INVALID_PARAM_ID);
+            if (id != COMMAND_PORT_VOLUME && command.type != expectedType) Ngs2Reject("NGS2: voice command " + Ngs2Hex(command.id) + " has value type " + Ngs2Hex(command.type), SCE_NGS2_ERROR_INVALID_PARAM_ID);
             if (id == COMMAND_MATRIX_LEVELS) SetMatrixLevels(voice, index, command.value.levels, command.count);
             else if (id == COMMAND_PORT_VOLUME) PortAt(voice, index).volume = ClampPortVolume(command.value.f);
             else SetPortMatrix(voice, index, command.value.i);
@@ -1504,7 +1504,9 @@ int APS5_VABI sceNgs2VoiceGetState(uintptr_t voice_handle, Ngs2VoiceState* state
             }
             return SCE_NGS2_OK;
         }
-        default: throw std::runtime_error("NGS2: voice state of rack " + Ngs2Hex(voice.rack->rackId) + " is not implemented");
+        default:
+            APS5_LOG_ERR("NGS2: sceNgs2VoiceGetState refused the state of rack 0x%s: not implemented", Ngs2Hex(voice.rack->rackId).c_str());
+            return SCE_NGS2_ERROR_INVALID_PARAM_ID;
     }
 }
 
@@ -1516,6 +1518,10 @@ int APS5_VABI sceNgs2VoiceGetPortInfo(uintptr_t voice_handle, uint32_t port, Ngs
     auto* found = access.voice;
     if (found == nullptr) return SCE_NGS2_ERROR_INVALID_VOICE_HANDLE;
     auto& voice = *found;
+    if (port >= voice.ports.size()) {
+        APS5_LOG_ERR("NGS2: sceNgs2VoiceGetPortInfo refused port %u of %zu", static_cast<unsigned>(port), voice.ports.size());
+        return SCE_NGS2_ERROR_INVALID_VOICE_OUTPUT_INDEX;
+    }
     const auto& source = PortAt(voice, port);
     auto volume = source.volume;
     auto matrix = source.matrix;
@@ -1561,7 +1567,9 @@ int APS5_VABI sceNgs2VoiceQueryInfo(uintptr_t voice_handle, uint32_t info_id, vo
             if (!WriteGuest(static_cast<Ngs2VoiceChannelsInfo*>(info), Ngs2VoiceChannelsInfo{PendingChannels(voice), 0})) return SCE_NGS2_ERROR_INVALID_OUT_ADDRESS;
             return SCE_NGS2_OK;
         }
-        default: throw std::runtime_error("NGS2: voice info " + Ngs2Hex(info_id) + " is not implemented");
+        default:
+            APS5_LOG_ERR("NGS2: sceNgs2VoiceQueryInfo refused info 0x%s: not implemented", Ngs2Hex(info_id).c_str());
+            return SCE_NGS2_ERROR_INVALID_PARAM_ID;
     }
 }
 

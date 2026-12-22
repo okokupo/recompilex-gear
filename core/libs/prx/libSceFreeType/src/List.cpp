@@ -19,6 +19,16 @@
 #include "prx/libSceFreeType/include/Api.hpp"
 #include "prx/libSceFreeType/include/GuestList.hpp"
 #include "prx/libc/include/General.hpp"
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
+template <typename T> T GuestCallback(T function) {
+#if defined(APS5_RX_GUEST)
+    return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function));
+#else
+    return function;
+#endif
+}
 #include "prx/libc/include/GuestArena.hpp"
 
 #include <cerrno>
@@ -160,7 +170,7 @@ void APS5_VABI FT_List_Finalize_nid_postfix(GuestListRec* list, GuestListDestruc
     while (node) {
         const GuestListNodeRec record = Load(node, __func__);
         if (destroy) destroy(memory, record.data, user);
-        Load(memory, __func__).free(memory, node);
+        GuestCallback(Load(memory, __func__).free)(memory, node);
         node = record.next;
     }
     Store(list, GuestListRec{}, __func__);

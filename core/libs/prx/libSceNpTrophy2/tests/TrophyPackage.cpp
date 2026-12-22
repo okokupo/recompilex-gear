@@ -277,13 +277,7 @@ void testPackage() {
         const auto match = SystemServiceLocale::MatchLocale(NpTrophy2::LanguageTag(language));
         check(match.recognised && match.id == language, "the trophy tag of a console language does not map back to it");
     }
-    bool thrown = false;
-    try {
-        NpTrophy2::LanguageTag(31);
-    } catch (const std::out_of_range&) {
-        thrown = true;
-    }
-    check(thrown, "language 31 has a tag");
+    check(NpTrophy2::LanguageTag(31) == "en-US" && NpTrophy2::LanguageTag(-1) == "en-US", "a language without a tag has no fallback");
 }
 
 void testProgressAndPlatinum() {
@@ -294,13 +288,7 @@ void testProgressAndPlatinum() {
     check(NpTrophy2::TrophyProgress(progressive, std::nullopt, false) == 0 && NpTrophy2::TrophyProgress(progressive, 3, false) == 3 && NpTrophy2::TrophyProgress(progressive, 9, false) == 5 &&
               NpTrophy2::TrophyProgress(progressive, 1, true) == 5,
           "progress is not the stat up to the target");
-    bool thrown = false;
-    try {
-        NpTrophy2::TrophyProgress(package.trophies.at(1), 3, false);
-    } catch (const std::invalid_argument&) {
-        thrown = true;
-    }
-    check(thrown, "a trophy that is not progressive reported progress");
+    check(NpTrophy2::TrophyProgress(package.trophies.at(1), 3, false) == 0, "a trophy that is not progressive reported progress");
 
     unlocked = {1, 2, 3, 4};
     check(!NpTrophy2::PlatinumToUnlock(package, 4, isUnlocked), "the platinum unlocked before trophy 5");

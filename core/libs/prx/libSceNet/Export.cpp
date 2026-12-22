@@ -2,6 +2,9 @@
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libSceNet/include/Net.hpp"
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
@@ -772,9 +775,16 @@ std::optional<std::uint32_t> HostInterfaceIndex(std::uint32_t interfaceId) {
     return index == 0 ? std::nullopt : std::optional<std::uint32_t>(index);
 }
 
+#if defined(APS5_RX_GUEST)
+template<typename T> T GuestFunction(T function) { return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function)); }
+#else
+template<typename T> T GuestFunction(T function) { return function; }
+#endif
+
 void* APS5_VABI RunNetThread(void* param) {
     const auto* thread = static_cast<const NetThreadParameter*>(param);
-    thread->entry(thread->arg);
+    void (APS5_VABI* const entry)(void*) = GuestFunction(thread->entry);
+    if (entry != nullptr) entry(thread->arg);
     return nullptr;
 }
 
@@ -2521,7 +2531,10 @@ int64_t APS5_VABI sceNetSendmsg(int s, const NetMsghdr* msg, int flags) {
     }
     const auto total = message_length(&message);
     if (total < 0) return total;
-    if (message.control && message.control_length) throw std::runtime_error("sceNetSendmsg: control data is not supported");
+    if (message.control && message.control_length) {
+        APS5_LOG_ERR("sceNetSendmsg: control data of %u bytes is not supported", static_cast<unsigned>(message.control_length));
+        return fail(NET_EINVAL);
+    }
     std::vector<char> buffer;
     try {
         buffer.resize(static_cast<std::size_t>(total));
@@ -3795,7 +3808,10 @@ int APS5_VABI sceNetResolverCreate(const char* name, int memid, int flags) {
     std::lock_guard lk(g_mutex);
     int id = NET_RESOLVER_ID_FIRST;
     for (auto it = g_resolvers.lower_bound(id); it != g_resolvers.end() && it->first == id; ++it) ++id;
-    if (id >= NET_RESOLVER_ID_END) throw std::runtime_error("sceNetResolverCreate: more than " + std::to_string(NET_RESOLVER_ID_END - NET_RESOLVER_ID_FIRST) + " live resolvers are not implemented");
+    if (id >= NET_RESOLVER_ID_END) {
+        APS5_LOG_ERR("sceNetResolverCreate: resolver ids %d to %d are exhausted", NET_RESOLVER_ID_FIRST, NET_RESOLVER_ID_END);
+        return fail(NET_ENOBUFS);
+    }
     g_resolvers[id] = {};
     return id;
 }
@@ -3875,7 +3891,10 @@ int APS5_VABI sceNetResolverStartNtoa(int rid, const char* hostname, void* addr,
 int APS5_VABI sceNetResolverStartNtoa6(int rid, const char* hostname, void* addr, int timeout, int retry, int flags) {
     (void)timeout;
     (void)retry;
-    if (flags != 0) throw std::runtime_error("sceNetResolverStartNtoa6: flags " + std::to_string(flags) + " are not supported");
+    if (flags != 0) {
+        APS5_LOG_ERR("sceNetResolverStartNtoa6: flags %d are not supported", flags);
+        return fail(NET_EINVAL);
+    }
     if (!hostname || !addr) return fail(NET_EINVAL);
     std::vector<std::array<std::uint8_t, 16>> addresses;
     if (const int error = lookup_host(rid, hostname, __func__, AF_INET6, addresses)) return error;
@@ -3886,7 +3905,10 @@ static_assert(sizeof(NetResolverRecord) == 32 && offsetof(NetResolverRecord, fam
 static_assert(sizeof(NetResolverInfo) == 384 && offsetof(NetResolverInfo, count) == 320 && offsetof(NetResolverInfo, count4) == 324);
 
 int lookup_records(int rid, const char* hostname, NetResolverInfo* info, int flags, const char* func) {
-    if (flags != 0) throw std::runtime_error(std::string(func) + ": flags " + std::to_string(flags) + " are not supported");
+    if (flags != 0) {
+        APS5_LOG_ERR("%s: flags %d are not supported", func, flags);
+        return fail(NET_EINVAL);
+    }
     if (!hostname || !info) return fail(NET_EINVAL);
     std::vector<std::uint32_t> addresses;
     if (const int error = lookup_ipv4(rid, hostname, func, addresses)) return error;
@@ -3947,7 +3969,10 @@ int APS5_VABI sceNetResolverStartAton(int rid, const void* addr, char* hostname,
 int APS5_VABI sceNetResolverStartAton6(int rid, const void* addr, char* hostname, int len, int timeout, int retry, int flags) {
     (void)timeout;
     (void)retry;
-    if (flags != 0) throw std::runtime_error("sceNetResolverStartAton6: flags " + std::to_string(flags) + " are not supported");
+    if (flags != 0) {
+        APS5_LOG_ERR("sceNetResolverStartAton6: flags %d are not supported", flags);
+        return fail(NET_EINVAL);
+    }
     if (!addr || !hostname || len <= 0) return fail(NET_EINVAL);
     sockaddr_in6 address{};
     address.sin6_family = AF_INET6;
@@ -3969,7 +3994,10 @@ int APS5_VABI sceNetResolverAbort(int rid, int flags) {
     std::lock_guard lk(g_mutex);
     const auto resolver = g_resolvers.find(rid);
     if (resolver == g_resolvers.end()) return fail(NET_EBADF);
-    if ((flags & ~preservation) != 0) throw std::runtime_error("sceNetResolverAbort: flags " + std::to_string(flags) + " are not supported");
+    if ((flags & ~preservation) != 0) {
+        APS5_LOG_ERR("sceNetResolverAbort: flags %d are not supported", flags);
+        return fail(NET_EINVAL);
+    }
     if (resolver->second.running != 0) {
         ++resolver->second.aborts;
         resolver->second.error = NET_ERROR_BASE | NET_EINTR;
@@ -4819,6 +4847,10 @@ int APS5_VABI sceNetSysctl(const int* name, std::uint32_t nameLength, void* oldV
 }
 
 int APS5_VABI sceNetThreadCreate(Pthread* thread, const NetThreadParameter* parameter, const char* name) {
+#if defined(APS5_RX_GUEST)
+    static const bool runNetThreadBridged = (rx::RegisterBridge<&RunNetThread>(), true);
+    (void)runNetThreadBridged;
+#endif
     if (!parameter) return fail(NET_EINVAL);
     if (thread && !GuestWritable_nid_no_patch(thread, sizeof(*thread))) return fail(NET_EFAULT);
     constexpr int DetachDetached = 1;
@@ -4895,7 +4927,11 @@ const char* APS5_VABI sceNetInetNtopWithScopeId(std::int32_t family, const void*
     std::string scoped(unscoped.data());
     if (scopeId != 0) {
         const auto interfaceId = InterfaceIdOfHostIndex(scopeId);
-        if (!interfaceId) throw std::runtime_error("sceNetInetNtopWithScopeId: scope " + std::to_string(scopeId) + " matches no interface, and the module's answer for it is not known");
+        if (!interfaceId) {
+            APS5_LOG_ERR("sceNetInetNtopWithScopeId: scope %u matches no interface", scopeId);
+            set_errno(NET_EINVAL);
+            return nullptr;
+        }
         scoped += '%';
         scoped += NET_INTERFACE_NAMES[*interfaceId];
     }
@@ -4939,7 +4975,7 @@ int APS5_VABI sceNetInetPtonWithScopeId(std::int32_t family, const char* text, v
     std::array<unsigned char, 16> parsed{};
     const int converted = sceNetInetPton(family, unscoped.c_str(), parsed.data());
     if (converted != 1) return converted;
-    if (address == nullptr) throw std::invalid_argument("sceNetInetPtonWithScopeId: null address");
+    if (address == nullptr) return fail(NET_EFAULT);
     if (!GuestCopyOut_nid_no_patch(address, parsed.data(), parsed.size()) ||
         (scopeId != nullptr && !GuestCopyOut_nid_no_patch(scopeId, &zone, sizeof(zone)))) return fail(NET_EFAULT);
     return 1;
@@ -4974,7 +5010,10 @@ int APS5_VABI sceNetShowRoute6ForBuffer(char* buffer, std::int32_t bufferSize, s
 int APS5_VABI sceNetConfigGetIfFlags(std::uint32_t interfaceId, std::uint32_t* flags) {
     if (flags == nullptr) return NET_CONFIG_ERROR_INVALID_ADDRESS;
     if (interfaceId >= 10) return -1;
-    if (interfaceId != NET_IF_LO0) throw std::runtime_error("sceNetConfigGetIfFlags: interface " + std::to_string(interfaceId) + " is not implemented");
+    if (interfaceId != NET_IF_LO0) {
+        APS5_LOG_ERR("sceNetConfigGetIfFlags: interface %u is not implemented", interfaceId);
+        return NET_CONFIG_ERROR_INVALID_ADDRESS;
+    }
     const std::uint32_t result = g_lo0_flags.load(std::memory_order_relaxed);
     return GuestCopyOut_nid_no_patch(flags, &result, sizeof(result)) ? 0 : NET_CONFIG_ERROR_INVALID_ADDRESS;
 }
@@ -5120,7 +5159,7 @@ int APS5_VABI sceNetConfigGetDefaultRoute(std::uint32_t* gateway) {
     if (!g_net_inited) return fail(NET_ENOTINIT);
     std::uint32_t found = 0;
     if (!NetCtlHostIpv4Gateway_nid_no_patch(&found)) return NET_CONFIG_ERROR_NO_ROUTE;
-    if (gateway == nullptr) throw std::invalid_argument("sceNetConfigGetDefaultRoute: null gateway");
+    if (gateway == nullptr) return NET_CONFIG_ERROR_INVALID_ADDRESS;
     const int savedErrno = errno;
     const bool copied = GuestCopyOut_nid_no_patch(gateway, &found, sizeof(found));
     errno = savedErrno;

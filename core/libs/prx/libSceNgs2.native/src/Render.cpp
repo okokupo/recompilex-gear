@@ -101,7 +101,7 @@ std::uint32_t Ngs2ReadSamplerPcm(Ngs2Voice& voice, float* dest, std::uint32_t st
             Ngs2FinishBlock(voice);
             continue;
         }
-        if (block.data != nullptr && block.info.data_size - block.dataCursor < frameBytes) throw std::runtime_error("NGS2: a partial PCM frame is not implemented");
+        if (block.data != nullptr && block.info.data_size - block.dataCursor < frameBytes) Ngs2Reject("NGS2: a partial PCM frame is not implemented", SCE_NGS2_ERROR_INVALID_WAVEFORM_DATA);
         float frame[NGS2_MAX_CHANNELS];
         ReadPcm(voice, block.data == nullptr ? nullptr : block.data + block.dataCursor, frame);
         for (std::uint32_t channel = 0; channel < voice.channels; ++channel) dest[static_cast<std::size_t>(channel) * stride + written] = frame[channel];
@@ -205,14 +205,13 @@ static float RowLevel(const Ngs2DefaultRow& row, std::uint32_t destChannels, std
         case 2: return row.stereo[dest];
         case 6: return row.surround51[dest];
         case 8: return row.surround71[dest];
-        default: throw std::runtime_error("NGS2: the default channel map into " + std::to_string(destChannels) + " channels is not implemented");
+        default: Ngs2Reject("NGS2: the default channel map into " + std::to_string(destChannels) + " channels is not implemented", SCE_NGS2_ERROR_INVALID_NUM_CHANNELS);
     }
 }
 
 static void RequireMappedChannels(std::uint32_t sourceChannels, std::uint32_t destChannels) {
     if (sourceChannels > NGS2_MAX_CHANNELS || destChannels > NGS2_MAX_CHANNELS) {
-        throw std::runtime_error("NGS2: the default channel map from " + std::to_string(sourceChannels) +
-                                 " into " + std::to_string(destChannels) + " channels is not implemented");
+        Ngs2Reject("NGS2: the default channel map from " + std::to_string(sourceChannels) + " into " + std::to_string(destChannels) + " channels is not implemented", SCE_NGS2_ERROR_INVALID_NUM_CHANNELS);
     }
 }
 
@@ -282,7 +281,7 @@ static float OddCountLevel(std::uint32_t sourceChannels, std::uint32_t source, s
         }
         return 0.0f;
     }
-    throw std::runtime_error("NGS2: the default channel map from " + std::to_string(sourceChannels) + " into " + std::to_string(destChannels) + " channels is not implemented");
+    Ngs2Reject("NGS2: the default channel map from " + std::to_string(sourceChannels) + " into " + std::to_string(destChannels) + " channels is not implemented", SCE_NGS2_ERROR_INVALID_NUM_CHANNELS);
 }
 
 float Ngs2DefaultLevel(std::uint32_t sourceChannels, std::uint32_t source, std::uint32_t destChannels, std::uint32_t dest) {
@@ -417,7 +416,7 @@ static void ProcessCompressor(Ngs2Voice& voice, std::uint32_t grain, std::uint32
         compressor.gain.fill(1.0f);
         return;
     }
-    if (voice.userFxHandler != nullptr) throw std::runtime_error("NGS2: a submixer compressor on a voice with a UserFx handler is not implemented");
+    if (voice.userFxHandler != nullptr) Ngs2Reject("NGS2: a submixer compressor on a voice with a UserFx handler is not implemented", SCE_NGS2_ERROR_INVALID_PARAM_ID);
     const auto channels = std::min<std::uint32_t>(voice.channels, NGS2_MAX_CHANNELS);
     const auto& detector = compressor.keySamples.empty() ? voice.samples : compressor.keySamples;
     const float attack = CompressorCoefficient(param.attack_time, sampleRate);
@@ -517,7 +516,7 @@ void Ngs2UpdatePeakMeter(Ngs2Voice& voice, std::uint32_t grain) {
 
 static void RenderVoice(Ngs2Voice& voice, const std::vector<Ngs2Voice*>& voices, std::uint32_t grain, std::uint32_t systemRate) {
     if (voice.rendered) return;
-    if (voice.rendering) throw std::invalid_argument("NGS2: the voice patches form a cycle");
+    if (voice.rendering) Ngs2Reject("NGS2: the voice patches form a cycle", SCE_NGS2_ERROR_INVALID_PARAM_ID);
     voice.rendering = true;
     struct RenderingScope {
         bool& active;
@@ -586,13 +585,13 @@ static void RenderScheduled(Ngs2System& system, const std::vector<Ngs2Voice*>& v
     auto& manager = system.jobManagers[0];
     const auto& option = manager.option;
     if (option.submit_handler == nullptr || option.flush_handler == nullptr || option.join_handler == nullptr) {
-        throw std::invalid_argument("NGS2: an active render job manager requires submit, flush and join handlers");
+        Ngs2Reject("NGS2: an active render job manager requires submit, flush and join handlers", SCE_NGS2_ERROR_INVALID_PARAM_ID);
     }
     std::vector<std::uint32_t> depth(voices.size());
     std::vector<std::uint8_t> visiting(voices.size());
     const auto rank = [&](auto&& self, std::size_t i) -> std::uint32_t {
         if (depth[i] != 0) return depth[i];
-        if (visiting[i] != 0) throw std::invalid_argument("NGS2: the voice patches form a cycle");
+        if (visiting[i] != 0) Ngs2Reject("NGS2: the voice patches form a cycle", SCE_NGS2_ERROR_INVALID_PARAM_ID);
         visiting[i] = 1;
         std::uint32_t value = 1;
         if (!voices[i]->IsSampler()) {
@@ -635,6 +634,10 @@ static void RenderScheduled(Ngs2System& system, const std::vector<Ngs2Voice*>& v
             }
         }
     } completion{manager, submitted};
+#if defined(APS5_RX_GUEST)
+    static const bool renderJobBridged = (rx::RegisterBridge<&RunRenderJob>(), true);
+    (void)renderJobBridged;
+#endif
     std::size_t start = 0;
     while (start < jobs.size()) {
         auto end = start + 1;
@@ -663,7 +666,7 @@ static void RenderScheduled(Ngs2System& system, const std::vector<Ngs2Voice*>& v
 static std::size_t SampleBytes(std::uint32_t waveformType) {
     if (waveformType == SCE_NGS2_WAVEFORM_TYPE_PCM_I16L) return sizeof(std::int16_t);
     if (waveformType == SCE_NGS2_WAVEFORM_TYPE_PCM_F32L) return sizeof(float);
-    throw std::runtime_error("NGS2: render waveform type " + Ngs2Hex(waveformType) + " is not implemented");
+    Ngs2Reject("NGS2: render waveform type " + Ngs2Hex(waveformType) + " is not implemented", SCE_NGS2_ERROR_UNKNOWN_WAVEFORM_FORMAT);
 }
 
 static bool HasMasteringMap(std::uint32_t channels, std::uint32_t outputChannels) {
@@ -679,12 +682,12 @@ static float MasteringOutputLevel(std::uint32_t channels, std::uint32_t channel,
 
 static std::vector<float>& OutputMix(std::vector<std::vector<float>>& mixes, const Ngs2RenderBufferInfo* bufferInfo, std::uint32_t numBufferInfo,
                                      const Ngs2Voice& voice, std::uint32_t grain) {
-    if (voice.outputId >= numBufferInfo) throw std::invalid_argument("NGS2: mastering output " + std::to_string(voice.outputId) + " has no render buffer");
+    if (voice.outputId >= numBufferInfo) Ngs2Reject("NGS2: mastering output " + std::to_string(voice.outputId) + " has no render buffer", SCE_NGS2_ERROR_INVALID_BUFFER_INDEX);
     const auto& output = bufferInfo[voice.outputId];
     const auto sampleBytes = SampleBytes(output.waveform_type);
-    if (output.num_channels != voice.channels && !HasMasteringMap(voice.channels, output.num_channels)) throw std::runtime_error("NGS2: mixing " + std::to_string(voice.channels) + " mastering channels into " + std::to_string(output.num_channels) + " is not implemented");
+    if (output.num_channels != voice.channels && !HasMasteringMap(voice.channels, output.num_channels)) Ngs2Reject("NGS2: mixing " + std::to_string(voice.channels) + " mastering channels into " + std::to_string(output.num_channels) + " is not implemented", SCE_NGS2_ERROR_INVALID_NUM_CHANNELS);
     if (output.buffer == nullptr || output.buffer_size < static_cast<std::size_t>(grain) * output.num_channels * sampleBytes) {
-        throw std::invalid_argument("NGS2: render buffer " + std::to_string(voice.outputId) + " is missing or too small");
+        Ngs2Reject("NGS2: render buffer " + std::to_string(voice.outputId) + " is missing or too small", SCE_NGS2_ERROR_INVALID_RENDER_BUFFER);
     }
     auto& mix = mixes[voice.outputId];
     if (mix.empty()) mix.resize(static_cast<std::size_t>(grain) * output.num_channels);
@@ -703,19 +706,23 @@ static void WriteOutput(const Ngs2RenderBufferInfo& output, const std::vector<fl
     }
 }
 
-static std::vector<std::size_t> OutputBytes(const Ngs2System& system, const Ngs2RenderBufferInfo* bufferInfo, std::uint32_t numBufferInfo) {
+static int OutputBytes(const Ngs2System& system, const Ngs2RenderBufferInfo* bufferInfo, std::uint32_t numBufferInfo, std::vector<std::size_t>& outputBytes) {
     const auto grain = system.option.num_grain_samples;
-    std::vector<std::size_t> outputBytes(numBufferInfo);
+    outputBytes.assign(numBufferInfo, 0);
     for (std::uint32_t i = 0; i < numBufferInfo; i++) {
         const auto& output = bufferInfo[i];
         if (output.buffer == nullptr) continue;
         if (output.num_channels == 0 || output.num_channels > NGS2_MAX_CHANNELS) {
-            throw std::invalid_argument("NGS2: render channel count is invalid");
+            APS5_LOG_ERR("NGS2: sceNgs2SystemRender rejected render buffer %u: num_channels %u, allowed 1 to %u", i, output.num_channels, NGS2_MAX_CHANNELS);
+            return SCE_NGS2_ERROR_INVALID_NUM_CHANNELS;
         }
         outputBytes[i] = static_cast<std::size_t>(grain) * output.num_channels * SampleBytes(output.waveform_type);
-        if (output.buffer_size < outputBytes[i]) throw std::invalid_argument("NGS2: render buffer " + std::to_string(i) + " is too small");
+        if (output.buffer_size < outputBytes[i]) {
+            APS5_LOG_ERR("NGS2: sceNgs2SystemRender rejected render buffer %u: buffer_size %zu, need at least %zu", i, output.buffer_size, outputBytes[i]);
+            return SCE_NGS2_ERROR_INVALID_RENDER_BUFFER;
+        }
     }
-    return outputBytes;
+    return SCE_NGS2_OK;
 }
 
 void Ngs2RenderRefused(const Ngs2System& system, const Ngs2RenderBufferInfo* bufferInfo, std::uint32_t numBufferInfo) {
@@ -723,21 +730,27 @@ void Ngs2RenderRefused(const Ngs2System& system, const Ngs2RenderBufferInfo* buf
     for (std::uint32_t i = 0; i < numBufferInfo; i++) {
         const auto& output = bufferInfo[i];
         const std::size_t bytes = grain * output.num_channels * SampleBytes(output.waveform_type);
-        if (output.buffer_size < bytes) throw std::invalid_argument("NGS2: render buffer " + std::to_string(i) + " is too small");
+        if (output.buffer_size < bytes) Ngs2Reject("NGS2: render buffer " + std::to_string(i) + " is too small", SCE_NGS2_ERROR_INVALID_RENDER_BUFFER);
         if (output.buffer != nullptr) std::memset(output.buffer, 0, bytes);
     }
 }
 
-void Ngs2RenderSilence(const Ngs2System& system, const Ngs2RenderBufferInfo* bufferInfo, std::uint32_t numBufferInfo) {
-    const auto outputBytes = OutputBytes(system, bufferInfo, numBufferInfo);
+int Ngs2RenderSilence(const Ngs2System& system, const Ngs2RenderBufferInfo* bufferInfo, std::uint32_t numBufferInfo) {
+    std::vector<std::size_t> outputBytes;
+    const int checked = OutputBytes(system, bufferInfo, numBufferInfo, outputBytes);
+    if (checked != SCE_NGS2_OK) return checked;
     for (std::uint32_t i = 0; i < numBufferInfo; i++) {
         if (outputBytes[i] != 0) std::memset(bufferInfo[i].buffer, 0, outputBytes[i]);
     }
+    return SCE_NGS2_OK;
 }
 
-void Ngs2RenderSystem(Ngs2System& system, const Ngs2RenderBufferInfo* bufferInfo, std::uint32_t numBufferInfo) {
+int Ngs2RenderSystem(Ngs2System& system, const Ngs2RenderBufferInfo* bufferInfo, std::uint32_t numBufferInfo) {
     const auto grain = system.option.num_grain_samples;
-    const auto outputBytes = OutputBytes(system, bufferInfo, numBufferInfo);
+    std::vector<std::size_t> outputBytes;
+    const int checked = OutputBytes(system, bufferInfo, numBufferInfo, outputBytes);
+    if (checked != SCE_NGS2_OK) return checked;
+    try {
     std::vector<Ngs2Voice*> voices;
     for (auto* rack : system.racks) {
         for (auto& voice : rack->voices) {
@@ -835,4 +848,8 @@ void Ngs2RenderSystem(Ngs2System& system, const Ngs2RenderBufferInfo* bufferInfo
     }
     for (auto* rack : system.racks) ++rack->renderCount;
     system.renderCount++;
+    } catch (const Ngs2ReturnCode& result) {
+        APS5_LOG_ERR("NGS2: sceNgs2SystemRender stopped with %x", static_cast<unsigned>(result.code));
+        return result.code;
+    }
 }

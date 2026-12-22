@@ -13,8 +13,15 @@
 #include <string>
 #include <string_view>
 #include <variant>
+#include "rx/Bridge.hpp"
 
 namespace {
+
+#if defined(APS5_RX_GUEST)
+template <typename T> T GuestFunction(T function) { return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function)); }
+#else
+template <typename T> T GuestFunction(T function) { return function; }
+#endif
 
 using Bytes = std::span<const std::uint8_t>;
 using Field = std::variant<std::int64_t, std::string>;
@@ -133,7 +140,7 @@ TFunction Virtual(void* object, std::size_t slot) {
     if (!GuestCopyIn_nid_no_patch(&table, object, sizeof(table)) || !table || table > UINTPTR_MAX - slot ||
         !GuestCopyIn_nid_no_patch(&target, reinterpret_cast<const void*>(table + slot), sizeof(target)) || !target)
         throw std::invalid_argument("JPEG metadata: missing virtual method");
-    return target;
+    return GuestFunction(target);
 }
 
 using Setter = void (APS5_VABI*)(void*, const GuestString*, const Value*);

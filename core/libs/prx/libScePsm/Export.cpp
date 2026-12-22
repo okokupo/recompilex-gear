@@ -13,6 +13,7 @@
 #include <limits>
 #include <new>
 #include <stdexcept>
+#include <optional>
 #include <string>
 
 namespace {
@@ -23,15 +24,24 @@ constexpr std::size_t kMonoArrayLengthOffset = 0x18;
 constexpr std::size_t kMonoArrayVectorOffset = 0x20;
 
 template <typename T>
-T ReadGuestField(const void* base, std::size_t offset, const char* message) {
-    if (base == nullptr) throw std::invalid_argument(message);
+std::optional<T> ReadGuestField(const void* base, std::size_t offset, const char* message) {
+    if (base == nullptr) {
+        APS5_LOG_ERR("%s", message);
+        return std::nullopt;
+    }
     const auto address = reinterpret_cast<std::uintptr_t>(base);
-    if (address > std::numeric_limits<std::uintptr_t>::max() - offset) throw std::invalid_argument(message);
+    if (address > std::numeric_limits<std::uintptr_t>::max() - offset) {
+        APS5_LOG_ERR("%s", message);
+        return std::nullopt;
+    }
     T value{};
     const int savedErrno = errno;
     const bool copied = GuestCopyIn_nid_no_patch(&value, reinterpret_cast<const void*>(address + offset), sizeof(value));
     errno = savedErrno;
-    if (!copied) throw std::invalid_argument(message);
+    if (!copied) {
+        APS5_LOG_ERR("%s", message);
+        return std::nullopt;
+    }
     return value;
 }
 
@@ -49,8 +59,11 @@ public:
 
     std::uint16_t At(std::size_t index) {
         if (index < start_ || index - start_ >= count_) Load(index);
+        if (failed_) return 0;
         return buffer_[index - start_];
     }
+
+    bool Failed() const { return failed_; }
 
 private:
     static constexpr std::size_t PageBytes = 0x1000;
@@ -58,13 +71,17 @@ private:
     void Load(std::size_t index) {
         const auto address = reinterpret_cast<std::uintptr_t>(base_);
         if (index > (std::numeric_limits<std::uintptr_t>::max() - address) / sizeof(std::uint16_t)) {
-            throw std::invalid_argument("ScePsmMonoStringToUtf8: unreadable characters");
+            APS5_LOG_ERR("%s", "ScePsmMonoStringToUtf8: unreadable characters");
+            failed_ = true;
+            return;
         }
         const auto at = address + index * sizeof(std::uint16_t);
         const std::size_t bytesToPageEnd = PageBytes - at % PageBytes;
         if (bytesToPageEnd == 1) {
             if (at > std::numeric_limits<std::uintptr_t>::max() - 1) {
-                throw std::invalid_argument("ScePsmMonoStringToUtf8: unreadable characters");
+                APS5_LOG_ERR("%s", "ScePsmMonoStringToUtf8: unreadable characters");
+                failed_ = true;
+                return;
             }
             std::uint8_t low = 0;
             std::uint8_t high = 0;
@@ -72,7 +89,11 @@ private:
             const bool copiedLow = GuestCopyIn_nid_no_patch(&low, reinterpret_cast<const void*>(at), 1);
             const bool copiedHigh = copiedLow && GuestCopyIn_nid_no_patch(&high, reinterpret_cast<const void*>(at + 1), 1);
             errno = savedErrno;
-            if (!copiedHigh) throw std::invalid_argument("ScePsmMonoStringToUtf8: unreadable characters");
+            if (!copiedHigh) {
+                APS5_LOG_ERR("%s", "ScePsmMonoStringToUtf8: unreadable characters");
+                failed_ = true;
+                return;
+            }
             buffer_[0] = static_cast<std::uint16_t>(low | (static_cast<std::uint16_t>(high) << 8));
             start_ = index;
             count_ = 1;
@@ -82,7 +103,11 @@ private:
         const int savedErrno = errno;
         const bool copied = GuestCopyIn_nid_no_patch(buffer_.data(), reinterpret_cast<const void*>(at), units * sizeof(std::uint16_t));
         errno = savedErrno;
-        if (!copied) throw std::invalid_argument("ScePsmMonoStringToUtf8: unreadable characters");
+        if (!copied) {
+            APS5_LOG_ERR("%s", "ScePsmMonoStringToUtf8: unreadable characters");
+            failed_ = true;
+            return;
+        }
         start_ = index;
         count_ = units;
     }
@@ -91,6 +116,7 @@ private:
     std::array<std::uint16_t, PageBytes / sizeof(std::uint16_t)> buffer_{};
     std::size_t start_ = 0;
     std::size_t count_ = 0;
+    bool failed_ = false;
 };
 
 } // namespace
@@ -102,7 +128,7 @@ char* APS5_VABI ScePsmMonoArrayAddrWithSize(void* array, int size, std::uintptr_
 }
 
 std::uintptr_t APS5_VABI ScePsmMonoArrayLength(const void* array) {
-    return ReadGuestField<std::uint32_t>(array, kMonoArrayLengthOffset, "ScePsmMonoArrayLength: unreadable array");
+    return ReadGuestField<std::uint32_t>(array, kMonoArrayLengthOffset, "ScePsmMonoArrayLength: unreadable array").value_or(0);
 }
 
 int APS5_VABI ScePsmMonoDomainGet() {
@@ -128,7 +154,7 @@ int APS5_VABI ScePsmMonoStringFromUtf16() {
 }
 
 int APS5_VABI ScePsmMonoStringLength(const void* string) {
-    return ReadGuestField<std::int32_t>(string, kMonoStringLengthOffset, "ScePsmMonoStringLength: unreadable string");
+    return ReadGuestField<std::int32_t>(string, kMonoStringLengthOffset, "ScePsmMonoStringLength: unreadable string").value_or(0);
 }
 
 int APS5_VABI ScePsmMonoStringNew() {
@@ -148,11 +174,13 @@ char* APS5_VABI ScePsmMonoStringToUtf8(void* string) {
     std::string utf8;
     for (int i = 0; i < length; ++i) {
         std::uint32_t c = chars.At(static_cast<std::size_t>(i));
+        if (chars.Failed()) return nullptr;
         if (c == 0) break;
         if (c >= 0xDC00 && c <= 0xDFFF) return nullptr;
         if (c >= 0xD800 && c <= 0xDBFF) {
             if (i + 1 >= length) return nullptr;
             const std::uint16_t trail = chars.At(static_cast<std::size_t>(i + 1));
+            if (chars.Failed()) return nullptr;
             if (trail < 0xDC00 || trail > 0xDFFF) return nullptr;
             c = 0x10000 + ((c - 0xD800) << 10) + (trail - 0xDC00);
             ++i;
@@ -174,7 +202,10 @@ char* APS5_VABI ScePsmMonoStringToUtf8(void* string) {
         }
     }
     char* result = static_cast<char*>(std::malloc(utf8.size() + 1));
-    if (result == nullptr) throw std::bad_alloc();
+    if (result == nullptr) {
+        APS5_LOG_ERR("%s", "ScePsmMonoStringToUtf8: out of memory");
+        return nullptr;
+    }
     std::memcpy(result, utf8.c_str(), utf8.size() + 1);
     return result;
 }

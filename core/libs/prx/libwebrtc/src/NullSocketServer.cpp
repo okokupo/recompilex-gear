@@ -60,6 +60,9 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -292,6 +295,12 @@ void* const Vtable[] = {
 
 void APS5_VABI DestroyNullSocketServer_nid_no_patch(WebRtcNullSocketServer* server) {
     RequireWritable(server, "NullSocketServer::~NullSocketServer");
+#if defined(APS5_RX_GUEST)
+    static const bool vtableBridged = (
+        rx::RegisterBridge<&DestroyNullSocketServer_nid_no_patch>(), rx::RegisterBridge<&DeleteNullSocketServer_nid_no_patch>(), rx::RegisterBridge<&NullSocketServerCreateSocket_nid_no_patch>(),
+        rx::RegisterBridge<&NullSocketServerSetMessageQueue_nid_no_patch>(), rx::RegisterBridge<&NullSocketServerWait_nid_no_patch>(), rx::RegisterBridge<&NullSocketServerWakeUp_nid_no_patch>(), true);
+    (void)vtableBridged;
+#endif
     void* const* vtable = Vtable + 2;
     if (!CopyOutAtOffset(server, offsetof(WebRtcNullSocketServer, vtable), vtable))
         throw std::invalid_argument("NullSocketServer::~NullSocketServer requires a writable socket server");
@@ -304,6 +313,12 @@ extern "C" {
 
 void APS5_VABI _ZN3rtc16NullSocketServerC1Ev_nid_postfix(WebRtcNullSocketServer* server) {
     RequireWritable(server, "NullSocketServer::NullSocketServer");
+#if defined(APS5_RX_GUEST)
+    static const bool vtableBridged = (
+        rx::RegisterBridge<&DestroyNullSocketServer_nid_no_patch>(), rx::RegisterBridge<&DeleteNullSocketServer_nid_no_patch>(), rx::RegisterBridge<&NullSocketServerCreateSocket_nid_no_patch>(),
+        rx::RegisterBridge<&NullSocketServerSetMessageQueue_nid_no_patch>(), rx::RegisterBridge<&NullSocketServerWait_nid_no_patch>(), rx::RegisterBridge<&NullSocketServerWakeUp_nid_no_patch>(), true);
+    (void)vtableBridged;
+#endif
     void* const* vtable = Vtable + 2;
     void* binder = nullptr;
     if (!CopyOutAtOffset(server, offsetof(WebRtcNullSocketServer, vtable), vtable) ||

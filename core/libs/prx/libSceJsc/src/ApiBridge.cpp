@@ -1,5 +1,15 @@
 #include "prx/libSceJsc/include/ApiBridgeExports.hpp"
 #include "prx/libc/include/General.hpp"
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
+template <typename T> T GuestFunction(T function) {
+#if defined(APS5_RX_GUEST)
+    return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function));
+#else
+    return function;
+#endif
+}
 
 #include <atomic>
 #include <stdexcept>
@@ -11,7 +21,18 @@ std::atomic<const Jsc::ApiBridge*> registeredBridge{nullptr};
 const Jsc::ApiBridge& Bridge(const char* function) {
     const auto* bridge = registeredBridge.load(std::memory_order_acquire);
     if (!bridge) NotImplemented_nid_no_patch(function);
-    return *bridge;
+    static thread_local Jsc::ApiBridge bridged{};
+    bridged = *bridge;
+    bridged.makeString = GuestFunction(bridged.makeString);
+    bridged.hasPropertyForKey = GuestFunction(bridged.hasPropertyForKey);
+    bridged.resizeStringBuilder = GuestFunction(bridged.resizeStringBuilder);
+    bridged.removeUrlFragmentIdentifier = GuestFunction(bridged.removeUrlFragmentIdentifier);
+    bridged.writeTextStreamIndent = GuestFunction(bridged.writeTextStreamIndent);
+    bridged.appendNumberRespectingIntegers = GuestFunction(bridged.appendNumberRespectingIntegers);
+    bridged.constructUrl = GuestFunction(bridged.constructUrl);
+    bridged.setUrlPassword = GuestFunction(bridged.setUrlPassword);
+    bridged.createWeakObjectMap = GuestFunction(bridged.createWeakObjectMap);
+    return bridged;
 }
 
 template<typename Entry> Entry Bridged(Entry Jsc::ApiBridge::* member, const char* function) {

@@ -95,6 +95,16 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
+template <typename T> T GuestFunction(T function) {
+#if defined(APS5_RX_GUEST)
+    return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function));
+#else
+    return function;
+#endif
+}
 #include <cstring>
 #include <limits>
 #include <new>
@@ -213,10 +223,10 @@ void EnsureEncoderCapacity(PersistenceEncoder& encoder, std::size_t additional) 
     const std::size_t maxUnsigned = std::numeric_limits<unsigned>::max();
     const std::size_t doubled = static_cast<std::size_t>(encoder.capacity) * 2;
     const std::size_t nextCapacity = std::min(maxUnsigned, std::max(doubled, required));
-    auto* nextBuffer = static_cast<std::uint8_t*>(allocator->allocate(nextCapacity));
+    auto* nextBuffer = static_cast<std::uint8_t*>(GuestFunction(allocator->allocate)(nextCapacity));
     if (!nextBuffer) throw std::bad_alloc();
     if (encoder.size) std::memcpy(nextBuffer, encoder.buffer, encoder.size);
-    if (encoder.buffer != encoder.inlineBuffer) allocator->deallocate(encoder.buffer);
+    if (encoder.buffer != encoder.inlineBuffer) GuestFunction(allocator->deallocate)(encoder.buffer);
     encoder.buffer = nextBuffer;
     encoder.capacity = static_cast<unsigned>(nextCapacity);
 }
@@ -257,7 +267,7 @@ void* FastMalloc(std::size_t size, const std::string& name) {
     const auto* allocator = registeredPersistenceAllocator.load(std::memory_order_acquire);
     if (!allocator || !allocator->allocate || !allocator->deallocate)
         throw std::runtime_error(name + ": the string requires libSceNKWebKit fastMalloc");
-    void* storage = allocator->allocate(size);
+    void* storage = GuestFunction(allocator->allocate)(size);
     if (!storage) throw std::bad_alloc();
     return storage;
 }
@@ -293,7 +303,7 @@ Jsc::WtfAbi::OwnedCString APS5_VABI _ZN3WTF4SHA19hexDigestERKSt5arrayIhLm20EE(co
     if (!allocator || !allocator->allocate)
         throw std::runtime_error("WTF::SHA1::hexDigest: CString allocation requires libSceNKWebKit fastMalloc");
     constexpr std::size_t HexLength = value.size() * 2;
-    void* memory = allocator->allocate(sizeof(Jsc::WtfAbi::CStringBuffer) + HexLength + 1);
+    void* memory = GuestFunction(allocator->allocate)(sizeof(Jsc::WtfAbi::CStringBuffer) + HexLength + 1);
     if (!memory) throw std::bad_alloc();
     auto* buffer = new (memory) Jsc::WtfAbi::CStringBuffer{1u, HexLength};
     auto* output = reinterpret_cast<char*>(buffer + 1);

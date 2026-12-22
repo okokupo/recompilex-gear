@@ -84,8 +84,16 @@ static void StopHostJobs(Ngs2HostJobPool& pool) {
 static int APS5_VABI InitHostJobs(const Ngs2JobSchedulerOption* option, std::uint32_t, Ngs2ContextBufferInfo* buffer, std::uintptr_t* handle) {
     const int checked = CheckHostJobs(option);
     if (checked != SCE_NGS2_OK) return checked;
-    if (handle == nullptr) throw std::invalid_argument("NGS2: a job manager requires an output handle");
-    auto* pool = new (Ngs2Place(buffer, sizeof(Ngs2HostJobPool), alignof(Ngs2HostJobPool))) Ngs2HostJobPool{};
+    if (handle == nullptr) {
+        APS5_LOG_CHARS_ERR("NGS2: the job manager init requires an output handle");
+        return SCE_NGS2_ERROR_INVALID_OUT_ADDRESS;
+    }
+    auto* const place = Ngs2Place(buffer, sizeof(Ngs2HostJobPool), alignof(Ngs2HostJobPool));
+    if (place == nullptr) {
+        APS5_LOG_CHARS_ERR("NGS2: the job manager init requires a buffer for its pool");
+        return SCE_NGS2_ERROR_INVALID_BUFFER_INFO;
+    }
+    auto* pool = new (place) Ngs2HostJobPool{};
     pool->capacity = option->max_jobs;
     PthreadAttr attr = nullptr;
     struct Cleanup {
@@ -102,6 +110,10 @@ static int APS5_VABI InitHostJobs(const Ngs2JobSchedulerOption* option, std::uin
     scePthreadAttrSetinheritsched(&attr, 0);
     scePthreadAttrSetschedpolicy(&attr, 1);
     scePthreadAttrSetschedparam(&attr, &priority);
+#if defined(APS5_RX_GUEST)
+    static const bool hostJobWorkerBridged = (rx::RegisterBridge<&HostJobWorker>(), true);
+    (void)hostJobWorkerBridged;
+#endif
     pool->workers.reserve(option->num_workers);
     for (std::uint32_t i = 0; i < option->num_workers; ++i) {
         Pthread worker = nullptr;

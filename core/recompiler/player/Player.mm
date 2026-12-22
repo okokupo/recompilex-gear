@@ -1891,8 +1891,7 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
     self.menuWindow.hidden = NO;
     const BOOL showing = self.diagnostics.window != nil && !self.diagnostics.window.hidden;
     __weak RxPlayerDelegate* weakSelf = self;
-    UIAlertController* menu = [UIAlertController alertControllerWithTitle:[self.game displayTitle] message:@"RecompileX"
-        preferredStyle:UIAlertControllerStyleActionSheet];
+    UIAlertController* menu = [UIAlertController alertControllerWithTitle:[self.game displayTitle] message:@"RecompileX" preferredStyle:UIAlertControllerStyleAlert];
     [menu addAction:[UIAlertAction actionWithTitle:@"显示方式" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
         [weakSelf showDisplayMenu];
     }]];
@@ -1909,9 +1908,6 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
     [menu addAction:[UIAlertAction actionWithTitle:@"继续" style:UIAlertActionStyleCancel handler:^(UIAlertAction*) {
         [weakSelf closeMenu];
     }]];
-    UIView* anchor = self.menuWindow.rootViewController.view;
-    menu.popoverPresentationController.sourceView = anchor;
-    menu.popoverPresentationController.sourceRect = [self.gearMenu anchorRectInView:anchor];
     menu.popoverPresentationController.delegate = self;
     Report(@"gear menu opened");
     [self presentInMenu:menu];

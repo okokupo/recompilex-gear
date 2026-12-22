@@ -1,5 +1,15 @@
 #include "prx/libSceFreeTypeOt/include/Memory.hpp"
 #include "prx/libc/include/General.hpp"
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
+template <typename T> T GuestCallback(T function) {
+#if defined(APS5_RX_GUEST)
+    return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function));
+#else
+    return function;
+#endif
+}
 #include "prx/libc/include/GuestArena.hpp"
 
 #include <algorithm>
@@ -47,11 +57,18 @@ void RequireWritable(void* destination, std::size_t bytes, const char* caller) {
 FreeType::GuestMemoryRec GuestRecord(FreeType::GuestMemoryRec* memory, const char* caller) {
     FreeType::GuestMemoryRec record{};
     CopyIn(&record, memory, sizeof(record), caller);
+    record.alloc = GuestCallback(record.alloc);
+    record.free = GuestCallback(record.free);
+    record.realloc = GuestCallback(record.realloc);
     return record;
 }
 
 FreeType::GuestMemoryRec HostRecord(FreeType::GuestMemoryRec* memory, const char*) {
-    return *memory;
+    FreeType::GuestMemoryRec record = *memory;
+    record.alloc = GuestCallback(record.alloc);
+    record.free = GuestCallback(record.free);
+    record.realloc = GuestCallback(record.realloc);
+    return record;
 }
 
 using Reader = FreeType::GuestMemoryRec (*)(FreeType::GuestMemoryRec*, const char*);

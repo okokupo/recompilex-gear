@@ -5,6 +5,9 @@
 #include "prx/libkernel/include/Api.hpp"
 #include "prx/libkernel/File/include/File.hpp"
 #include "prx/libkernel/Time/include/TimedWait.hpp"
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
 #include <algorithm>
 #include <condition_variable>
 #include <cstring>
@@ -15,6 +18,14 @@
 #include <stdexcept>
 #include <thread>
 #include <vector>
+
+namespace {
+#if defined(APS5_RX_GUEST)
+template<typename T> T GuestFunction(T function) { return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function)); }
+#else
+template<typename T> T GuestFunction(T function) { return function; }
+#endif
+}
 
 namespace Fios {
 namespace {
@@ -91,6 +102,10 @@ void* APS5_VABI FiosWorkerEntry_nid_no_patch(void*);
 
 void StartWorkerLocked(State& state) {
     if (state.workerRunning) return;
+#if defined(APS5_RX_GUEST)
+    static const bool workerEntryBridged = (rx::RegisterBridge<&FiosWorkerEntry_nid_no_patch>(), true);
+    (void)workerEntryBridged;
+#endif
     ThreadAttributes attributes;
     const KernelSchedParam schedule{260};
     if (scePthreadAttrSetinheritsched(&attributes.value, 0) != 0 ||
@@ -157,7 +172,7 @@ void CompleteOpLocked(std::unique_lock<std::mutex>& lock, const std::shared_ptr<
     op->ioDone = true;
     op->executing = false;
 
-    SceFiosOpCallback callback = op->attr.pCallback;
+    SceFiosOpCallback callback = GuestFunction(op->attr.pCallback);
     void* context = op->attr.pCallbackContext;
     const SceFiosOp opId = op->id;
     const std::int32_t opError = completion.error;
@@ -564,7 +579,7 @@ bool DeleteOp(SceFiosOp op) {
             return false;
         }
         found->deleteFired = true;
-        callback = found->attr.pCallback;
+        callback = GuestFunction(found->attr.pCallback);
         context = found->attr.pCallbackContext;
 
         if (callback != nullptr) {

@@ -7,10 +7,13 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <unordered_map>
 #include <vector>
 
 #include <ft2build.h>
@@ -19,6 +22,9 @@
 #include "prx/libSceFont/include/FontDriver.hpp"
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/GuestArena.hpp"
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
 
 namespace Font {
 
@@ -42,6 +48,44 @@ bool OutputWritable(T* destination) {
 template <typename T>
 bool CopyInGuest(T& value, const T* source) {
     return GuestCopyIn_nid_no_patch(&value, source, sizeof(T));
+}
+
+template <typename T>
+T GuestCallback(T function) {
+#if defined(APS5_RX_GUEST)
+    return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function));
+#else
+    return function;
+#endif
+}
+
+inline FontMemoryInterface BridgeInterface(FontMemoryInterface iface) {
+    iface.alloc = GuestCallback(iface.alloc);
+    iface.dealloc = GuestCallback(iface.dealloc);
+    iface.realloc_fn = GuestCallback(iface.realloc_fn);
+    iface.calloc_fn = GuestCallback(iface.calloc_fn);
+    iface.mspace_create = GuestCallback(iface.mspace_create);
+    iface.mspace_destroy = GuestCallback(iface.mspace_destroy);
+    return iface;
+}
+
+inline const FontMemoryInterface* BridgeInterface(const FontMemoryInterface* iface) {
+    struct Entry {
+        FontMemoryInterface raw;
+        FontMemoryInterface bridged;
+    };
+    if (!iface) return nullptr;
+    FontMemoryInterface current{};
+    if (!CopyInGuest(current, iface)) return iface;
+    static std::mutex mutex;
+    static std::unordered_map<const FontMemoryInterface*, Entry> entries;
+    std::lock_guard lock(mutex);
+    Entry& entry = entries[iface];
+    if (std::memcmp(&entry.raw, &current, sizeof(current)) != 0) {
+        entry.raw = current;
+        entry.bridged = BridgeInterface(current);
+    }
+    return &entry.bridged;
 }
 
 constexpr std::uint8_t STYLE_FRAME_FLAG_SCALE = 0x01;

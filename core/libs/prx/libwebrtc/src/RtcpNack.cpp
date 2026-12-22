@@ -61,6 +61,9 @@
  */
 
 #include "prx/libwebrtc/libwebrtc.hpp"
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestPtr.hpp"
@@ -347,6 +350,12 @@ void APS5_VABI _ZN6webrtc4rtcp4NackC1Ev_nid_postfix(WebRtcRtcpNack* nack) {
     if (!nack || !GuestWritableWithHostWrite(nack, sizeof(*nack)))
         throw std::invalid_argument("Nack constructor requires a writable packet object");
     WebRtcRtcpNack host{};
+#if defined(APS5_RX_GUEST)
+    static const bool vtableBridged = (
+        rx::RegisterBridge<&_ZN6webrtc4rtcp4NackD1Ev_nid_postfix>(), rx::RegisterBridge<&DeleteNack_nid_no_patch>(), rx::RegisterBridge<&NackBlockLength_nid_no_patch>(),
+        rx::RegisterBridge<&NackCreate_nid_no_patch>(), true);
+    (void)vtableBridged;
+#endif
     host.vtable = Vtable + 2;
     WriteGuest(nack, host, "Nack constructor requires a writable packet object");
 }

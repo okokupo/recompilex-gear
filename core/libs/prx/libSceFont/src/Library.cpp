@@ -48,7 +48,7 @@ const FontGlyphSupport* glyphSupportSlots[2];
 std::uint32_t glyphSupportCount;
 
 void* CreateFontContext(FontLibNative* library, std::uint32_t entries, std::uint32_t size) {
-    void* ctx = library->iface->alloc(library->alloc_ctx, size);
+    void* ctx = BridgeInterface(library->iface)->alloc(library->alloc_ctx, size);
     if (!ctx) return nullptr;
     std::memset(ctx, 0, size);
     auto* header = static_cast<FontCtxHeader*>(ctx);
@@ -71,12 +71,12 @@ int SupportFonts(FontLibrary library, void* FontLibNative::*slot, std::uint32_t 
     void* ctx = CreateFontContext(lib, entries, size);
     if (!ctx) return finish(SCE_FONT_ERROR_ALLOCATION_FAILED);
     if (!lib->sys_driver || !lib->sys_driver->support_formats) {
-        lib->iface->dealloc(lib->alloc_ctx, ctx);
+        BridgeInterface(lib->iface)->dealloc(lib->alloc_ctx, ctx);
         return finish(SCE_FONT_ERROR_INVALID_LIBRARY);
     }
     const int rc = lib->sys_driver->support_formats(lib, formats);
     if (rc != SCE_FONT_OK) {
-        lib->iface->dealloc(lib->alloc_ctx, ctx);
+        BridgeInterface(lib->iface)->dealloc(lib->alloc_ctx, ctx);
         return finish(rc);
     }
     lib->*slot = ctx;
@@ -129,7 +129,7 @@ int APS5_VABI sceFontMemoryTerm(FontMemory* memory) {
         if (record.iface) {
             FontMemoryInterface iface{};
             if (!CopyInGuest(iface, record.iface)) return SCE_FONT_ERROR_INVALID_MEMORY;
-            if (iface.mspace_destroy) iface.mspace_destroy(record.some_ctx2, record.mspace_handle);
+            if (iface.mspace_destroy) GuestCallback(iface.mspace_destroy)(record.some_ctx2, record.mspace_handle);
         }
         CopyOutGuest(memory, FontMemory{});
         return SCE_FONT_OK;
@@ -154,6 +154,9 @@ int APS5_VABI sceFontCreateLibraryWithEdition(const FontMemory* memory, const vo
     decltype(driver->init) initFn = nullptr;
     decltype(driver->term) termFn = nullptr;
     if (!CopyInGuest(initFn, &driver->init) || !CopyInGuest(termFn, &driver->term)) return SCE_FONT_ERROR_INVALID_PARAMETER;
+    initFn = GuestCallback(initFn);
+    termFn = GuestCallback(termFn);
+    iface = BridgeInterface(iface);
     const auto allocFn = iface.alloc;
     const auto freeFn = iface.dealloc;
     auto* lib = static_cast<FontLibNative*>(allocFn(record.mspace_handle, sizeof(FontLibNative)));
@@ -216,8 +219,9 @@ int APS5_VABI sceFontDestroyLibrary(FontLibrary* pLibrary) {
     if (!lib || lib->magic != LIBRARY_MAGIC) return SCE_FONT_ERROR_INVALID_LIBRARY;
     decltype(lib->sys_driver->term) termFn = nullptr;
     if (lib->sys_driver && !CopyInGuest(termFn, &lib->sys_driver->term)) return SCE_FONT_ERROR_INVALID_PARAMETER;
+    termFn = GuestCallback(termFn);
     if (termFn) termFn(lib);
-    const auto freeFn = lib->iface->dealloc;
+    const auto freeFn = BridgeInterface(lib->iface)->dealloc;
     void* allocCtx = lib->alloc_ctx;
     if ((lib->flags & 1u) != 0 && lib->device_cache_buf) freeFn(allocCtx, lib->device_cache_buf);
     if (lib->external_fonts_ctx) freeFn(allocCtx, lib->external_fonts_ctx);
@@ -237,6 +241,7 @@ int APS5_VABI sceFontCreateRendererWithEdition(const FontMemory* memory, const v
     FontMemoryInterface iface{};
     if (CopyInGuest(record, memory) && record.mem_kind == MEMORY_MAGIC && record.iface && CopyInGuest(iface, record.iface) && iface.alloc && iface.dealloc) {
         rc = SCE_FONT_ERROR_INVALID_PARAMETER;
+        iface = BridgeInterface(iface);
         RendererSelection selection{};
         if (createParams && pRenderer && CopyInGuest(selection, static_cast<const RendererSelection*>(createParams)) && selection.size >= sizeof(RendererNative)) {
             const auto allocFn = iface.alloc;
@@ -375,7 +380,7 @@ int APS5_VABI sceFontAttachDeviceCacheBuffer(FontLibrary library, void* buffer, 
         auto* header = static_cast<std::uint32_t*>(buffer);
         std::uint32_t owned = 0;
         if (!header) {
-            header = static_cast<std::uint32_t*>(lib->iface->alloc(lib->alloc_ctx, size));
+            header = static_cast<std::uint32_t*>(BridgeInterface(lib->iface)->alloc(lib->alloc_ctx, size));
             owned = 1;
         }
         if (!header) {
@@ -395,7 +400,7 @@ int APS5_VABI sceFontAttachDeviceCacheBuffer(FontLibrary library, void* buffer, 
                 stored = header;
                 rc = SCE_FONT_OK;
             } else {
-                if (owned) lib->iface->dealloc(lib->alloc_ctx, header);
+                if (owned) BridgeInterface(lib->iface)->dealloc(lib->alloc_ctx, header);
                 rc = SCE_FONT_ERROR_INVALID_PARAMETER;
             }
         }
@@ -464,7 +469,7 @@ int APS5_VABI sceFontDettachDeviceCacheBuffer(FontLibrary library, void** buffer
     }
     int result = SCE_FONT_ERROR_FATAL;
     if (lib->iface && lib->iface->dealloc) {
-        lib->iface->dealloc(lib->alloc_ctx, current);
+        BridgeInterface(lib->iface)->dealloc(lib->alloc_ctx, current);
         result = SCE_FONT_OK;
     }
     lib->flags &= ~1u;

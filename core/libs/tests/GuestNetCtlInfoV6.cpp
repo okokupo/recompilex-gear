@@ -149,22 +149,9 @@ int main() {
         Require(sceNetCtlGetResultV6(0, unwritable) == kErrInvalidAddr);
 
         int resultCode = 0x5a5a5a5a;
-        bool threw = false;
-        try {
-            sceNetCtlGetResult(0, &resultCode);
-        } catch (const std::runtime_error&) {
-            threw = true;
-        }
-        Require(threw);
+        Require(sceNetCtlGetResult(0, &resultCode) == kErrInvalidCode);
         Require(resultCode == 0x5a5a5a5a);
-
-        threw = false;
-        try {
-            sceNetCtlGetResultV6(0, &resultCode);
-        } catch (const std::runtime_error&) {
-            threw = true;
-        }
-        Require(threw);
+        Require(sceNetCtlGetResultV6(0, &resultCode) == kErrInvalidCode);
         Require(resultCode == 0x5a5a5a5a);
         Require(sceNetCtlGetResultV6(1, nullptr) == kErrInvalidAddr);
         Require(sceNetCtlGetResultV6(1, &resultCode) == 0);

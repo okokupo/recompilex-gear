@@ -62,7 +62,7 @@ int main() {
     Require(sceNgs2ParseWaveformFile("/app0/Sounds/Short.wav", 0, &info) == SCE_NGS2_ERROR_INVALID_WAVEFORM_DATA);
 
     bool refused = false;
-    try { (void)sceNgs2ParseWaveformFile("/app0/Sounds", 0, &info); } catch (const std::runtime_error& error) { refused = std::strstr(error.what(), "cannot open") != nullptr; }
+    try { refused = sceNgs2ParseWaveformFile("/app0/Sounds", 0, &info) != SCE_NGS2_OK; } catch (const std::runtime_error& error) { refused = std::strstr(error.what(), "cannot open") != nullptr; }
     Require(refused);
 
     std::error_code error;

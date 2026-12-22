@@ -2,6 +2,9 @@
 #include "prx/libcurl/src/CurlSockets.hpp"
 #include "prx/libcurl/include/InventoryExports.hpp"
 #include "prx/libcurl/include/Api.hpp"
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/FilesystemError.hpp"
@@ -376,6 +379,17 @@ struct GuestFunction<R (*)(A...)> {
     using Type = R (APS5_VABI*)(A...);
 };
 
+#if defined(APS5_RX_GUEST)
+template<class T> T GuestCallback(T function) { return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function)); }
+#else
+template<class T> T GuestCallback(T function) { return function; }
+#endif
+
+template<class T>
+void* GuestCallbackPointer(void* value) {
+    return reinterpret_cast<void*>(GuestCallback(reinterpret_cast<typename GuestFunction<T>::Type>(value)));
+}
+
 template<class T, class... A>
 auto CallGuest(CallbackSlot& slot, A... args) {
     return reinterpret_cast<typename GuestFunction<T>::Type>(slot.function)(args...);
@@ -738,24 +752,24 @@ CURLcode SetEasyPointer(CURL* easy, CURLoption option, void* value, EasyContext*
     switch (option) {
     case CURLOPT_WRITEFUNCTION: {
         auto result = ::curl_easy_setopt(easy, option, Write);
-        if (result == CURLE_OK) context->slots[1].function = value;
+        if (result == CURLE_OK) context->slots[1].function = GuestCallbackPointer<curl_write_callback>(value);
         return result;
     }
     case CURLOPT_READFUNCTION: {
         auto result = ::curl_easy_setopt(easy, option, Read);
         if (result == CURLE_OK) {
-            context->slots[9].function = value;
+            context->slots[9].function = GuestCallbackPointer<curl_read_callback>(value);
             BindSeek(easy, context);
         }
         return result;
     }
     case CURLOPT_DEBUGFUNCTION: {
         auto result = ::curl_easy_setopt(easy, option, Debug);
-        if (result == CURLE_OK) context->slots[95].function = value;
+        if (result == CURLE_OK) context->slots[95].function = GuestCallbackPointer<curl_debug_callback>(value);
         return result;
     }
     case CURLOPT_HEADERFUNCTION:
-        context->slots[29].function = value;
+        context->slots[29].function = GuestCallbackPointer<curl_write_callback>(value);
         BindHeader(easy, context);
         return CURLE_OK;
     case CURLOPT_MIMEPOST: {
@@ -786,7 +800,7 @@ CURLcode SetEasyPointer(CURL* easy, CURLoption option, void* value, EasyContext*
         auto result = ::curl_easy_setopt(easy, option, value ? Progress : nullptr);
         if (result == CURLE_OK) {
             auto& slot = context->slots[option % 10000];
-            slot.function = value;
+            slot.function = GuestCallbackPointer<curl_progress_callback>(value);
             slot.data = context->slots[CURLOPT_XFERINFODATA % 10000].data;
             ::curl_easy_setopt(easy, CURLOPT_XFERINFODATA, context);
         }
@@ -796,7 +810,7 @@ CURLcode SetEasyPointer(CURL* easy, CURLoption option, void* value, EasyContext*
         auto result = ::curl_easy_setopt(easy, option, value ? Xfer : nullptr);
         if (result == CURLE_OK) {
             auto& slot = context->slots[option % 10000];
-            slot.function = value;
+            slot.function = GuestCallbackPointer<curl_xferinfo_callback>(value);
             slot.data = context->slots[CURLOPT_XFERINFODATA % 10000].data;
             ::curl_easy_setopt(easy, CURLOPT_XFERINFODATA, context);
         }
@@ -806,7 +820,7 @@ CURLcode SetEasyPointer(CURL* easy, CURLoption option, void* value, EasyContext*
         auto result = ::curl_easy_setopt(easy, option, value ? Seek : nullptr);
         if (result == CURLE_OK) {
             auto& slot = context->slots[option % 10000];
-            slot.function = value;
+            slot.function = GuestCallbackPointer<curl_seek_callback>(value);
             slot.data = context->slots[CURLOPT_SEEKDATA % 10000].data;
             ::curl_easy_setopt(easy, CURLOPT_SEEKDATA, context);
         }
@@ -817,7 +831,7 @@ CURLcode SetEasyPointer(CURL* easy, CURLoption option, void* value, EasyContext*
         auto result = ::curl_easy_setopt(easy, option, value ? Ioctl : nullptr);
         if (result == CURLE_OK) {
             auto& slot = context->slots[option % 10000];
-            slot.function = value;
+            slot.function = GuestCallbackPointer<curl_ioctl_callback>(value);
             slot.data = context->slots[CURLOPT_IOCTLDATA % 10000].data;
             ::curl_easy_setopt(easy, CURLOPT_IOCTLDATA, context);
         }
@@ -828,7 +842,7 @@ CURLcode SetEasyPointer(CURL* easy, CURLoption option, void* value, EasyContext*
         auto result = ::curl_easy_setopt(easy, option, value ? Interleave : nullptr);
         if (result == CURLE_OK) {
             auto& slot = context->slots[option % 10000];
-            slot.function = value;
+            slot.function = GuestCallbackPointer<curl_write_callback>(value);
             slot.data = context->slots[CURLOPT_INTERLEAVEDATA % 10000].data;
             ::curl_easy_setopt(easy, CURLOPT_INTERLEAVEDATA, context);
         }
@@ -838,7 +852,7 @@ CURLcode SetEasyPointer(CURL* easy, CURLoption option, void* value, EasyContext*
         auto result = ::curl_easy_setopt(easy, option, value ? Fnmatch : nullptr);
         if (result == CURLE_OK) {
             auto& slot = context->slots[option % 10000];
-            slot.function = value;
+            slot.function = GuestCallbackPointer<curl_fnmatch_callback>(value);
             slot.data = context->slots[CURLOPT_FNMATCH_DATA % 10000].data;
             ::curl_easy_setopt(easy, CURLOPT_FNMATCH_DATA, context);
         }
@@ -848,7 +862,7 @@ CURLcode SetEasyPointer(CURL* easy, CURLoption option, void* value, EasyContext*
         auto result = ::curl_easy_setopt(easy, option, value ? Resolver : nullptr);
         if (result == CURLE_OK) {
             auto& slot = context->slots[option % 10000];
-            slot.function = value;
+            slot.function = GuestCallbackPointer<curl_resolver_start_callback>(value);
             slot.data = context->slots[CURLOPT_RESOLVER_START_DATA % 10000].data;
             ::curl_easy_setopt(easy, CURLOPT_RESOLVER_START_DATA, context);
         }
@@ -858,7 +872,7 @@ CURLcode SetEasyPointer(CURL* easy, CURLoption option, void* value, EasyContext*
         auto result = ::curl_easy_setopt(easy, option, value ? Trailer : nullptr);
         if (result == CURLE_OK) {
             auto& slot = context->slots[option % 10000];
-            slot.function = value;
+            slot.function = GuestCallbackPointer<curl_trailer_callback>(value);
             slot.data = context->slots[CURLOPT_TRAILERDATA % 10000].data;
             ::curl_easy_setopt(easy, CURLOPT_TRAILERDATA, context);
         }
@@ -868,7 +882,7 @@ CURLcode SetEasyPointer(CURL* easy, CURLoption option, void* value, EasyContext*
         auto result = ::curl_easy_setopt(easy, option, value ? Prereq : nullptr);
         if (result == CURLE_OK) {
             auto& slot = context->slots[option % 10000];
-            slot.function = value;
+            slot.function = GuestCallbackPointer<curl_prereq_callback>(value);
             slot.data = context->slots[CURLOPT_PREREQDATA % 10000].data;
             ::curl_easy_setopt(easy, CURLOPT_PREREQDATA, context);
         }
@@ -878,7 +892,7 @@ CURLcode SetEasyPointer(CURL* easy, CURLoption option, void* value, EasyContext*
         auto result = ::curl_easy_setopt(easy, option, value ? SshKey : nullptr);
         if (result == CURLE_OK) {
             auto& slot = context->slots[option % 10000];
-            slot.function = value;
+            slot.function = GuestCallbackPointer<curl_sshkeycallback>(value);
             slot.data = context->slots[CURLOPT_SSH_KEYDATA % 10000].data;
             ::curl_easy_setopt(easy, CURLOPT_SSH_KEYDATA, context);
         }
@@ -888,7 +902,7 @@ CURLcode SetEasyPointer(CURL* easy, CURLoption option, void* value, EasyContext*
         auto result = ::curl_easy_setopt(easy, option, value ? HstsRead : nullptr);
         if (result == CURLE_OK) {
             auto& slot = context->slots[option % 10000];
-            slot.function = value;
+            slot.function = GuestCallbackPointer<CURLSTScode (APS5_VABI*)(CURL*, GuestHstsEntry*, void*)>(value);
             slot.data = context->slots[CURLOPT_HSTSREADDATA % 10000].data;
             ::curl_easy_setopt(easy, CURLOPT_HSTSREADDATA, context);
         }
@@ -898,7 +912,7 @@ CURLcode SetEasyPointer(CURL* easy, CURLoption option, void* value, EasyContext*
         auto result = ::curl_easy_setopt(easy, option, value ? HstsWrite : nullptr);
         if (result == CURLE_OK) {
             auto& slot = context->slots[option % 10000];
-            slot.function = value;
+            slot.function = GuestCallbackPointer<CURLSTScode (APS5_VABI*)(CURL*, GuestHstsEntry*, curl_index*, void*)>(value);
             slot.data = context->slots[CURLOPT_HSTSWRITEDATA % 10000].data;
             ::curl_easy_setopt(easy, CURLOPT_HSTSWRITEDATA, context);
         }
@@ -908,7 +922,7 @@ CURLcode SetEasyPointer(CURL* easy, CURLoption option, void* value, EasyContext*
         auto result = ::curl_easy_setopt(easy, option, value ? ChunkBegin : nullptr);
         if (result == CURLE_OK) {
             auto& slot = context->slots[option % 10000];
-            slot.function = value;
+            slot.function = GuestCallbackPointer<int64_t (APS5_VABI*)(const void*, void*, int)>(value);
             slot.data = context->slots[CURLOPT_CHUNK_DATA % 10000].data;
             ::curl_easy_setopt(easy, CURLOPT_CHUNK_DATA, context);
         }
@@ -918,7 +932,7 @@ CURLcode SetEasyPointer(CURL* easy, CURLoption option, void* value, EasyContext*
         auto result = ::curl_easy_setopt(easy, option, value ? ChunkEnd : nullptr);
         if (result == CURLE_OK) {
             auto& slot = context->slots[option % 10000];
-            slot.function = value;
+            slot.function = GuestCallbackPointer<int64_t (APS5_VABI*)(void*)>(value);
             slot.data = context->slots[CURLOPT_CHUNK_DATA % 10000].data;
             ::curl_easy_setopt(easy, CURLOPT_CHUNK_DATA, context);
         }
@@ -1445,8 +1459,8 @@ std::int32_t APS5_VABI curl_easy_setopt_nid_postfix(CURL* handle, std::int32_t g
     case CURLOPT_HTTPPOST:
         if constexpr (sizeof(long) != 8) throw std::invalid_argument("CURLOPT_HTTPPOST");
         break;
-    case CURLOPT_SSL_CTX_FUNCTION: throw std::invalid_argument("CURLOPT_SSL_CTX_FUNCTION");
-    case CURLOPT_SSL_CTX_DATA: throw std::invalid_argument("CURLOPT_SSL_CTX_DATA");
+    case CURLOPT_SSL_CTX_FUNCTION:
+    case CURLOPT_SSL_CTX_DATA: return CURLE_UNKNOWN_OPTION;
     default: break;
     }
     if (!HasEasyOption(option)) return ::curl_easy_setopt(handle, option);

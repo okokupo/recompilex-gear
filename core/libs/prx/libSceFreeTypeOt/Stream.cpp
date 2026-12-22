@@ -1,5 +1,15 @@
 #include "prx/libSceFreeTypeOt/include/Stream.hpp"
 #include "prx/libc/include/General.hpp"
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
+template <typename T> T GuestCallback(T function) {
+#if defined(APS5_RX_GUEST)
+    return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function));
+#else
+    return function;
+#endif
+}
 
 #include <algorithm>
 #include <array>
@@ -92,7 +102,7 @@ std::uint8_t* QAlloc(GuestMemoryRec* memory, std::int64_t size, int& error, cons
     error = 0;
     if (size > 0) {
         if (!memory || !memory->alloc || !memory->free) Unsupported(function, "null memory allocator or release");
-        auto* block = static_cast<std::uint8_t*>(memory->alloc(memory, size));
+        auto* block = static_cast<std::uint8_t*>(GuestCallback(memory->alloc)(memory, size));
         if (!block) error = OutOfMemory;
         return block;
     }
@@ -103,7 +113,7 @@ std::uint8_t* QAlloc(GuestMemoryRec* memory, std::int64_t size, int& error, cons
 void Free(GuestMemoryRec* memory, void* block, const char* function) {
     if (!block) return;
     if (!memory || !memory->free) Unsupported(function, "null memory release");
-    memory->free(memory, block);
+    GuestCallback(memory->free)(memory, block);
 }
 
 int Seek(GuestStreamRec* stream, std::uint64_t pos, const char* function) {

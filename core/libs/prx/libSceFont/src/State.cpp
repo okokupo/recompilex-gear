@@ -222,7 +222,7 @@ void Font::ReleaseFontObjectsForHandle(FontHandleNative* font) {
         if (refcount == 1) {
             FontObj* next = match->next;
             FontObj* prev = match->prev;
-            library->sys_driver->close(match, 0);
+            GuestCallback(library->sys_driver->close)(match, 0);
             if (!prev) *EntryObjectSlot(entry, modeLow) = next;
         } else if (refcount != 0) {
             match->refcount = refcount - 1;

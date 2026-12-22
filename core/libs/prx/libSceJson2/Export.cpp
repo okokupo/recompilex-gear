@@ -3825,6 +3825,11 @@ int APS5_VABI _ZN3sce4Json6Parser5parseERNS0_5ValueEPKc(Value* out, const char* 
 }
 
 void APS5_VABI _ZN3sce4Json17InitParameterRttiC1EPNS0_14AllocParamRttiEPvm(InitParameterRtti* self, void* allocParam, void* userData, std::size_t fileBufferSize) {
+#if defined(APS5_RX_GUEST)
+    static const bool rttiAllocatorBridged = (rx::RegisterBridge<&RttiDestroy>(), rx::RegisterBridge<&RttiDelete>(), rx::RegisterBridge<&RttiAllocateMemory>(),
+        rx::RegisterBridge<&RttiFreeMemory>(), rx::RegisterBridge<&RttiNotifyError>(), true);
+    (void)rttiAllocatorBridged;
+#endif
     StoreGuest(self, InitParameterRtti{}, __func__);
     if (!allocParam) return;
     auto& state = State();

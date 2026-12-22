@@ -11,6 +11,9 @@
 #include <regex>
 #include <stdexcept>
 #include <string>
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
 
 namespace LibcException {
 struct FutureErrorVtable {
@@ -112,6 +115,17 @@ static const char* APS5_VABI GuestPlainWhat_nid_no_patch(const ExceptionObject* 
 static void APS5_VABI GuestDestroyMessage_nid_no_patch(ExceptionObject* object) { DestroyMessage(object); }
 static void APS5_VABI GuestDeleteMessage_nid_no_patch(ExceptionObject* object) { DeleteMessage(object); }
 static const char* APS5_VABI GuestMessageWhat_nid_no_patch(const ExceptionObject* object) { return MessageWhat(object); }
+#if defined(APS5_RX_GUEST)
+[[maybe_unused]] const bool g_exceptionVtableCallbacksRegistered = [] {
+    rx::RegisterBridge<&GuestDestroyPlain_nid_no_patch>();
+    rx::RegisterBridge<&GuestDeletePlain_nid_no_patch>();
+    rx::RegisterBridge<&GuestPlainWhat_nid_no_patch>();
+    rx::RegisterBridge<&GuestDestroyMessage_nid_no_patch>();
+    rx::RegisterBridge<&GuestDeleteMessage_nid_no_patch>();
+    rx::RegisterBridge<&GuestMessageWhat_nid_no_patch>();
+    return true;
+}();
+#endif
 void Construct(ExceptionObject* object, const ExceptionVtable& table, const char* message) {
     object->vtable = &table.destroy;
     object->message = CopyMessage(message);
@@ -378,6 +392,27 @@ const void* const SystemCategoryVtable[] {
     reinterpret_cast<const void*>(CategoryEquivalentCode_nid_no_patch)
 };
 const CategoryObject SystemCategory {SystemCategoryVtable + 2};
+#if defined(APS5_RX_GUEST)
+[[maybe_unused]] const bool g_errorCategoryVtableCallbacksRegistered = [] {
+    const rx::AggregateClass classes[] = {
+        {typeid(ErrorCode).name(), rx::ArgumentClass::Integer, rx::ArgumentClass::Integer},
+        {typeid(LibcxxErrorCode).name(), rx::ArgumentClass::Integer, rx::ArgumentClass::Integer},
+    };
+    rx::RegisterAggregateClasses(classes, sizeof(classes) / sizeof(classes[0]));
+    rx::RegisterBridge<&CategoryDestroy_nid_no_patch>();
+    rx::RegisterBridge<&CategoryDelete_nid_no_patch>();
+    rx::RegisterBridge<&GenericCategoryName_nid_no_patch>();
+    rx::RegisterBridge<&SystemCategoryName_nid_no_patch>();
+    rx::RegisterBridge<&CategoryMessage_nid_no_patch>();
+    rx::RegisterBridge<&CategoryCondition_nid_no_patch>();
+    rx::RegisterBridge<&CategoryEquivalentCondition_nid_no_patch>();
+    rx::RegisterBridge<&CategoryEquivalentCode_nid_no_patch>();
+    rx::RegisterBridge<&SystemCategoryCondition_nid_no_patch>();
+    rx::RegisterBridge<&FutureCategoryName_nid_no_patch>();
+    rx::RegisterBridge<&FutureCategoryMessage_nid_no_patch>();
+    return true;
+}();
+#endif
 [[noreturn]] void ThrowCppError(int code, const ExceptionVtable& table, bool valueFirst) {
     static constexpr CppError errors[] {
         {16, "device or resource busy"},
@@ -913,6 +948,21 @@ const void* const IostreamCategoryVtable[] {
     reinterpret_cast<const void*>(IostreamMessage_nid_no_patch)
 };
 const CategoryObject IostreamCategory {IostreamCategoryVtable + 2};
+#if defined(APS5_RX_GUEST)
+[[maybe_unused]] const bool g_libcxxErrorCategoryVtableCallbacksRegistered = [] {
+    rx::RegisterBridge<&GenericName_nid_no_patch>();
+    rx::RegisterBridge<&SystemName_nid_no_patch>();
+    rx::RegisterBridge<&GenericMessage_nid_no_patch>();
+    rx::RegisterBridge<&SystemMessage_nid_no_patch>();
+    rx::RegisterBridge<&Condition_nid_no_patch>();
+    rx::RegisterBridge<&SystemCondition_nid_no_patch>();
+    rx::RegisterBridge<&EquivalentCondition_nid_no_patch>();
+    rx::RegisterBridge<&EquivalentCode_nid_no_patch>();
+    rx::RegisterBridge<&IostreamName_nid_no_patch>();
+    rx::RegisterBridge<&IostreamMessage_nid_no_patch>();
+    return true;
+}();
+#endif
 
 static void ConstructFailure(LibcxxSystemErrorObject* self, std::string what, const LibcxxErrorCode* code) {
     if (!code) throw std::invalid_argument("std::__1::ios_base::failure: null error code");
@@ -958,6 +1008,17 @@ static const char* APS5_VABI BadAnyCastWhat_nid_no_patch(const ExceptionObject*)
 static const char* APS5_VABI FutureErrorWhat_nid_no_patch(const ExceptionObject* self) {
     return FutureErrorMessage(reinterpret_cast<const SystemErrorObject*>(self)->code.reserved);
 }
+#if defined(APS5_RX_GUEST)
+[[maybe_unused]] const bool g_sceV2ExceptionVtableCallbacksRegistered = [] {
+    rx::RegisterBridge<&BadOptionalAccessWhat_nid_no_patch>();
+    rx::RegisterBridge<&BadWeakPtrWhat_nid_no_patch>();
+    rx::RegisterBridge<&BadVariantAccessWhat_nid_no_patch>();
+    rx::RegisterBridge<&BadFunctionCallWhat_nid_no_patch>();
+    rx::RegisterBridge<&BadAnyCastWhat_nid_no_patch>();
+    rx::RegisterBridge<&FutureErrorWhat_nid_no_patch>();
+    return true;
+}();
+#endif
 }
 
 extern "C" {
@@ -1074,6 +1135,12 @@ extern const void* const _ZTVSt22_Future_error_category_nid_postfix[] {
     reinterpret_cast<const void*>(LibcException::CategoryEquivalentCode_nid_no_patch)
 };
 static const LibcException::CategoryObject FutureCategory {_ZTVSt22_Future_error_category_nid_postfix + 2};
+#if defined(APS5_RX_GUEST)
+[[maybe_unused]] const bool g_futureCategoryVtableCallbacksRegistered = [] {
+    rx::RegisterBridge<&FutureCategoryDelete_nid_no_patch>();
+    return true;
+}();
+#endif
 const LibcException::CategoryObject* APS5_VABI _ZSt15future_categoryv_nid_postfix() {
     return &FutureCategory;
 }
@@ -1133,6 +1200,15 @@ LibcException::FutureErrorVtable _ZTVSt12future_error_nid_postfix {
     0, &_ZTISt12future_error_nid_postfix,
     DestroyFutureError_nid_no_patch, DeleteFutureError_nid_no_patch, FutureErrorWhat_nid_no_patch, RaiseFutureError_nid_no_patch
 };
+#if defined(APS5_RX_GUEST)
+[[maybe_unused]] const bool g_futureErrorVtableCallbacksRegistered = [] {
+    rx::RegisterBridge<&DestroyFutureError_nid_no_patch>();
+    rx::RegisterBridge<&DeleteFutureError_nid_no_patch>();
+    rx::RegisterBridge<&FutureErrorWhat_nid_no_patch>();
+    rx::RegisterBridge<&RaiseFutureError_nid_no_patch>();
+    return true;
+}();
+#endif
 [[noreturn]] void APS5_VABI _ZSt19_Throw_future_errorRKSt10error_code_nid_postfix(const LibcException::ErrorCode* code) {
     auto* object = static_cast<LibcException::FutureErrorObject*>(__cxa_allocate_exception_nid_postfix(sizeof(LibcException::FutureErrorObject)));
     object->vtable = &_ZTVSt12future_error_nid_postfix.destroy;
@@ -1196,6 +1272,13 @@ void DestroyFilesystemError(ExceptionObject* object) {
 }
 static void APS5_VABI GuestDestroyFilesystemError_nid_no_patch(ExceptionObject* object) { DestroyFilesystemError(object); }
 static void APS5_VABI GuestDeleteFilesystemError_nid_no_patch(ExceptionObject* object) { DestroyFilesystemError(object); std::free(object); }
+#if defined(APS5_RX_GUEST)
+[[maybe_unused]] const bool g_filesystemErrorVtableCallbacksRegistered = [] {
+    rx::RegisterBridge<&GuestDestroyFilesystemError_nid_no_patch>();
+    rx::RegisterBridge<&GuestDeleteFilesystemError_nid_no_patch>();
+    return true;
+}();
+#endif
 static void APS5_VABI DestroyThrownFilesystemError_nid_no_patch(void* object) { DestroyFilesystemError(static_cast<ExceptionObject*>(object)); }
 const TypeRecord FilesystemErrorType {SingleTypeVtable + 2, "NSt10filesystem16filesystem_errorE", &_ZTISt12system_error_nid_postfix};
 const ExceptionVtable FilesystemError {0, &FilesystemErrorType, GuestDestroyFilesystemError_nid_no_patch, GuestDeleteFilesystemError_nid_no_patch, GuestMessageWhat_nid_no_patch};

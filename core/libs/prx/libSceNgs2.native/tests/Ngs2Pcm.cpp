@@ -69,6 +69,12 @@ static PcmFixture Canonical(const PcmFixture& fixture) {
     return result;
 }
 
+template <typename TParam>
+static int ControlResult(uintptr_t voice, std::uint32_t id, TParam param) {
+    param.header = {static_cast<std::uint16_t>(sizeof(TParam)), 0, id};
+    return sceNgs2VoiceControl(voice, &param.header);
+}
+
 class Playback {
 public:
     Playback(std::uint32_t type, std::uint32_t channels = 1, std::uint32_t rate = 48000)
@@ -83,8 +89,8 @@ public:
         ResetBuffers(firstBuffer);
     }
 
-    void Add(const void* data, const Ngs2WaveformBlock* blocks, std::uint32_t count, std::uint32_t flags = 0) {
-        Control(voice, SCE_NGS2_SAMPLER_VOICE_PARAM_ADD_WAVEFORM_BLOCKS, Ngs2SamplerVoiceWaveformBlocksParam{{}, data, flags, count, blocks});
+    int Add(const void* data, const Ngs2WaveformBlock* blocks, std::uint32_t count, std::uint32_t flags = 0) {
+        return ControlResult(voice, SCE_NGS2_SAMPLER_VOICE_PARAM_ADD_WAVEFORM_BLOCKS, Ngs2SamplerVoiceWaveformBlocksParam{{}, data, flags, count, blocks});
     }
 
     std::vector<float> Render() {
@@ -109,7 +115,7 @@ public:
 template <typename TFunction>
 static void RequireThrows(TFunction function) {
     bool threw = false;
-    try { function(); } catch (const std::exception&) { threw = true; }
+    try { threw = function() != SCE_NGS2_OK; } catch (const std::exception&) { threw = true; }
     Require(threw);
 }
 
@@ -293,9 +299,9 @@ static void TestPitch(const PcmFixture& fixture) {
 static void TestBounds(const PcmFixture& fixture) {
     Playback playback(fixture.type, 2);
     const Ngs2WaveformBlock shortBlock{0, fixture.data.size() - 1, 1, 0, 4, 0, 0};
-    RequireThrows([&] { playback.Add(fixture.data.data(), &shortBlock, 1); });
+    RequireThrows([&] { return playback.Add(fixture.data.data(), &shortBlock, 1); });
     const Ngs2WaveformBlock overflow{0, fixture.data.size(), 0, UINT32_MAX, UINT32_MAX, 0, 0};
-    RequireThrows([&] { playback.Add(fixture.data.data(), &overflow, 1, SCE_NGS2_WAVEFORM_BLOCKS_FLAG_RESET); });
+    RequireThrows([&] { return playback.Add(fixture.data.data(), &overflow, 1, SCE_NGS2_WAVEFORM_BLOCKS_FLAG_RESET); });
 }
 
 static void TestNumericEdges() {

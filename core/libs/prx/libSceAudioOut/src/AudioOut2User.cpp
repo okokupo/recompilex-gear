@@ -66,8 +66,10 @@ int APS5_VABI sceAudioOut2UserGetSupportedAttributes(AudioOut2UserHandle handle,
     if (handle == 0 || handle == std::numeric_limits<AudioOut2UserHandle>::max()) return static_cast<int>(0x80268010);
     if (!contextAttributes && !portAttributes) return static_cast<int>(0x80268001);
     std::lock_guard lock(g_usersLock);
-    if (!g_users.contains(handle))
-        throw std::runtime_error("sceAudioOut2UserGetSupportedAttributes: unknown user handle");
+    if (!g_users.contains(handle)) {
+        APS5_LOG_ERR("AudioOut2: sceAudioOut2UserGetSupportedAttributes refused unknown user handle %llu", static_cast<unsigned long long>(handle));
+        return static_cast<int>(0x80268010);
+    }
     const std::uint32_t context = 0;
     const std::uint32_t port = (1u << 0) | (1u << 1);
     if (contextAttributes && !CopyUserOutput_nid_no_patch(contextAttributes, &context, sizeof(context)))

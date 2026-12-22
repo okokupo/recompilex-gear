@@ -54,6 +54,9 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -215,6 +218,13 @@ void APS5_VABI _ZN6webrtc17AudioDeviceBufferC1EPNS_16TaskQueueFactoryEb_nid_post
     const auto createTaskQueue = reinterpret_cast<CreateTaskQueueFunction>(Slot(factory, CreateTaskQueueSlot, FactoryMessage));
     WebRtcAudioDeviceBuffer staged;
     std::memset(&staged, 0, sizeof(staged));
+#if defined(APS5_RX_GUEST)
+    static const bool vtableBridged = (
+        rx::RegisterBridge<&DestroyAudioDeviceBuffer_nid_no_patch>(), rx::RegisterBridge<&DeleteAudioDeviceBuffer_nid_no_patch>(), rx::RegisterBridge<&SetRecordedBuffer_nid_no_patch>(),
+        rx::RegisterBridge<&SetRecordedBufferWithTimestamp_nid_no_patch>(), rx::RegisterBridge<&SetVqeData_nid_no_patch>(), rx::RegisterBridge<&DeliverRecordedData_nid_no_patch>(),
+        rx::RegisterBridge<&RequestPlayoutData_nid_no_patch>(), rx::RegisterBridge<&GetPlayoutData_nid_no_patch>(), true);
+    (void)vtableBridged;
+#endif
     staged.vtable = Vtable + 2;
     PthreadMutexattr attribute = nullptr;
     Check(pthread_mutexattr_init_nid_postfix(&attribute), "pthread_mutexattr_init");

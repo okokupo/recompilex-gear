@@ -63,6 +63,16 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
+template <typename T> T GuestFunction(T function) {
+#if defined(APS5_RX_GUEST)
+    return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function));
+#else
+    return function;
+#endif
+}
 #include <cstring>
 #include <limits>
 #include <opus.h>
@@ -174,7 +184,7 @@ void ReleaseGuestString(const WebRtcGuestString& string) {
 bool IsGeneratePlcEnabled(const WebRtcFieldTrialsView* fieldTrials) {
     const auto hostTrials = ReadGuest(fieldTrials, "AudioDecoderOpusImpl requires a FieldTrialsView");
     using LookupFn = WebRtcGuestString*(APS5_VABI*)(WebRtcGuestString*, const WebRtcFieldTrialsView*, const char*, std::size_t);
-    auto* lookup = reinterpret_cast<LookupFn>(ReadVtableSlot(hostTrials.vtable, FieldTrialsLookupSlot, "AudioDecoderOpusImpl requires FieldTrialsView::Lookup"));
+    auto* lookup = GuestFunction(reinterpret_cast<LookupFn>(ReadVtableSlot(hostTrials.vtable, FieldTrialsLookupSlot, "AudioDecoderOpusImpl requires FieldTrialsView::Lookup")));
     WebRtcGuestString result{};
     lookup(&result, fieldTrials, GeneratePlcFieldTrial, sizeof(GeneratePlcFieldTrial) - 1);
     const std::size_t prefixLength = sizeof(EnabledPrefix) - 1;
@@ -359,7 +369,7 @@ std::size_t APS5_VABI OpusFrameDuration_nid_no_patch(const WebRtcOpusFrame* fram
     const auto* vtable = ReadGuest(reinterpret_cast<void* const* const*>(hostFrame.decoder), "OpusFrame::Duration requires a decoder");
     const std::size_t slot = hostFrame.isPrimaryPayload ? PacketDurationSlot : PacketDurationRedundantSlot;
     using DurationFn = int(APS5_VABI*)(const WebRtcAudioDecoder*, const std::uint8_t*, std::size_t);
-    auto* durationFn = reinterpret_cast<DurationFn>(ReadVtableSlot(vtable, slot, "OpusFrame::Duration requires PacketDuration"));
+    auto* durationFn = GuestFunction(reinterpret_cast<DurationFn>(ReadVtableSlot(vtable, slot, "OpusFrame::Duration requires PacketDuration")));
     const int ret = durationFn(hostFrame.decoder, hostFrame.payload.data, hostFrame.payload.size);
     return ret < 0 ? 0 : static_cast<std::size_t>(ret);
 }
@@ -375,7 +385,7 @@ WebRtcDecodeResultOptional* APS5_VABI OpusFrameDecode_nid_no_patch(WebRtcDecodeR
     const auto hostFrame = ReadGuest(frame, "OpusFrame::Decode requires a frame");
     const auto* vtable = ReadGuest(reinterpret_cast<void* const* const*>(hostFrame.decoder), "OpusFrame::Decode requires a decoder");
     using SampleRateFn = int(APS5_VABI*)(const WebRtcAudioDecoder*);
-    auto* sampleRateFn = reinterpret_cast<SampleRateFn>(ReadVtableSlot(vtable, 11, "OpusFrame::Decode requires SampleRateHz"));
+    auto* sampleRateFn = GuestFunction(reinterpret_cast<SampleRateFn>(ReadVtableSlot(vtable, 11, "OpusFrame::Decode requires SampleRateHz")));
     const int sampleRateHz = sampleRateFn(hostFrame.decoder);
     std::int32_t speechType = static_cast<std::int32_t>(SpeechSpeech);
     WebRtcDecodeResultOptional out{};
@@ -465,7 +475,7 @@ WebRtcParseResultVector* APS5_VABI AudioDecoderOpusParsePayload_nid_no_patch(Web
         if (hasFec) {
             const auto* vtable = hostDecoder.vtable;
             using DurationFn = int(APS5_VABI*)(const WebRtcAudioDecoderOpusImpl*, const std::uint8_t*, std::size_t);
-            auto* redundantDurationFn = reinterpret_cast<DurationFn>(ReadVtableSlot(vtable, PacketDurationRedundantSlot, "AudioDecoderOpusImpl::ParsePayload requires PacketDurationRedundant"));
+            auto* redundantDurationFn = GuestFunction(reinterpret_cast<DurationFn>(ReadVtableSlot(vtable, PacketDurationRedundantSlot, "AudioDecoderOpusImpl::ParsePayload requires PacketDurationRedundant")));
             const int duration = redundantDurationFn(decoder, hostPayload.data, hostPayload.size);
             if (duration < 0)
                 throw std::runtime_error("AudioDecoderOpusImpl::ParsePayload redundant duration cannot be negative");

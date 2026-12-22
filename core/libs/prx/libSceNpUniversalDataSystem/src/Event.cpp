@@ -114,7 +114,8 @@ int APS5_VABI sceNpUniversalDataSystemPostEvent(int context, int handle, const v
     }
     const auto* posted = static_cast<const NpUniversalDataSystemEvent*>(event);
     if (!events().Contains(posted)) {
-        throw std::invalid_argument(std::string(__func__) + ": the event was not created by sceNpUniversalDataSystemCreateEvent or was destroyed");
+        std::fprintf(stderr, "[uds] sceNpUniversalDataSystemPostEvent: the event was not created by sceNpUniversalDataSystemCreateEvent or was destroyed\n");
+        return SCE_NP_UNIVERSAL_DATA_SYSTEM_ERROR_INVALID_ARGUMENT;
     }
     post(*posted, context);
     return SCE_NP_UNIVERSAL_DATA_SYSTEM_OK;

@@ -122,6 +122,16 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdint>
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
+template <typename T> T GuestFunction(T function) {
+#if defined(APS5_RX_GUEST)
+    return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function));
+#else
+    return function;
+#endif
+}
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -212,7 +222,7 @@ Jsc::WtfAbi::StringImpl** APS5_VABI _ZN3WTF25createCanonicalUUIDStringEv(Jsc::Wt
     const auto* allocator = RegisteredPersistenceAllocator_nid_no_patch();
     if (!allocator || !allocator->allocate || !allocator->deallocate)
         throw std::runtime_error("WTF::createCanonicalUUIDString: the string requires libSceNKWebKit fastMalloc");
-    std::unique_ptr<void, void (*)(void*)> storage(allocator->allocate(charactersOffset + 36u), allocator->deallocate);
+    std::unique_ptr<void, void (*)(void*)> storage(GuestFunction(allocator->allocate)(charactersOffset + 36u), GuestFunction(allocator->deallocate));
     if (!storage) throw std::bad_alloc();
     auto* characters = static_cast<unsigned char*>(storage.get()) + charactersOffset;
     auto* string = new (storage.get()) StringImpl{2u, 36u, characters, Jsc::WtfAbi::StringImplFlag8Bit};
