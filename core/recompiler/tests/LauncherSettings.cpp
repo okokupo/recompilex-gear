@@ -40,7 +40,7 @@ const Sample kValid[]{
     {SettingId::FpsLimit, "1000000", true, "1000000"}, {SettingId::FpsLimit, "1000000.000", true, "1000000"},
     {SettingId::FpsLimit, "1000000.0", true, "1000000"}, {SettingId::FpsLimit, "1.234", true, "1.234"},
     {SettingId::FpsLimit, "59.940", true, "59.94"}, {SettingId::FpsLimit, "1.5", true, "1.5"}, {SettingId::FpsLimit, "120.5", true, "120.5"},
-    {SettingId::Upscale, "", true, ""}, {SettingId::Upscale, "fsr", true, "fsr"},
+    {SettingId::Upscale, "", true, ""}, {SettingId::Upscale, "fsr", true, "fsr"}, {SettingId::Upscale, "metalfx", true, "metalfx"},
     {SettingId::FsrSharpness, "", true, "0.2"}, {SettingId::FsrSharpness, "0", true, "0"}, {SettingId::FsrSharpness, "0.0", true, "0"},
     {SettingId::FsrSharpness, "2", true, "2"}, {SettingId::FsrSharpness, "2.0", true, "2"}, {SettingId::FsrSharpness, "0.5", true, "0.5"},
     {SettingId::FsrSharpness, ".5", true, "0.5"}, {SettingId::FsrSharpness, "1.", true, "1"}, {SettingId::FsrSharpness, "0.20", true, "0.2"},

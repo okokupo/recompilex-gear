@@ -674,7 +674,9 @@ The window shows the title's display buffer scaled to fit with bilinear filterin
 
 FSR works on SDR and HDR10 output alike, on the values the display receives: sRGB-encoded for SDR, PQ code values for HDR10. Sharpening never takes them out of the signal range. While EASU runs, each presentation in flight keeps two more images, one of the display buffer's size and one of the fitted image's size, and each frame takes two full-window passes.
 
-An empty value of either variable is the same as an unset one. The start fails on any other value of `ANYPS5_UPSCALE` than `fsr`, and on an `ANYPS5_FSR_SHARPNESS` that is not a number from 0.0 to 2.0.
+An empty value of either variable is the same as an unset one. The start fails on any other value of `ANYPS5_UPSCALE` than `fsr` and `metalfx`, and on an `ANYPS5_FSR_SHARPNESS` that is not a number from 0.0 to 2.0.
+
+`ANYPS5_UPSCALE=metalfx` (in the launcher settings: MetalFX (Metal 4)) asks for the MetalFX spatial scaler of Metal 4, which exists on iOS and iPadOS 26 and later. The player log line starting with `[present] ANYPS5_UPSCALE=metalfx:` states what the device offers; frames the scaler cannot take, and every frame on a device without it, scale like `fsr`. `ANYPS5_UPSCALE=metalfx` also forces synchronous MoltenVK queue submits (`MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=1`) for the game, because the MetalFX gate needs every Vulkan submission committed before the game continues; if the variable still reads `0` when the driver starts, for example because the launch environment set it, MetalFX stays off for that run and the log line ends with `MoltenVK synchronous queue submits = off`.
 
 ### Benchmark reports
 
