@@ -95,6 +95,25 @@ static void SetEntitlements(const std::filesystem::path& file) {
 #endif
 }
 
+static void SetUnlockAddons(const char* value) {
+#ifdef _WIN32
+    Require(_putenv_s("ANYPS5_UNLOCK_ADDONS", value == nullptr ? "" : value) == 0);
+#else
+    if (value == nullptr) {
+        Require(::unsetenv("ANYPS5_UNLOCK_ADDONS") == 0);
+    } else {
+        Require(::setenv("ANYPS5_UNLOCK_ADDONS", value, 1) == 0);
+    }
+#endif
+}
+
+static void QueryUnlistedOnce() {
+    NpEntitlementAccessAddcontEntitlementInfo info{};
+    NpUnifiedEntitlementLabel unlisted{};
+    std::memcpy(unlisted.data, "UNLISTEDADDON", 13);
+    (void)sceNpEntitlementAccessGetAddcontEntitlementInfo(0, &unlisted, &info);
+}
+
 int main(int argc, char** argv) {
     const auto root = std::filesystem::temp_directory_path() / ("anyps5_guest_entitlements-" + std::to_string(std::random_device{}()));
     const auto directory = root / std::filesystem::path(u8"dlc-a\u00e7\u00e3o-\u65e5\u672c");
@@ -221,6 +240,37 @@ int main(int argc, char** argv) {
     NpUnifiedEntitlementLabel unterminated{};
     std::memset(unterminated.data, 'A', sizeof(unterminated.data));
     Require(sceNpEntitlementAccessGetAddcontEntitlementInfoIndividual(1, 0, &unterminated, &untouched) == static_cast<int>(0x80558007));
+    Require(std::memcmp(&untouched, &original, sizeof(original)) == 0);
+    SetUnlockAddons("0");
+    Require(sceNpEntitlementAccessGetAddcontEntitlementInfo(0, &unlisted, &untouched) == static_cast<int>(0x80558007));
+    SetUnlockAddons("yes");
+    Require(sceNpEntitlementAccessGetAddcontEntitlementInfo(0, &unlisted, &untouched) == static_cast<int>(0x80558007));
+    Require(std::memcmp(&untouched, &original, sizeof(original)) == 0);
+    SetUnlockAddons("1");
+    errno = 71;
+    NpEntitlementAccessAddcontEntitlementInfo unlocked{};
+    std::memset(&unlocked, 0x5a, sizeof(unlocked));
+    Require(sceNpEntitlementAccessGetAddcontEntitlementInfo(0, &unlisted, &unlocked) == 0);
+    Require(std::strcmp(unlocked.entitlement_label.data, "UNLISTEDADDON") == 0 && unlocked.package_type == 3 && unlocked.download_status == 4);
+    Require(errno == 71);
+    Require(sceNpEntitlementAccessGetAddcontEntitlementInfo(0, &unlisted,
+        reinterpret_cast<NpEntitlementAccessAddcontEntitlementInfo*>(0x10)) == static_cast<int>(0x80558003));
+    Require(errno == 71);
+    Require(sceNpEntitlementAccessGetAddcontEntitlementInfo(0, nullptr, &unlocked) == static_cast<int>(0x80558003));
+    NpEntitlementAccessAddcontEntitlementInfo individualUnlocked{};
+    Require(sceNpEntitlementAccessGetAddcontEntitlementInfoIndividual(1, 0, &unlisted, &individualUnlocked) == 0);
+    Require(std::memcmp(&individualUnlocked, &unlocked, sizeof(unlocked)) == 0);
+    Require(sceNpEntitlementAccessGetAddcontEntitlementInfoIndividual(-1, 0, &unlisted, &individualUnlocked) == static_cast<int>(0x80558003));
+    NpUnifiedEntitlementLabel sixteenUnlocked{};
+    std::memcpy(sixteenUnlocked.data, "UNLOCKEDADDON001", 16);
+    Require(sceNpEntitlementAccessGetAddcontEntitlementInfo(0, &sixteenUnlocked, &unlocked) == 0);
+    Require(std::strcmp(unlocked.entitlement_label.data, "UNLOCKEDADDON001") == 0 && unlocked.package_type == 3 && unlocked.download_status == 4);
+    std::uint32_t unlockedHits = 0;
+    Require(sceNpEntitlementAccessGetAddcontEntitlementInfoList(0, nullptr, 0, &unlockedHits) == 0 && unlockedHits == 3);
+    const auto unlockedLog = CaptureStderr(QueryUnlistedOnce);
+    Require(Occurrences(unlockedLog, "[entitlements]") == 0);
+    SetUnlockAddons(nullptr);
+    Require(sceNpEntitlementAccessGetAddcontEntitlementInfo(0, &unlisted, &untouched) == static_cast<int>(0x80558007));
     Require(std::memcmp(&untouched, &original, sizeof(original)) == 0);
     auto padded = label;
     std::memset(padded.padding, 0x5a, sizeof(padded.padding));
