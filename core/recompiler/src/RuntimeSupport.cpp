@@ -49,6 +49,68 @@ void UnknownTarget(GuestContext* context, std::uint64_t address, std::uint64_t t
     Stop(context, "branch to code with no translation", address, target);
 }
 
+#if !defined(_WIN32)
+namespace {
+
+constexpr std::size_t HostCodeSlots = 4096;
+
+std::atomic_flag HostCodeLock;
+std::uint64_t HostCodeTable[HostCodeSlots];
+
+std::size_t HostCodeSlot(std::uint64_t address) noexcept {
+    return static_cast<std::size_t>(((address >> 2) * 0x9E3779B97F4A7C15ull >> 32) % HostCodeSlots);
+}
+
+bool KnownHostCode(std::uint64_t address) noexcept {
+    while (HostCodeLock.test_and_set(std::memory_order_acquire)) {
+    }
+    std::size_t slot = HostCodeSlot(address);
+    bool known = false;
+    for (std::size_t probe = 0; probe < HostCodeSlots; ++probe) {
+        const std::uint64_t entry = HostCodeTable[slot];
+        if (entry == 0) break;
+        if (entry == address) {
+            known = true;
+            break;
+        }
+        slot = (slot + 1) % HostCodeSlots;
+    }
+    HostCodeLock.clear(std::memory_order_release);
+    return known;
+}
+
+void RememberHostCode(std::uint64_t address) noexcept {
+    while (HostCodeLock.test_and_set(std::memory_order_acquire)) {
+    }
+    std::size_t slot = HostCodeSlot(address);
+    for (std::size_t probe = 0; probe < HostCodeSlots; ++probe) {
+        const std::uint64_t entry = HostCodeTable[slot];
+        if (entry == address) break;
+        if (entry == 0) {
+            HostCodeTable[slot] = address;
+            break;
+        }
+        slot = (slot + 1) % HostCodeSlots;
+    }
+    HostCodeLock.clear(std::memory_order_release);
+}
+
+}
+#endif
+
+bool IsHostCode(std::uint64_t address) noexcept {
+#if defined(_WIN32)
+    static_cast<void>(address);
+    return false;
+#else
+    if (KnownHostCode(address)) return true;
+    Dl_info info{};
+    if (dladdr(reinterpret_cast<const void*>(address), &info) == 0) return false;
+    RememberHostCode(address);
+    return true;
+#endif
+}
+
 namespace {
 
 struct ExportFailureSlot {

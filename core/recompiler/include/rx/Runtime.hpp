@@ -95,6 +95,7 @@ void ReportExportFailure(const char* signature, std::uint64_t stackPointer, cons
 [[noreturn]] void DivideError(GuestContext* context, std::uint64_t address);
 [[noreturn]] void UnknownTarget(GuestContext* context, std::uint64_t address, std::uint64_t target);
 GuestFunction HostLookup(std::uint64_t address);
+bool IsHostCode(std::uint64_t address) noexcept;
 GuestContext* CurrentContext();
 void RegisterGuestTls(std::uint64_t address, std::uint64_t fileSize, std::uint64_t memorySize, std::uint64_t alignment);
 void RegisterGuestProcessParameters(std::uint64_t address, std::uint64_t size);
