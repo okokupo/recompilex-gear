@@ -42,6 +42,10 @@ struct Image {
     std::uint64_t blob = 0;
     std::uint64_t helper = 0;
     std::uint64_t end = 0;
+    std::uint64_t island = 0;
+    std::uint64_t stray = 0;
+    std::uint64_t ghost = 0;
+    std::uint64_t tablejump = 0;
 };
 
 Image MakeImage(bool indirect, std::uint64_t blobBytes) {
@@ -231,7 +235,7 @@ Image MakeForcedCutImage() {
     return image;
 }
 
-Image MakeSeedImage(std::vector<std::uint64_t>& table) {
+Image MakeSeedImage(std::vector<std::uint64_t>& table, bool extended = false) {
     std::vector<std::uint8_t> code;
     const auto address = [&code]() { return Code + code.size(); };
     code.push_back(0xE8);
@@ -265,9 +269,26 @@ Image MakeSeedImage(std::vector<std::uint64_t>& table) {
     const std::uint64_t tail = address();
     code.insert(code.end(), {0x48, 0xFF, 0xC0, 0xC3});
     code.resize(0x100, 0xCC);
+    if (extended) {
+        image.island = address();
+        code.insert(code.end(), {0x55, 0x48, 0x89, 0xE5, 0x85, 0xFF, 0x74, 0x08, 0x31, 0xC0, 0x5D, 0xC3});
+        code.resize(0x110, 0xCC);
+        code.insert(code.end(), {0xB8, 0x01, 0x00, 0x00, 0x00, 0x5D, 0xC3});
+        code.resize(0x120, 0xCC);
+        image.stray = address();
+        code.insert(code.end(), {0xB8, 0x07, 0x00, 0x00, 0x00, 0xC3});
+        code.resize(0x130, 0xCC);
+        image.ghost = address();
+        code.insert(code.end(), {0xB8, 0x08, 0x00, 0x00, 0x00, 0xC3});
+        code.resize(0x140, 0xCC);
+        image.tablejump = address();
+        code.insert(code.end(), {0x55, 0x48, 0x89, 0xE5, 0x31, 0xC0, 0xFF, 0x24, 0xC5, 0x00, 0x00, 0x00, 0x00, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3, 0xB8, 0x02, 0x00, 0x00, 0x00, 0xC3});
+        code.resize(0x160, 0xCC);
+    }
     Store(code, entryCall + 1, direct - (Code + entryCall + 5), 4);
     Store(code, directCall + 1, tail - (Code + directCall + 5), 4);
     table = {image.worker, image.blob, image.end, 0, direct};
+    if (extended) table.insert(table.end(), {image.island, image.stray, image.tablejump});
 
     auto& file = image.file;
     file.assign(0x1000, 0);
@@ -464,25 +485,53 @@ void CheckSeeds() {
     const auto pointers = rx::DiscoverFunctions(loaded, loaded.Functions());
     Check(pointers.size() == 5, "unexpected count with pointer seeds: " + std::to_string(pointers.size()));
     const auto* pointer = FunctionAt(pointers, image.worker);
-    Check(pointer != nullptr && pointer->size == 0x60, "the pointer-only function is missing: " + std::to_string(pointer == nullptr ? 0 : pointer->size));
+    Check(pointer != nullptr && pointer->size == 6, "the pointer-only function is missing or keeps its padding: " + std::to_string(pointer == nullptr ? 0 : pointer->size));
     const auto* relocated = FunctionAt(pointers, Code + 0xA0);
-    Check(relocated != nullptr && relocated->size == 0x20, "the relocation-only function is missing");
+    Check(relocated != nullptr && relocated->size == 6, "the relocation-only function is missing or keeps its padding: " + std::to_string(relocated == nullptr ? 0 : relocated->size));
     Check(FunctionAt(pointers, image.helper) == nullptr, "the prologue-only function was found by pointers");
     unsetenv("RX_SEED_POINTERS");
     setenv("RX_SEED_PROLOGUES", "1", 1);
     const auto prologues = rx::DiscoverFunctions(loaded, loaded.Functions());
     Check(prologues.size() == 4, "unexpected count with prologue seeds: " + std::to_string(prologues.size()));
     const auto* prologue = FunctionAt(prologues, image.helper);
-    Check(prologue != nullptr && prologue->size == 0x60, "the prologue-only function is missing: " + std::to_string(prologue == nullptr ? 0 : prologue->size));
+    Check(prologue != nullptr && prologue->size == 0x0B, "the prologue-only function is missing or keeps its padding: " + std::to_string(prologue == nullptr ? 0 : prologue->size));
     Check(FunctionAt(prologues, image.worker) == nullptr, "the pointer-only function was found by prologues");
     setenv("RX_SEED_POINTERS", "1", 1);
     const auto both = rx::DiscoverFunctions(loaded, loaded.Functions());
     Check(both.size() == 6, "unexpected count with both seeds: " + std::to_string(both.size()));
-    Check(FunctionAt(both, image.worker) != nullptr && FunctionAt(both, image.worker)->size == 0x20, "the pointer function is missing or has the wrong size");
-    Check(FunctionAt(both, image.helper) != nullptr && FunctionAt(both, image.helper)->size == 0x40, "the prologue function is missing or has the wrong size");
+    Check(FunctionAt(both, image.worker) != nullptr && FunctionAt(both, image.worker)->size == 6, "the pointer function is missing or has the wrong size");
+    Check(FunctionAt(both, image.helper) != nullptr && FunctionAt(both, image.helper)->size == 0x0B, "the prologue function is missing or has the wrong size");
     Check(FunctionAt(both, Code + 0xA0) != nullptr, "the relocation function is missing");
     Check(FunctionAt(both, image.blob) == nullptr, "an undecodable data pointer became a function");
     Check(FunctionAt(both, image.end) == nullptr, "a data pointer without a return became a function");
+    unsetenv("RX_SEED_POINTERS");
+    unsetenv("RX_SEED_PROLOGUES");
+}
+
+void CheckSeedBounds() {
+    std::vector<std::uint64_t> table;
+    const auto image = MakeSeedImage(table, true);
+    const auto loaded = Load(image);
+    unsetenv("RX_SEED_POINTERS");
+    unsetenv("RX_SEED_PROLOGUES");
+    const auto plain = rx::DiscoverFunctions(loaded, loaded.Functions());
+    Check(plain.size() == 3, "the extended seed image changed without switches: " + std::to_string(plain.size()));
+    Check(FunctionAt(plain, image.island) == nullptr && FunctionAt(plain, image.stray) == nullptr && FunctionAt(plain, image.tablejump) == nullptr, "a seeded function was found without switches");
+    const auto plainTranslation = rx::TranslateSplit(loaded, plain, 1, {});
+    setenv("RX_SEED_POINTERS", "1", 1);
+    setenv("RX_SEED_PROLOGUES", "1", 1);
+    const auto functions = rx::DiscoverFunctions(loaded, loaded.Functions());
+    Check(functions.size() == 9, "unexpected count with bounded seeds: " + std::to_string(functions.size()));
+    const auto* island = FunctionAt(functions, image.island);
+    Check(island != nullptr && island->size == 0x17, "the island lost its cold block or kept its trailing padding: " + std::to_string(island == nullptr ? 0 : island->size));
+    const auto* stray = FunctionAt(functions, image.stray);
+    Check(stray != nullptr && stray->size == 6, "the stray function kept what follows it: " + std::to_string(stray == nullptr ? 0 : stray->size));
+    Check(FunctionAt(functions, image.ghost) == nullptr, "an unreferenced function became a seed");
+    const auto* tablejump = FunctionAt(functions, image.tablejump);
+    Check(tablejump != nullptr && tablejump->size == 0x19, "the code after the indirect jump was dropped or its padding kept: " + std::to_string(tablejump == nullptr ? 0 : tablejump->size));
+    const auto translation = rx::TranslateSplit(loaded, functions, 1, {});
+    Check(translation.report.traps == plainTranslation.report.traps + 4, "the seeds added traps beyond the padding inside the island: " + std::to_string(translation.report.traps) + " vs " + std::to_string(plainTranslation.report.traps));
+    Check(translation.report.functions == functions.size() && translation.report.instructions > plainTranslation.report.instructions, "the bounded functions were not all translated");
     unsetenv("RX_SEED_POINTERS");
     unsetenv("RX_SEED_PROLOGUES");
 }
@@ -496,6 +545,7 @@ int main() {
         CheckUnchanged();
         CheckForcedCut();
         CheckSeeds();
+        CheckSeedBounds();
         std::printf("rx_function_discovery_test: ok\n");
         return 0;
     } catch (const std::exception& error) {
