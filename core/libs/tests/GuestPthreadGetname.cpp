@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <string>
 
 static constexpr int GUEST_ESRCH = 3;
@@ -73,7 +74,20 @@ static void CheckUnusableBuffers(Pthread self, Pthread joined) {
     Require(munmap_nid_postfix(memory, 3 * Page) == 0);
 }
 
+static void CheckRefusedCreation() {
+    PthreadAttr attr = nullptr;
+    Require(scePthreadAttrInit(&attr) == 0);
+    Require(scePthreadAttrSetstacksize(&attr, std::numeric_limits<std::size_t>::max() - 0x100000u) == 0);
+    Pthread refused = reinterpret_cast<Pthread>(static_cast<std::uintptr_t>(1));
+    Require(scePthreadCreate(&refused, &attr, ExitNow, nullptr, nullptr) == SCE_KERNEL_ERROR_EINVAL);
+    Require(scePthreadAttrDestroy(&attr) == 0);
+    refused = reinterpret_cast<Pthread>(static_cast<std::uintptr_t>(1));
+    Require(scePthreadCreate(&refused, nullptr, nullptr, nullptr, nullptr) == SCE_KERNEL_ERROR_EINVAL);
+    Require(refused == nullptr);
+}
+
 int main() {
+    CheckRefusedCreation();
     const Pthread self = pthread_self_nid_postfix();
     for (const char* name : {"", "A", "AnyPS5Probe", "0123456789012345678901234567890"}) {
         Require(pthread_rename_np_nid_postfix(self, name) == 0);
