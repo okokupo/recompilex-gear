@@ -171,10 +171,14 @@ void PadInput::openController(int deviceIndex) {
     const char* name = SDL_GameControllerName(gc);
     slots[slot].kind = PadKindFromSdl(SDL_GameControllerGetType(gc));
     slots[slot].name = name != nullptr ? name : "";
-    APS5_LOG_OUT("Pad: connected game controller (slot %d): %s (type %d, sensors accel=%d gyro=%d, touchpads=%d, led=%d, trigger rumble=%d)",
+    const int paddles = (SDL_GameControllerHasButton(gc, SDL_CONTROLLER_BUTTON_PADDLE1) == SDL_TRUE ? 1 : 0) |
+        (SDL_GameControllerHasButton(gc, SDL_CONTROLLER_BUTTON_PADDLE2) == SDL_TRUE ? 2 : 0) |
+        (SDL_GameControllerHasButton(gc, SDL_CONTROLLER_BUTTON_PADDLE3) == SDL_TRUE ? 4 : 0) |
+        (SDL_GameControllerHasButton(gc, SDL_CONTROLLER_BUTTON_PADDLE4) == SDL_TRUE ? 8 : 0);
+    APS5_LOG_OUT("Pad: connected game controller (slot %d): %s (type %d, sensors accel=%d gyro=%d, touchpads=%d, led=%d, trigger rumble=%d, paddles=0x%x)",
         slot, name != nullptr ? name : "unknown", static_cast<int>(SDL_GameControllerGetType(gc)),
         SDL_GameControllerHasSensor(gc, SDL_SENSOR_ACCEL) == SDL_TRUE, SDL_GameControllerHasSensor(gc, SDL_SENSOR_GYRO) == SDL_TRUE,
-        SDL_GameControllerGetNumTouchpads(gc), SDL_GameControllerHasLED(gc) == SDL_TRUE, SDL_GameControllerHasRumbleTriggers(gc) == SDL_TRUE);
+        SDL_GameControllerGetNumTouchpads(gc), SDL_GameControllerHasLED(gc) == SDL_TRUE, SDL_GameControllerHasRumbleTriggers(gc) == SDL_TRUE, paddles);
     if (identifyMode != Pad::IdentifyMode::Off) {
         if (SDL_GameControllerHasRumble(gc) == SDL_TRUE) {
             slots[slot].identify.Bind(std::chrono::steady_clock::now(), static_cast<unsigned>(slot) + 1, identifyMode);
