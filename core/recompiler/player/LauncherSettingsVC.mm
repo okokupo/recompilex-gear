@@ -1,6 +1,7 @@
 #import "LauncherSettingsVC.h"
 
 #include "LauncherEnv.hpp"
+#include "SystemLanguage.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -76,7 +77,7 @@ NSArray<NSString*>* ChoiceTitles(SettingId setting, bool* custom) {
     switch (setting) {
         case SettingId::Language:
             for (const rx::launcher::Choice& choice : info.choices)
-                if (choice.value == "auto" || choice.value == "0" || choice.value == "1" || choice.value == "21" || choice.value == "30") [titles addObject:Text(choice.label)];
+                if (choice.value == "auto" || choice.value == "0" || choice.value == "1" || choice.value == "10" || choice.value == "11" || choice.value == "21" || choice.value == "30") [titles addObject:Text(choice.label)];
             [titles addObject:@"其他（输入编号）"];
             *custom = true;
             break;
@@ -148,6 +149,16 @@ void RXLApplyLauncherEnvironment(NSString* titleId, NSString* root) {
             plan.set.erase(it);
             plan.unset.emplace_back(cacheName);
         }
+    }
+    std::vector<std::string> preferred;
+    for (NSString* identifier in NSLocale.preferredLanguages) preferred.emplace_back(identifier.UTF8String ?: "");
+    const std::string_view languageName = rx::launcher::Info(SettingId::Language).env;
+    const auto language = std::find_if(plan.set.begin(), plan.set.end(), [&](const EnvEntry& entry) { return entry.name == languageName; });
+    if (language != plan.set.end() && rx::launcher::syslang::IsAuto(language->value)) {
+        const rx::launcher::syslang::Resolution resolution = rx::launcher::syslang::Resolve(preferred, {});
+        std::fprintf(stderr, "player: game language: %s -> %d%s\n", resolution.tag.empty() ? "no preferred language recognised" : resolution.tag.c_str(), resolution.language,
+            resolution.alternative ? " (same-family alternative)" : resolution.recognised ? "" : " (default)");
+        language->value = std::to_string(resolution.language);
     }
     for (const EnvEntry& entry : plan.set) setenv(entry.name.c_str(), entry.value.c_str(), 1);
     for (const std::string& name : plan.unset) unsetenv(name.c_str());
@@ -391,8 +402,8 @@ void RXLApplyLauncherEnvironment(NSString* titleId, NSString* root) {
     std::string_view value;
     switch (setting) {
         case SettingId::Language: {
-            static constexpr std::string_view named[]{"auto", "0", "1", "21", "30"};
-            value = index < 5 ? named[static_cast<std::size_t>(index)] : info.def;
+            static constexpr std::string_view named[]{"auto", "0", "1", "10", "11", "21", "30"};
+            value = index < 7 ? named[static_cast<std::size_t>(index)] : info.def;
             break;
         }
         case SettingId::Rumble:
@@ -416,7 +427,7 @@ void RXLApplyLauncherEnvironment(NSString* titleId, NSString* root) {
     const rx::launcher::KeyInfo& info = rx::launcher::Info(setting);
     switch (setting) {
         case SettingId::Language: {
-            static constexpr std::string_view named[]{"auto", "0", "1", "21", "30"};
+            static constexpr std::string_view named[]{"auto", "0", "1", "10", "11", "21", "30"};
             const auto found = std::find(std::begin(named), std::end(named), value);
             current = found == std::end(named) ? static_cast<NSInteger>(titles.count) - 1 : static_cast<NSInteger>(found - std::begin(named));
             break;
