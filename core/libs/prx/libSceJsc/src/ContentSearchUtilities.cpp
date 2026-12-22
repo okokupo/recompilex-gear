@@ -61,7 +61,7 @@
 namespace {
 
 using Jsc::WtfAbi::SizeVector;
-using Jsc::WtfAbi::String;
+using Jsc::WtfAbi::StringHandle;
 using Jsc::WtfAbi::StringImpl;
 using Jsc::WtfAbi::StringImplFlag8Bit;
 
@@ -98,7 +98,7 @@ void Append(std::vector<std::size_t>& values, std::size_t& capacity, std::size_t
 
 extern "C" {
 
-SizeVector* APS5_VABI _ZN9Inspector22ContentSearchUtilities11lineEndingsERKN3WTF6StringE(SizeVector* result, const String* text) {
+SizeVector* APS5_VABI _ZN9Inspector22ContentSearchUtilities11lineEndingsERKN3WTF6StringE(SizeVector* result, const StringHandle* text) {
     if (!result) throw std::invalid_argument("Inspector::ContentSearchUtilities::lineEndings: null return storage");
     if (!text) throw std::invalid_argument("Inspector::ContentSearchUtilities::lineEndings requires a string");
 

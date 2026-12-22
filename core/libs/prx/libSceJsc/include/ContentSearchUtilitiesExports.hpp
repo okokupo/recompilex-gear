@@ -23,6 +23,6 @@ static_assert(offsetof(SizeVector, size) == 12);
 
 extern "C" {
 
-Jsc::WtfAbi::SizeVector* APS5_VABI _ZN9Inspector22ContentSearchUtilities11lineEndingsERKN3WTF6StringE(Jsc::WtfAbi::SizeVector* result, const Jsc::WtfAbi::String* text);
+Jsc::WtfAbi::SizeVector* APS5_VABI _ZN9Inspector22ContentSearchUtilities11lineEndingsERKN3WTF6StringE(Jsc::WtfAbi::SizeVector* result, const Jsc::WtfAbi::StringHandle* text);
 
 }

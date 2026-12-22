@@ -62,7 +62,7 @@ SizeVector Garbage() {
     return {reinterpret_cast<std::size_t*>(static_cast<std::uintptr_t>(0x1234)), 77, 99};
 }
 
-Result Call(const String& string) {
+Result Call(const StringHandle& string) {
     SizeVector vector = Garbage();
     const unsigned allocations = allocateCalls;
     const unsigned releases = deallocateCalls;
@@ -77,7 +77,7 @@ Result Call(const String& string) {
 
 Result Call8(const std::string& text) {
     StringImpl impl{2, static_cast<unsigned>(text.size()), text.data(), StringImplFlag8Bit};
-    const String string{&impl};
+    const StringHandle string{&impl};
     const Result result = Call(string);
     Require(impl.refCount == 2);
     return result;
@@ -85,7 +85,7 @@ Result Call8(const std::string& text) {
 
 Result Call16(const std::u16string& text) {
     StringImpl impl{2, static_cast<unsigned>(text.size()), text.data(), 0};
-    const String string{&impl};
+    const StringHandle string{&impl};
     return Call(string);
 }
 
@@ -107,7 +107,7 @@ bool Throws(Function function) {
 }
 
 void TestEndings() {
-    const String null{nullptr};
+    const StringHandle null{nullptr};
     Require(Call(null).values == Endings({0}));
     Require(Call8("").values == Endings({0}));
     Require(Call8("abc").values == Endings({3, 3}));
@@ -152,14 +152,14 @@ void TestCapacity() {
 void TestFailures() {
     const std::string text = "a\nb";
     StringImpl impl{2, 3, text.data(), StringImplFlag8Bit};
-    const String string{&impl};
+    const StringHandle string{&impl};
     SizeVector vector = Garbage();
 
     Require(Throws<std::invalid_argument>([&] { _ZN9Inspector22ContentSearchUtilities11lineEndingsERKN3WTF6StringE(nullptr, &string); }));
     Require(Throws<std::invalid_argument>([&] { _ZN9Inspector22ContentSearchUtilities11lineEndingsERKN3WTF6StringE(&vector, nullptr); }));
 
     StringImpl missing{2, 3, nullptr, StringImplFlag8Bit};
-    const String missingString{&missing};
+    const StringHandle missingString{&missing};
     Require(Throws<std::invalid_argument>([&] { _ZN9Inspector22ContentSearchUtilities11lineEndingsERKN3WTF6StringE(&vector, &missingString); }));
 
     const unsigned allocations = allocateCalls;
