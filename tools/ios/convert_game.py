@@ -85,7 +85,7 @@ RX_HEADERS = REPO / "core" / "recompiler" / "include"
 LEVELS = {"-O0": "-O0", "-O1": "-O0", "-O2": "-O1", "-O3": "-O2"}
 JOURNAL = "compile-journal.jsonl"
 SUMMARY = "compile-summary.txt"
-DEFAULT_LABELS = 2000
+DEFAULT_LABELS = 0
 OUTCOME = {"ok": "", "cached": " (unchanged)", "failed": " (failed)", "timeout": " (timed out)", "error": " (error)"}
 UNKNOWN = object()
 FUNCTION = re.compile(rb"^(?:static\s+|inline\s+)*void\s+\w+\(")
@@ -409,7 +409,7 @@ def package(player, library, out, name, title=None):
     return target
 
 
-def main():
+def build_parser():
     parser = argparse.ArgumentParser(description="Convert a decrypted PS5 game into a library for the RecompileX iOS player, and package it with the player.")
     parser.add_argument("--game", required=True, type=pathlib.Path, help="the game's folder, holding eboot.bin (and sce_sys/param.json for its title ID)")
     parser.add_argument("--libs", required=True, type=pathlib.Path, help="the unzipped ios-libs artifact")
@@ -418,10 +418,14 @@ def main():
     parser.add_argument("--parts", type=int, default=0, help="translation parts (default: four per job, at least 32)")
     parser.add_argument("--player", type=pathlib.Path, help="a RecompileX player IPA you made before, to add this game to its library (default: the artifact's RxPlayer-unsigned.ipa)")
     parser.add_argument("--compile-o0-above", type=int, default=0, metavar="BYTES", help="compile translation units larger than BYTES one optimization level lower (-O1 becomes -O0) (default: 0, every file keeps its level)")
-    parser.add_argument("--compile-o0-labels-above", type=int, default=DEFAULT_LABELS, metavar="CASES", help=f"compile translation units holding a function with more than CASES case labels at -O0 (default: {DEFAULT_LABELS}; 0 keeps the level for every file)")
+    parser.add_argument("--compile-o0-labels-above", type=int, default=DEFAULT_LABELS, metavar="CASES", help=f"compile translation units holding a function with more than CASES case labels at -O0 (default: {DEFAULT_LABELS}, off; pass a threshold such as 1679 for a game whose largest functions do not finish at their level)")
     parser.add_argument("--compile-budget-mb", type=int, default=512, metavar="MiB", help="memory one compile job may take; jobs = min(--jobs, cpus, available memory / budget) (default: 512; 0 applies no memory limit)")
     parser.add_argument("--compile-timeout", type=float, default=0, metavar="SECONDS", help="kill a compile job that runs longer than SECONDS and count it as a failure (default: 0, no limit)")
-    args = parser.parse_args()
+    return parser
+
+
+def main():
+    args = build_parser().parse_args()
     game, out = args.game.resolve(), args.out.resolve()
     work = out / "work"
     eboot = game / "eboot.bin"

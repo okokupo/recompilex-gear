@@ -219,6 +219,9 @@ with tempfile.TemporaryDirectory(prefix="recompilex-convert-compile-test-") as t
     help_text = subprocess.run([sys.executable, root / "tools/ios/convert_game.py", "--help"], capture_output=True, text=True)
     assert help_text.returncode == 0 and all(option in help_text.stdout for option in ("--jobs", "--parts", "--player", "--compile-o0-above", "--compile-o0-labels-above", "--compile-budget-mb", "--compile-timeout"))
     flat = " ".join(help_text.stdout.split())
-    assert "--compile-o0-above BYTES" in flat and "(default: 0, every file keeps its level)" in flat and f"(default: {convert_game.DEFAULT_LABELS}; 0 keeps the level for every file)" in flat, flat
+    assert "--compile-o0-above BYTES" in flat and "(default: 0, every file keeps its level)" in flat and f"(default: {convert_game.DEFAULT_LABELS}, off;" in flat, flat
+    assert convert_game.DEFAULT_LABELS == 0 and convert_game.compile_all.__defaults__[-1] == 0, "the case-label rule must stay off by default: a game converted before it existed keeps every optimization level"
+    parser_defaults = convert_game.build_parser().parse_args(["--game", "game", "--libs", "libs", "--out", "out"])
+    assert parser_defaults.compile_o0_labels_above == 0 and parser_defaults.compile_o0_above == 0, (parser_defaults.compile_o0_labels_above, parser_defaults.compile_o0_above)
 
-print("convert_game compile: a failure keeps the other files compiling, every file lands in the journal with its level and case labels, jobs follow the memory, large files start first, timeouts are killed, hashing streams, errors reach stderr at once, old stamps still match; the size rule is off by default and the case-label rule picks the lower level")
+print("convert_game compile: a failure keeps the other files compiling, every file lands in the journal with its level and case labels, jobs follow the memory, large files start first, timeouts are killed, hashing streams, errors reach stderr at once, old stamps still match; the size rule and the case-label rule are off by default and the case-label rule picks the lower level when a threshold is passed")
