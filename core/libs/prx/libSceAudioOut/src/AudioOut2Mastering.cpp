@@ -90,16 +90,16 @@ int APS5_VABI sceAudioOutMasteringTerm(void) {
 }
 
 int APS5_VABI sceAudioOutMasteringGetState(AudioOut2MasteringStatesHeader* state) {
-    if (state == nullptr) APS5_INVALID_ARG_EX;
+    if (state == nullptr) return SCE_AUDIO_OUT2_ERROR_INVALID_POINTER;
     std::uint32_t id = 0;
-    if (!ReadMasteringId(state, id)) APS5_INVALID_ARG_EX;
+    if (!ReadMasteringId(state, id)) return SCE_AUDIO_OUT2_ERROR_INVALID_POINTER;
     if (id != AUDIO_OUT_MASTERING_STATES_ID_DEFAULT) return SCE_AUDIO_OUT_ERROR_MASTERING_INVALID_STATES_ID;
     if (!g_legacyMasteringInitialized.load()) return SCE_AUDIO_OUT_ERROR_MASTERING_NOT_INITIALIZED;
     if (!ClearMasteringMeter(state, AUDIO_OUT_MASTERING_COMPRESSOR_INPUT_RMS_OFFSET, 96) ||
         !ClearMasteringMeter(state, AUDIO_OUT_MASTERING_COMPRESSOR_GAIN_OFFSET, 96) ||
         !ClearMasteringMeter(state, AUDIO_OUT_MASTERING_LIMITER_INPUT_PEAK_OFFSET, 32) ||
         !ClearMasteringMeter(state, AUDIO_OUT_MASTERING_LIMITER_OUTPUT_PEAK_OFFSET, 32) ||
-        !ClearMasteringMeter(state, AUDIO_OUT_MASTERING_LIMITER_GAIN_PEAK_OFFSET, 32)) APS5_INVALID_ARG_EX;
+        !ClearMasteringMeter(state, AUDIO_OUT_MASTERING_LIMITER_GAIN_PEAK_OFFSET, 32)) return SCE_AUDIO_OUT2_ERROR_INVALID_POINTER;
     static std::atomic<std::uint64_t> queries{0};
     if (const auto occurrence = AudioOutTraceOccurrence(queries))
         std::fprintf(stderr, "[audioout] MasteringGetState: compressor and limiter meters zeroed; there is no mastering stage to measure (query %llu)\n", static_cast<unsigned long long>(occurrence));
@@ -107,10 +107,10 @@ int APS5_VABI sceAudioOutMasteringGetState(AudioOut2MasteringStatesHeader* state
 }
 
 int APS5_VABI sceAudioOutMasteringSetParam(const AudioOut2MasteringParamsHeader* param, uint32_t flags) {
-    if (param == nullptr) APS5_INVALID_ARG_EX;
+    if (param == nullptr) return SCE_AUDIO_OUT2_ERROR_INVALID_POINTER;
     if (flags != 0) NotImplemented_nid_no_patch(__func__);
     std::uint32_t id = 0;
-    if (!ReadMasteringId(param, id)) APS5_INVALID_ARG_EX;
+    if (!ReadMasteringId(param, id)) return SCE_AUDIO_OUT2_ERROR_INVALID_POINTER;
     if (id != AUDIO_OUT_MASTERING_PARAMS_ID_DEFAULT) NotImplemented_nid_no_patch(__func__);
     static std::atomic<std::uint64_t> calls{0};
     if (const auto occurrence = AudioOutTraceOccurrence(calls))
