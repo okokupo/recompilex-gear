@@ -143,6 +143,93 @@ Image MakeImage(bool indirect, std::uint64_t blobBytes) {
     return image;
 }
 
+Image MakeForcedCutImage() {
+    std::vector<std::uint8_t> code;
+    const auto address = [&code]() { return Code + code.size(); };
+    code.push_back(0xE8);
+    Append(code, 0, 4);
+    const std::size_t workerCall = code.size() - 5;
+    code.push_back(0xE8);
+    Append(code, 0, 4);
+    const std::size_t entryCall = code.size() - 5;
+    code.push_back(0xC3);
+    code.resize(0x20, 0xCC);
+    Image image;
+    image.worker = address();
+    constexpr std::uint64_t BodyBytes = 70 * 1024;
+    code.resize(code.size() + BodyBytes, 0x90);
+    code.push_back(0xE9);
+    Append(code, image.worker - (address() + 4), 4);
+    image.end = address();
+    code.resize(code.size() + 0x10, 0xCC);
+    image.blob = address();
+    code.resize(code.size() + OversizedFunctionBytes + 0x1000, 0x00);
+    image.helper = address();
+    code.insert(code.end(), {0x48, 0xFF, 0xC0, 0xC3});
+    Store(code, workerCall + 1, image.worker - (Code + workerCall + 5), 4);
+    Store(code, entryCall + 1, image.helper - (Code + entryCall + 5), 4);
+
+    auto& file = image.file;
+    file.assign(0x1000, 0);
+    const std::uint8_t ident[16] = {0x7F, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    std::copy(ident, ident + 16, file.begin());
+    Store(file, 16, 2, 2);
+    Store(file, 18, 62, 2);
+    Store(file, 20, 1, 4);
+    Store(file, 24, Code, 8);
+    Store(file, 32, 64, 8);
+    Store(file, 52, 64, 2);
+    Store(file, 54, 56, 2);
+    Store(file, 56, 1, 2);
+    Store(file, 58, 64, 2);
+    Store(file, 60, 5, 2);
+    Store(file, 62, 4, 2);
+    Store(file, 64, 1, 4);
+    Store(file, 68, 5, 4);
+    Store(file, 80, Base, 8);
+    Store(file, 88, Base, 8);
+    Store(file, 96, 0x1000 + code.size(), 8);
+    Store(file, 104, 0x1000 + code.size(), 8);
+    Store(file, 112, 0x1000, 8);
+    file.insert(file.end(), code.begin(), code.end());
+    const std::uint64_t symbolTable = file.size();
+    file.resize(file.size() + 48, 0);
+    Store(file, symbolTable + 24, 1, 4);
+    file[symbolTable + 24 + 4] = 0x12;
+    Store(file, symbolTable + 24 + 6, 1, 2);
+    Store(file, symbolTable + 32, Code, 8);
+    Store(file, symbolTable + 40, EntryBytes, 8);
+    const std::uint64_t strings = file.size();
+    const std::string names = std::string("\0rx_entry\0", sizeof("\0rx_entry\0") - 1);
+    file.insert(file.end(), names.begin(), names.end());
+    const std::uint64_t sectionNames = file.size();
+    const std::string sections = std::string("\0.text\0.symtab\0.strtab\0.shstrtab\0", sizeof("\0.text\0.symtab\0.strtab\0.shstrtab\0") - 1);
+    file.insert(file.end(), sections.begin(), sections.end());
+    file.resize((file.size() + 7) & ~std::uint64_t{7}, 0);
+    const std::uint64_t headers = file.size();
+    file.resize(file.size() + 5 * 64, 0);
+    Store(file, headers + 64 + 4, 1, 4);
+    Store(file, headers + 64 + 8, 6, 8);
+    Store(file, headers + 64 + 16, Code, 8);
+    Store(file, headers + 64 + 24, 0x1000, 8);
+    Store(file, headers + 64 + 32, code.size(), 8);
+    Store(file, headers + 64 + 48, 16, 8);
+    Store(file, headers + 128 + 4, 2, 4);
+    Store(file, headers + 128 + 24, symbolTable, 8);
+    Store(file, headers + 128 + 32, 48, 8);
+    Store(file, headers + 128 + 40, 3, 4);
+    Store(file, headers + 128 + 44, 1, 4);
+    Store(file, headers + 128 + 56, 24, 8);
+    Store(file, headers + 192 + 4, 3, 4);
+    Store(file, headers + 192 + 24, strings, 8);
+    Store(file, headers + 192 + 32, names.size(), 8);
+    Store(file, headers + 256 + 4, 3, 4);
+    Store(file, headers + 256 + 24, sectionNames, 8);
+    Store(file, headers + 256 + 32, sections.size(), 8);
+    Store(file, 40, headers, 8);
+    return image;
+}
+
 struct TemporaryFile {
     explicit TemporaryFile(const Image& image) : path(std::filesystem::temp_directory_path() / "rx_function_discovery_test.elf") {
         std::ofstream stream(path, std::ios::binary | std::ios::trunc);
@@ -196,6 +283,23 @@ void CheckSplit(bool indirect, std::uint64_t blobBytes, std::size_t expectedFunc
     }
 }
 
+void CheckForcedCut() {
+    const auto image = MakeForcedCutImage();
+    const auto loaded = Load(image);
+    const auto functions = rx::DiscoverFunctions(loaded, loaded.Functions());
+    Check(functions.size() == 4, "unexpected function count " + std::to_string(functions.size()));
+    std::uint64_t covered = 0;
+    for (const auto& symbol : functions) {
+        Check(symbol.size <= (1ull << 16), "a piece exceeds 64 KiB: " + std::to_string(symbol.size));
+        Check(symbol.address > image.blob || image.blob >= symbol.address + symbol.size, "the data blob was merged into a function");
+        covered += symbol.size;
+    }
+    Check(FunctionAt(functions, image.worker) != nullptr, "the loop function is missing");
+    Check(FunctionAt(functions, image.helper) != nullptr, "the helper function is missing");
+    Check(covered == EntryBytes + 70 * 1024 + 5 + 4, "unexpected coverage " + std::to_string(covered));
+    Check(FunctionAt(functions, image.worker)->size == (1ull << 16), "the loop function was not cut at 64 KiB: " + std::to_string(FunctionAt(functions, image.worker)->size) + " " + std::to_string(functions[1].address - image.worker) + "+" + std::to_string(functions[1].size) + " " + std::to_string(functions[2].address - image.worker) + "+" + std::to_string(functions[2].size));
+}
+
 void CheckUnchanged() {
     const auto image = MakeImage(false, 16);
     const auto loaded = Load(image);
@@ -214,6 +318,7 @@ int main() {
         CheckSplit(false, OversizedFunctionBytes + 0x1000, 3);
         CheckSplit(true, OversizedFunctionBytes + 0x1000, 3);
         CheckUnchanged();
+        CheckForcedCut();
         std::printf("rx_function_discovery_test: ok\n");
         return 0;
     } catch (const std::exception& error) {

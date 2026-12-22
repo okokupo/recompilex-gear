@@ -4,9 +4,15 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
+#include <csignal>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <format>
+#include <fstream>
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -15,6 +21,12 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+
+#if defined(_WIN32)
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace rx {
 namespace {
@@ -1909,6 +1921,134 @@ constexpr std::uint64_t OversizedFunctionBytes = 1ull << 20;
 constexpr std::uint64_t MaximumPieceBytes = 1ull << 16;
 constexpr std::size_t DiscoveryRounds = 16;
 
+namespace {
+
+constexpr std::size_t StatisticsTableBytes = 1u << 15;
+char statisticsTables[2][StatisticsTableBytes];
+volatile std::sig_atomic_t statisticsLengths[2] = {0, 0};
+volatile std::sig_atomic_t statisticsCurrent = 0;
+
+enum class FunctionSource { Table, Call, Pointer, Piece };
+
+const char* SourceName(FunctionSource source) {
+    switch (source) {
+    case FunctionSource::Table: return "unwind-table";
+    case FunctionSource::Call: return "call-target";
+    case FunctionSource::Pointer: return "data-pointer";
+    default: return "piece";
+    }
+}
+
+bool StatisticsEnabled() {
+    static const bool enabled = std::getenv("RX_STATS") != nullptr;
+    return enabled;
+}
+
+std::uint64_t StatisticsClock() {
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+void StatisticsWrite(const char* data, std::size_t size) {
+#if defined(_WIN32)
+    static_cast<void>(_write(2, data, static_cast<unsigned>(size)));
+#else
+    static_cast<void>(::write(2, data, size));
+#endif
+}
+
+extern "C" void StatisticsSignal(int) {
+    const int index = statisticsCurrent;
+    const auto length = statisticsLengths[index];
+    if (length > 0) StatisticsWrite(statisticsTables[index], static_cast<std::size_t>(length));
+    std::_Exit(130);
+}
+
+void StatisticsArm() {
+    static const bool armed = [] {
+        if (StatisticsEnabled()) {
+            std::signal(SIGINT, StatisticsSignal);
+            std::signal(SIGTERM, StatisticsSignal);
+        }
+        return true;
+    }();
+    static_cast<void>(armed);
+}
+
+void StatisticsLine(const std::string& line) {
+    if (!StatisticsEnabled()) return;
+    std::fputs(line.c_str(), stderr);
+    std::fflush(stderr);
+}
+
+void StatisticsTable(const std::string& text) {
+    if (!StatisticsEnabled()) return;
+    const int next = 1 - statisticsCurrent;
+    const std::size_t length = std::min(text.size(), StatisticsTableBytes);
+    std::memcpy(statisticsTables[next], text.data(), length);
+    statisticsLengths[next] = static_cast<std::sig_atomic_t>(length);
+    statisticsCurrent = next;
+}
+
+std::map<std::uint64_t, FunctionSource>& StatisticsSources() {
+    static std::map<std::uint64_t, FunctionSource> sources;
+    return sources;
+}
+
+struct FunctionShape {
+    std::uint64_t bytes = 0;
+    std::uint64_t largest = 0;
+    std::uint64_t largestAddress = 0;
+    std::size_t overOneMebibyte = 0;
+    std::size_t overMaximumPiece = 0;
+};
+
+std::size_t DecodedCount(const std::vector<std::uint8_t>& lengths) {
+    return static_cast<std::size_t>(std::count_if(lengths.begin(), lengths.end(), [](std::uint8_t length) { return length != 0; }));
+}
+
+FunctionShape Shape(const std::vector<ImageSymbol>& functions) {
+    FunctionShape shape;
+    for (const auto& function : functions) {
+        shape.bytes += function.size;
+        if (function.size > shape.largest) {
+            shape.largest = function.size;
+            shape.largestAddress = function.address;
+        }
+        if (function.size > OversizedFunctionBytes) ++shape.overOneMebibyte;
+        if (function.size > MaximumPieceBytes) ++shape.overMaximumPiece;
+    }
+    return shape;
+}
+
+std::string StatisticsTop(const std::vector<ImageSymbol>& functions, std::size_t limit) {
+    std::vector<const ImageSymbol*> ordered;
+    ordered.reserve(functions.size());
+    for (const auto& function : functions) ordered.push_back(&function);
+    std::sort(ordered.begin(), ordered.end(), [](const ImageSymbol* left, const ImageSymbol* right) {
+        if (left->size != right->size) return left->size > right->size;
+        return left->address < right->address;
+    });
+    const auto& sources = StatisticsSources();
+    std::string text;
+    for (std::size_t index = 0; index < ordered.size() && index < limit; ++index) {
+        const auto source = sources.find(ordered[index]->address);
+        text += std::format("  {:>3} 0x{:x} bytes={} source={} name={}\n", index + 1, ordered[index]->address, ordered[index]->size,
+                            source == sources.end() ? "piece" : SourceName(source->second), ordered[index]->name);
+    }
+    return text;
+}
+
+std::string StatisticsSnapshot(const std::vector<ImageSymbol>& functions, const char* stage, std::size_t round, std::uint64_t elapsed) {
+    const auto shape = Shape(functions);
+    std::string text = std::format("--- rx-stats {} round={} functions={} bytes={} largest=0x{:x}@0x{:x} over1MiB={} over64KiB={} elapsed_ms={} ---\n", stage, round,
+                                  functions.size(), shape.bytes, shape.largest, shape.largestAddress, shape.overOneMebibyte, shape.overMaximumPiece, elapsed);
+    text += "  rank address bytes source name\n";
+    text += StatisticsTop(functions, 20);
+    return text;
+}
+
+}
+
 bool DirectTarget(const ZydisDecodedInstruction& instruction, const ZydisDecodedOperand& operand, std::uint64_t address, std::uint64_t& target) {
     const auto category = instruction.meta.category;
     if (operand.type != ZYDIS_OPERAND_TYPE_IMMEDIATE) return false;
@@ -1928,91 +2068,173 @@ bool IsBoundary(const ZydisDecodedInstruction& instruction) {
     return instruction.mnemonic == ZYDIS_MNEMONIC_UD2 || instruction.mnemonic == ZYDIS_MNEMONIC_HLT || instruction.mnemonic == ZYDIS_MNEMONIC_INT3;
 }
 
-std::vector<ImageSymbol> SplitOversized(const ElfImage& image, const ImageSymbol& function, ZydisDecoder& decoder) {
+std::vector<ImageSymbol> SplitOversized(const ElfImage& image, const ImageSymbol& function, ZydisDecoder& decoder, const std::set<std::uint64_t>& seeds) {
+    const auto started = StatisticsClock();
     const std::uint64_t begin = function.address;
     const std::uint64_t end = function.address + function.size;
-    std::map<std::uint64_t, std::uint8_t> lengths;
-    std::map<std::uint64_t, std::uint64_t> branches;
+    std::vector<std::uint8_t> lengths(static_cast<std::size_t>(function.size), 0);
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> branches;
     std::set<std::uint64_t> knownRoots{begin};
     std::vector<std::uint64_t> roots{begin};
+    std::size_t seedRoots = 0;
+    const auto isStub = [&](std::uint64_t address) { return IsStub(decoder, image.Bytes(address, ZYDIS_MAX_INSTRUCTION_LENGTH)); };
+    for (auto seed = seeds.lower_bound(begin); seed != seeds.end() && *seed < end; ++seed) {
+        const auto head = image.Bytes(*seed, ZYDIS_MAX_INSTRUCTION_LENGTH);
+        ZydisDecodedInstruction instruction;
+        ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT]{};
+        if (knownRoots.contains(*seed) || head.empty() || head[0] == 0xCC || isStub(*seed)) continue;
+        if (ZYAN_FAILED(ZydisDecoderDecodeFull(&decoder, head.data(), static_cast<ZyanUSize>(head.size()), &instruction, operands))) continue;
+        knownRoots.insert(*seed);
+        roots.push_back(*seed);
+        ++seedRoots;
+    }
+    const auto decodedAt = [&](std::uint64_t address) { return lengths[static_cast<std::size_t>(address - begin)] != 0; };
+    std::size_t walkRoots = 0;
     while (!roots.empty()) {
         const std::uint64_t root = roots.back();
         roots.pop_back();
+        ++walkRoots;
         std::vector<std::pair<std::uint64_t, bool>> work{{root, false}};
         while (!work.empty()) {
-            const std::uint64_t address = work.back().first;
-            const bool linear = work.back().second;
+            const auto [address, linear] = work.back();
             work.pop_back();
-            if (address < begin || address >= end || lengths.contains(address)) continue;
+            if (address < begin || address >= end || decodedAt(address)) continue;
             if (linear && knownRoots.contains(address)) continue;
             const auto bytes = image.Bytes(address, end - address);
             ZydisDecodedInstruction instruction;
             ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT]{};
             if (bytes.empty() || ZYAN_FAILED(ZydisDecoderDecodeFull(&decoder, bytes.data(), static_cast<ZyanUSize>(bytes.size()), &instruction, operands))) continue;
-            lengths.emplace(address, static_cast<std::uint8_t>(instruction.length));
+            lengths[static_cast<std::size_t>(address - begin)] = static_cast<std::uint8_t>(instruction.length);
             std::uint64_t target = 0;
             const auto category = instruction.meta.category;
             const bool direct = DirectTarget(instruction, operands[0], address, target);
             const std::uint64_t next = address + instruction.length;
             if (category == ZYDIS_CATEGORY_COND_BR) {
                 if (direct) {
-                    branches.emplace(address, target);
+                    branches.emplace_back(address, target);
                     work.emplace_back(target, false);
                 }
                 work.emplace_back(next, linear);
             } else if (category == ZYDIS_CATEGORY_UNCOND_BR) {
                 if (direct) {
-                    branches.emplace(address, target);
+                    branches.emplace_back(address, target);
                     work.emplace_back(target, false);
                 }
                 if (!direct || linear) work.emplace_back(next, true);
             } else if (category == ZYDIS_CATEGORY_CALL) {
                 work.emplace_back(next, linear);
-                if (direct && target > begin && target < end && knownRoots.insert(target).second &&
-                    !IsStub(decoder, image.Bytes(target, ZYDIS_MAX_INSTRUCTION_LENGTH))) roots.push_back(target);
+                if (direct && target > begin && target < end && !knownRoots.contains(target) && !isStub(target)) {
+                    knownRoots.insert(target);
+                    roots.push_back(target);
+                }
             } else if (IsBoundary(instruction)) {
-                if (linear && instruction.meta.category == ZYDIS_CATEGORY_RET) work.emplace_back(next, linear);
+                if (linear && category == ZYDIS_CATEGORY_RET) work.emplace_back(next, linear);
             } else {
                 work.emplace_back(next, linear);
             }
         }
     }
+    std::sort(branches.begin(), branches.end());
     std::vector<std::pair<std::uint64_t, std::uint64_t>> runs;
     std::uint64_t runBegin = 0;
     std::uint64_t runEnd = 0;
-    for (const auto& [address, length] : lengths) {
+    for (std::uint64_t offset = 0; offset < function.size;) {
+        const auto length = lengths[static_cast<std::size_t>(offset)];
+        if (length == 0) {
+            ++offset;
+            continue;
+        }
+        const std::uint64_t address = begin + offset;
         if (address != runEnd || knownRoots.contains(address)) {
             if (runEnd > runBegin) runs.emplace_back(runBegin, runEnd);
             runBegin = address;
         }
         runEnd = address + length;
+        offset += length;
     }
     if (runEnd > runBegin) runs.emplace_back(runBegin, runEnd);
     std::vector<ImageSymbol> pieces;
+    std::size_t forced = 0;
+    std::size_t targetCuts = 0;
     const auto emit = [&](std::uint64_t pieceBegin, std::uint64_t pieceEnd) {
         char name[32];
         std::snprintf(name, sizeof(name), "sub_%llx", static_cast<unsigned long long>(pieceBegin));
         pieces.push_back({name, pieceBegin, pieceEnd - pieceBegin});
     };
+    const auto nextBoundary = [&](std::uint64_t address, std::uint64_t limit) {
+        for (std::uint64_t offset = address - begin; offset < limit - begin; ++offset) {
+            if (lengths[static_cast<std::size_t>(offset)] != 0) return begin + offset;
+        }
+        return std::uint64_t{0};
+    };
     for (const auto& [pieceBegin, pieceEnd] : runs) {
-        std::uint64_t start = pieceBegin;
-        while (pieceEnd - start > MaximumPieceBytes) {
-            std::uint64_t cut = 0;
-            for (auto candidate = lengths.lower_bound(start + MaximumPieceBytes); candidate != lengths.end() && candidate->first < pieceEnd; ++candidate) {
-                bool safe = true;
-                for (const auto& [from, to] : branches) {
-                    if (from < start || from >= pieceEnd || to == candidate->first) continue;
-                    if ((from < candidate->first) != (to < candidate->first)) {
-                        safe = false;
-                        break;
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> runBranches;
+        for (auto it = std::lower_bound(branches.begin(), branches.end(), std::pair<std::uint64_t, std::uint64_t>{pieceBegin, 0});
+             it != branches.end() && it->first < pieceEnd; ++it) {
+            if (it->second > pieceBegin && it->second < pieceEnd) runBranches.emplace_back(it->first, it->second);
+        }
+        std::set<std::uint64_t> cuts;
+        std::size_t iteration = 0;
+        for (; iteration < 64; ++iteration) {
+            std::vector<std::pair<std::uint64_t, std::uint64_t>> blockers;
+            for (const auto& [from, to] : runBranches) {
+                if (!cuts.contains(to)) blockers.emplace_back(std::min(from, to), std::max(from, to));
+            }
+            std::sort(blockers.begin(), blockers.end());
+            bool changed = false;
+            std::uint64_t start = pieceBegin;
+            auto cut = cuts.begin();
+            for (;;) {
+                const std::uint64_t stop = cut == cuts.end() ? pieceEnd : *cut;
+                if (stop - start > MaximumPieceBytes + ZYDIS_MAX_INSTRUCTION_LENGTH) {
+                    std::size_t index = 0;
+                    std::uint64_t blockEnd = 0;
+                    std::uint64_t chosen = 0;
+                    const std::uint64_t limit = start + MaximumPieceBytes + 1;
+                    for (std::uint64_t candidate = nextBoundary(start + MaximumPieceBytes / 2, limit); candidate != 0; candidate = nextBoundary(candidate + 1, limit)) {
+                        while (index < blockers.size() && blockers[index].first < candidate) {
+                            blockEnd = std::max(blockEnd, blockers[index].second);
+                            ++index;
+                        }
+                        if (candidate > blockEnd) chosen = candidate;
                     }
+                    if (chosen == 0) {
+                        for (std::uint64_t offset = start + MaximumPieceBytes - begin; offset > start - begin; --offset) {
+                            if (lengths[static_cast<std::size_t>(offset)] != 0) {
+                                chosen = begin + offset;
+                                break;
+                            }
+                        }
+                        ++forced;
+                    }
+                    const auto inserted = cuts.insert(chosen).first;
+                    changed = true;
+                    start = chosen;
+                    cut = std::next(inserted);
+                    continue;
                 }
-                if (safe) {
-                    cut = candidate->first;
-                    break;
+                if (cut == cuts.end()) break;
+                start = *cut;
+                ++cut;
+            }
+            if (changed) continue;
+            for (const auto& [from, to] : runBranches) {
+                const auto crossing = cuts.upper_bound(std::min(from, to));
+                if (crossing != cuts.end() && *crossing <= std::max(from, to) && !cuts.contains(to)) {
+                    cuts.insert(to);
+                    ++targetCuts;
+                    changed = true;
                 }
             }
-            if (cut == 0) break;
+            if (!changed) break;
+        }
+        if (iteration == 64) {
+            for (const auto& [from, to] : runBranches) {
+                if (cuts.insert(to).second) ++targetCuts;
+            }
+        }
+        std::uint64_t start = pieceBegin;
+        for (const auto cut : cuts) {
             emit(start, cut);
             start = cut;
         }
@@ -2020,17 +2242,56 @@ std::vector<ImageSymbol> SplitOversized(const ElfImage& image, const ImageSymbol
     }
     if (pieces.size() == 1 && pieces.front().size == function.size) return {function};
     if (!pieces.empty() && pieces.front().address == function.address) pieces.front().name = function.name;
+    if (StatisticsEnabled()) {
+        std::uint64_t covered = 0;
+        std::uint64_t largestPiece = 0;
+        std::uint64_t largestRun = 0;
+        std::size_t uncut = 0;
+        for (const auto& [runStart, runStop] : runs) largestRun = std::max(largestRun, runStop - runStart);
+        for (const auto& piece : pieces) {
+            covered += piece.size;
+            largestPiece = std::max(largestPiece, piece.size);
+            if (piece.size > MaximumPieceBytes) ++uncut;
+        }
+        StatisticsLine(std::format("rx-stats: split F=0x{:x} range=[0x{:x},0x{:x}) bytes={} seeds={} seed_roots={} walk_roots={} decoded={} branches={} runs={} max_run_bytes={} pieces={} covered_bytes={} max_piece_bytes={} over64KiB={} forced_cuts={} target_cuts={} elapsed_ms={}\n",
+                                    begin, begin, end, function.size, std::distance(seeds.lower_bound(begin), seeds.lower_bound(end)), seedRoots, walkRoots, DecodedCount(lengths), branches.size(),
+                                    runs.size(), largestRun, pieces.size(), covered, largestPiece, uncut, forced, targetCuts, StatisticsClock() - started));
+        auto offset = std::uint64_t{0};
+        for (const auto& piece : pieces) {
+            std::size_t count = 0;
+            while (offset < piece.address - begin) offset += lengths[static_cast<std::size_t>(offset)] != 0 ? lengths[static_cast<std::size_t>(offset)] : 1;
+            for (auto it = offset; it < piece.address - begin + piece.size;) {
+                const auto length = lengths[static_cast<std::size_t>(it)];
+                ++count;
+                it += length != 0 ? length : 1;
+            }
+            StatisticsLine(std::format("rx-stats: piece F=0x{:x} range=[0x{:x},0x{:x}) bytes={} instr={}\n", piece.address, piece.address, piece.address + piece.size, piece.size, count));
+        }
+    }
     return pieces;
 }
 
 std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<ImageSymbol> functions) {
+    const auto started = StatisticsClock();
+    const bool stats = StatisticsEnabled();
+    StatisticsArm();
+    auto& sources = StatisticsSources();
+    sources.clear();
     std::sort(functions.begin(), functions.end(), [](const ImageSymbol& left, const ImageSymbol& right) { return left.address < right.address; });
-    const auto covered = [&](std::uint64_t address) {
+    if (stats) {
+        for (const auto& function : functions) sources[function.address] = FunctionSource::Table;
+        const auto shape = Shape(functions);
+        StatisticsLine(std::format("rx-stats: discover start functions={} bytes={} largest=0x{:x}@0x{:x} over1MiB={} over64KiB={}\n", functions.size(), shape.bytes,
+                                   shape.largest, shape.largestAddress, shape.overOneMebibyte, shape.overMaximumPiece));
+    }
+    const auto covering = [&](std::uint64_t address) -> const ImageSymbol* {
         auto next = std::upper_bound(functions.begin(), functions.end(), address, [](std::uint64_t value, const ImageSymbol& symbol) { return value < symbol.address; });
-        if (next == functions.begin()) return false;
+        if (next == functions.begin()) return nullptr;
         --next;
-        return address >= next->address && address - next->address < std::max<std::uint64_t>(next->size, 1);
+        if (address < next->address || address - next->address >= std::max<std::uint64_t>(next->size, 1)) return nullptr;
+        return &*next;
     };
+    const auto covered = [&](std::uint64_t address) { return covering(address) != nullptr; };
     const auto segmentEnd = [&](std::uint64_t address) {
         for (const auto& segment : image.Segments()) {
             if (segment.executable && address >= segment.address && address - segment.address < segment.size) return segment.address + segment.size;
@@ -2040,9 +2301,12 @@ std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<Im
     ZydisDecoder decoder;
     ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
     std::vector<ImageSymbol> pending = functions;
+    std::set<std::uint64_t> seeds;
     for (std::size_t round = 0;; ++round) {
+        std::size_t pass = 0;
         while (!pending.empty()) {
             std::vector<std::uint64_t> found;
+            const std::size_t scanned = pending.size();
             for (const auto& function : pending) {
                 const auto bytes = image.Bytes(function.address, function.size);
                 ZydisDecodedInstruction instruction;
@@ -2056,7 +2320,11 @@ std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<Im
                     if (!transfer || operands[0].type != ZYDIS_OPERAND_TYPE_IMMEDIATE) continue;
                     std::uint64_t target = 0;
                     if (ZYAN_FAILED(ZydisCalcAbsoluteAddress(&instruction, &operands[0], address, &target))) continue;
-                    if (segmentEnd(target) == 0 || covered(target)) continue;
+                    if (segmentEnd(target) == 0) continue;
+                    if (const auto* owner = covering(target)) {
+                        if (owner->size > OversizedFunctionBytes && instruction.meta.category == ZYDIS_CATEGORY_CALL) seeds.insert(target);
+                        continue;
+                    }
                     const auto head = image.Bytes(target, std::min<std::uint64_t>(ZYDIS_MAX_INSTRUCTION_LENGTH, segmentEnd(target) - target));
                     ZydisDecodedInstruction first;
                     ZydisDecodedOperand firstOperands[ZYDIS_MAX_OPERAND_COUNT];
@@ -2077,7 +2345,15 @@ std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<Im
                 std::snprintf(name, sizeof(name), "sub_%llx", static_cast<unsigned long long>(start));
                 const ImageSymbol symbol{name, start, end - start};
                 functions.insert(next, symbol);
+                if (stats) sources[start] = FunctionSource::Call;
                 pending.push_back(symbol);
+            }
+            if (stats) {
+                const auto shape = Shape(functions);
+                StatisticsLine(std::format("rx-stats: discover round={} pass={} scanned={} added={} functions={} bytes={} largest=0x{:x}@0x{:x} over1MiB={} over64KiB={} seeds={} elapsed_ms={}\n",
+                                           round, pass, scanned, found.size(), functions.size(), shape.bytes, shape.largest, shape.largestAddress, shape.overOneMebibyte,
+                                           shape.overMaximumPiece, seeds.size(), StatisticsClock() - started));
+                ++pass;
             }
         }
         if (round == DiscoveryRounds) break;
@@ -2089,36 +2365,199 @@ std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<Im
                 split.push_back(function);
                 continue;
             }
-            auto pieces = SplitOversized(image, function, decoder);
+            auto pieces = SplitOversized(image, function, decoder, seeds);
             if (pieces.size() == 1 && pieces.front().size == function.size) {
                 split.push_back(function);
                 continue;
             }
             changed = true;
             split.insert(split.end(), std::make_move_iterator(pieces.begin()), std::make_move_iterator(pieces.end()));
+            if (stats) {
+                for (const auto& piece : pieces) sources[piece.address] = piece.address == function.address ? sources[function.address] : FunctionSource::Piece;
+            }
         }
+        seeds.clear();
         if (!changed) break;
         functions = std::move(split);
         pending = functions;
     }
+    if (stats) {
+        StatisticsLine(StatisticsSnapshot(functions, "discover-done", 0, StatisticsClock() - started));
+        StatisticsTable(std::string("--- rx-stats top 20 functions (interrupted) ---\n  rank address bytes source name\n") + StatisticsTop(functions, 20));
+        for (const auto& function : functions) {
+            const auto source = sources.find(function.address);
+            StatisticsLine(std::format("rx-stats: function address=0x{:x} bytes={} source={}\n", function.address, function.size,
+                                       source == sources.end() ? "piece" : SourceName(source->second)));
+        }
+    }
     return functions;
 }
 
-SplitTranslation TranslateSplit(const ElfImage& image, const std::vector<ImageSymbol>& functions, std::size_t parts, const JumpImports& jumps) {
-    if (parts == 0) throw std::runtime_error("a split translation needs at least one part");
-    SplitTranslation output;
-    std::set<std::uint64_t> starts;
-    for (const auto& function : functions) starts.insert(function.address);
-    std::vector<std::string> definitions;
-    definitions.reserve(functions.size());
-    std::size_t total = 0;
-    for (const auto& function : functions) {
-        FunctionEmitter emitter(image, starts, function, output.report, jumps);
-        definitions.push_back(emitter.Emit(""));
-        total += definitions.back().size();
-        ++output.report.functions;
+namespace {
+
+constexpr const char* PartPreamble = "#include \"Module.hpp\"\n\nnamespace rx_guest {\n\n";
+constexpr const char* SpillName = ".rx-definitions.tmp";
+
+class DefinitionMemory {
+public:
+    std::size_t Append(std::string&& definition) {
+        const auto size = definition.size();
+        definitions_.push_back(std::move(definition));
+        return size;
+    }
+    std::size_t Count() const { return definitions_.size(); }
+    std::size_t Size(std::size_t index) const { return definitions_[index].size(); }
+    void CopyTo(std::size_t index, std::ostream& out) const { out << definitions_[index]; }
+    void Release(std::size_t index) { std::string().swap(definitions_[index]); }
+
+private:
+    std::vector<std::string> definitions_;
+};
+
+class DefinitionSpill {
+public:
+    DefinitionSpill(const std::filesystem::path& path, bool sync) : path_(path), sync_(sync), file_(std::fopen(path.string().c_str(), "wb")) {
+        if (file_ == nullptr) throw std::runtime_error("cannot write " + path.string());
+    }
+    ~DefinitionSpill() {
+        if (file_ != nullptr) std::fclose(file_);
+        std::error_code error;
+        std::filesystem::remove(path_, error);
+    }
+    std::size_t Append(const std::string& definition) {
+        offsets_.push_back(position_);
+        if (!definition.empty() && std::fwrite(definition.data(), 1, definition.size(), file_) != definition.size()) throw std::runtime_error("cannot write " + path_.string());
+        position_ += definition.size();
+        if (sync_) {
+            std::fflush(file_);
+#if defined(_WIN32)
+            static_cast<void>(_commit(_fileno(file_)));
+#else
+            static_cast<void>(fsync(fileno(file_)));
+#endif
+        }
+        return definition.size();
+    }
+    void FinishWriting() {
+        std::fclose(file_);
+        file_ = nullptr;
+        input_.rdbuf()->pubsetbuf(buffer_.data(), static_cast<std::streamsize>(buffer_.size()));
+        input_.open(path_, std::ios::binary);
+        if (!input_) throw std::runtime_error("cannot read " + path_.string());
+    }
+    std::size_t Count() const { return offsets_.size(); }
+    std::size_t Size(std::size_t index) const {
+        return static_cast<std::size_t>((index + 1 == offsets_.size() ? position_ : offsets_[index + 1]) - offsets_[index]);
+    }
+    void CopyTo(std::size_t index, std::ostream& out) {
+        std::uint64_t offset = offsets_[index];
+        std::uint64_t remaining = Size(index);
+        input_.clear();
+        input_.seekg(static_cast<std::streamoff>(offset));
+        if (!input_) throw std::runtime_error("cannot read " + path_.string());
+        while (remaining != 0) {
+            const auto chunk = static_cast<std::streamsize>(std::min<std::uint64_t>(remaining, buffer_.size()));
+            input_.read(buffer_.data(), chunk);
+            if (input_.gcount() != chunk) throw std::runtime_error("cannot read " + path_.string());
+            out.write(buffer_.data(), chunk);
+            remaining -= static_cast<std::uint64_t>(chunk);
+        }
     }
 
+private:
+    std::filesystem::path path_;
+    bool sync_ = false;
+    std::FILE* file_ = nullptr;
+    std::ifstream input_;
+    std::vector<char> buffer_ = std::vector<char>(1u << 20);
+    std::vector<std::uint64_t> offsets_;
+    std::uint64_t position_ = 0;
+};
+
+class PartMemory {
+public:
+    explicit PartMemory(std::size_t parts) : sources_(parts) {}
+    std::ostream& Stream(std::size_t index) {
+        if (!opened_.contains(index)) {
+            sources_[index] << PartPreamble;
+            opened_.insert(index);
+        }
+        return sources_[index];
+    }
+    void Close(std::size_t index) { Stream(index) << "}\n"; }
+    std::vector<TranslatedFile> Files() {
+        std::vector<TranslatedFile> files;
+        for (std::size_t index = 0; index < sources_.size(); ++index) files.push_back({PartName(index), sources_[index].str()});
+        return files;
+    }
+
+private:
+    std::vector<std::ostringstream> sources_;
+    std::set<std::size_t> opened_;
+};
+
+class PartFiles {
+public:
+    PartFiles(const std::filesystem::path& directory, std::size_t count) : directory_(directory), count_(count), parts_(count) {}
+    std::ostream& Stream(std::size_t index) {
+        auto& part = parts_[index];
+        if (!part.stream) {
+            part.buffer = std::vector<char>(1u << 20);
+            part.stream = std::make_unique<std::ofstream>();
+            part.stream->rdbuf()->pubsetbuf(part.buffer.data(), static_cast<std::streamsize>(part.buffer.size()));
+            part.path = directory_ / (PartName(index) + ".tmp");
+            part.stream->open(part.path, std::ios::binary);
+            if (!*part.stream) throw std::runtime_error("cannot write " + part.path.string());
+            *part.stream << PartPreamble;
+        }
+        return *part.stream;
+    }
+    void Close(std::size_t index) {
+        Stream(index) << "}\n";
+        auto& part = parts_[index];
+        part.stream->close();
+        if (!*part.stream) throw std::runtime_error("cannot write " + part.path.string());
+        std::filesystem::rename(part.path, directory_ / PartName(index));
+        part.stream.reset();
+        std::vector<char>().swap(part.buffer);
+    }
+
+private:
+    struct Part {
+        std::vector<char> buffer;
+        std::unique_ptr<std::ofstream> stream;
+        std::filesystem::path path;
+    };
+    std::filesystem::path directory_;
+    std::size_t count_ = 0;
+    std::vector<Part> parts_;
+};
+
+template <typename Store, typename Sink>
+void DistributeDefinitions(std::size_t parts, Store& store, Sink& sink) {
+    std::size_t total = 0;
+    for (std::size_t index = 0; index < store.Count(); ++index) total += store.Size(index);
+    std::size_t part = 0;
+    std::size_t inPart = 0;
+    std::size_t remaining = total;
+    std::size_t budget = total / parts;
+    for (std::size_t index = 0; index < store.Count(); ++index) {
+        const std::size_t size = store.Size(index);
+        if (inPart != 0 && inPart + size / 2 > budget && part + 1 < parts) {
+            sink.Close(part);
+            ++part;
+            inPart = 0;
+            budget = remaining / (parts - part);
+        }
+        store.CopyTo(index, sink.Stream(part));
+        inPart += size;
+        remaining -= size;
+        if constexpr (requires { store.Release(index); }) store.Release(index);
+    }
+    for (std::size_t index = part; index < parts; ++index) sink.Close(index);
+}
+
+void ModuleFiles(std::vector<TranslatedFile>& files, const std::vector<ImageSymbol>& functions) {
     std::ostringstream header;
     header << "#pragma once\n\n#include \"rx/Vector.hpp\"\n#include \"rx/Jumps.hpp\"\n\n";
     header << "extern \"C\" std::uint64_t rx_module_base;\n\n";
@@ -2127,34 +2566,72 @@ SplitTranslation TranslateSplit(const ElfImage& image, const std::vector<ImageSy
     for (const auto& function : functions) header << "void " << FunctionName(function.address) << "(rx::GuestContext* ctx);\n";
     header << "\n}\n";
     header << "#pragma GCC visibility pop\n";
-    output.files.push_back({"Module.hpp", header.str()});
+    files.push_back({"Module.hpp", header.str()});
 
     std::ostringstream module;
     module << "#include \"Module.hpp\"\n\n";
     module << "extern \"C\" std::uint64_t rx_module_base = 0;\n\n";
     module << LookupSource(functions, "rx_guest::");
-    output.files.push_back({"Module.cpp", module.str()});
+    files.push_back({"Module.cpp", module.str()});
+}
 
-    std::vector<std::ostringstream> sources(parts);
-    for (auto& source : sources) source << "#include \"Module.hpp\"\n\nnamespace rx_guest {\n\n";
-    std::size_t part = 0;
-    std::size_t inPart = 0;
-    std::size_t remaining = total;
-    std::size_t budget = total / parts;
-    for (auto& definition : definitions) {
-        if (inPart != 0 && inPart + definition.size() / 2 > budget && part + 1 < parts) {
-            ++part;
-            inPart = 0;
-            budget = remaining / (parts - part);
-        }
-        sources[part] << definition;
-        inPart += definition.size();
-        remaining -= definition.size();
-        std::string().swap(definition);
+void WriteFile(const std::filesystem::path& path, const std::string& source) {
+    const auto temporary = path.string() + ".tmp";
+    {
+        std::ofstream stream(temporary, std::ios::binary);
+        if (!stream || !(stream << source)) throw std::runtime_error("cannot write " + path.string());
     }
-    for (std::size_t index = 0; index < parts; ++index) {
-        sources[index] << "}\n";
-        output.files.push_back({PartName(index), sources[index].str()});
+    std::filesystem::rename(temporary, path);
+}
+
+template <typename Store>
+void EmitDefinitions(const ElfImage& image, const std::vector<ImageSymbol>& functions, const JumpImports& jumps, TranslationReport& report, Store& store) {
+    std::set<std::uint64_t> starts;
+    for (const auto& function : functions) starts.insert(function.address);
+    const auto started = StatisticsClock();
+    std::uint64_t total = 0;
+    for (const auto& function : functions) {
+        const auto instructionsBefore = report.instructions;
+        FunctionEmitter emitter(image, starts, function, report, jumps);
+        const auto size = store.Append(emitter.Emit(""));
+        total += size;
+        ++report.functions;
+        if (StatisticsEnabled()) {
+            StatisticsLine(std::format("rx-stats: translate F=0x{:x} done={}/{} instr={} bytes={} cumulative_bytes={} elapsed_ms={}\n", function.address, report.functions, functions.size(),
+                                       report.instructions - instructionsBefore, size, total, StatisticsClock() - started));
+        }
+    }
+}
+
+}
+
+SplitTranslation TranslateSplit(const ElfImage& image, const std::vector<ImageSymbol>& functions, std::size_t parts, const JumpImports& jumps) {
+    if (parts == 0) throw std::runtime_error("a split translation needs at least one part");
+    SplitTranslation output;
+    DefinitionMemory store;
+    EmitDefinitions(image, functions, jumps, output.report, store);
+    ModuleFiles(output.files, functions);
+    PartMemory sink(parts);
+    DistributeDefinitions(parts, store, sink);
+    std::vector<TranslatedFile> files = sink.Files();
+    output.files.insert(output.files.end(), std::make_move_iterator(files.begin()), std::make_move_iterator(files.end()));
+    return output;
+}
+
+SplitTranslation TranslateSplitToDirectory(const ElfImage& image, const std::vector<ImageSymbol>& functions, std::size_t parts, const JumpImports& jumps,
+                                           const std::filesystem::path& directory) {
+    if (parts == 0) throw std::runtime_error("a split translation needs at least one part");
+    SplitTranslation output;
+    std::filesystem::create_directories(directory);
+    std::vector<TranslatedFile> module;
+    ModuleFiles(module, functions);
+    for (const auto& file : module) WriteFile(directory / file.name, file.source);
+    {
+        DefinitionSpill spill(directory / SpillName, std::getenv("RX_FSYNC") != nullptr);
+        EmitDefinitions(image, functions, jumps, output.report, spill);
+        spill.FinishWriting();
+        PartFiles sink(directory, parts);
+        DistributeDefinitions(parts, spill, sink);
     }
     return output;
 }
