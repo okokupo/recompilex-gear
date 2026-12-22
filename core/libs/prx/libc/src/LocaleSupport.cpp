@@ -40,6 +40,12 @@ extern std::int32_t _ZNSt6locale2id7_Id_cntE_nid_postfix;
 }
 
 namespace {
+#if defined(APS5_RX_GUEST)
+template <typename T> T GuestFunction(T function) { return rx::GuestCallable<T>(reinterpret_cast<std::uint64_t>(function)); }
+#else
+template <typename T> T GuestFunction(T function) { return function; }
+#endif
+
 
 std::mutex g_localeInitMutex;
 bool g_localeInitialized = false;
@@ -1650,7 +1656,7 @@ void APS5_VABI _ZNSt8__sce_v28ios_base14_Ios_base_dtorEPS0__nid_postfix(GuestLoc
         }
     }
     for (auto* node = static_cast<SceV2CallbackNode*>(self->callbackNodes); node != nullptr; node = node->next) {
-        node->callback(0, self, node->id);
+        if (node->callback != nullptr) GuestFunction(node->callback)(0, self, node->id);
     }
     for (auto* node = static_cast<SceV2StreamNode*>(self->streamNodes); node != nullptr;) {
         auto* next = node->next;

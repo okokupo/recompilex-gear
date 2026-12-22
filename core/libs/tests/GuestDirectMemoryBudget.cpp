@@ -14,6 +14,12 @@ int main() {
     unsetenv("APS5_DIRECT_MEMORY_CAP");
     unsetenv("APS5_DIRECT_MEMORY_FROM_FLEXIBLE");
     const std::size_t size = sceKernelGetDirectMemorySize();
+    constexpr std::size_t GiB = 1024ull * 1024 * 1024;
+    Require(ClampDirectMemoryBudget(13824ull * 1024 * 1024, 0, 0) == 13824ull * 1024 * 1024);
+    Require(ClampDirectMemoryBudget(13824ull * 1024 * 1024, 0x26353c000ull, 0) == 0x26353c000ull - 0x26353c000ull / 4 - ((0x26353c000ull - 0x26353c000ull / 4) % (64u * 1024u)));
+    Require(ClampDirectMemoryBudget(13824ull * 1024 * 1024, 16 * GiB, 8 * GiB) == 4 * GiB);
+    Require(ClampDirectMemoryBudget(64ull * 1024 * 1024, 16 * GiB, 8 * GiB) == 64ull * 1024 * 1024);
+    Require(ClampDirectMemoryBudget(1, 16 * GiB, 8 * GiB) == 0);
     Require(size > 0 && size <= DIRECT_MEMORY_SIZE);
     Require(size % (64u * 1024u) == 0);
     const std::size_t arena = LargestContiguousGuestArena();

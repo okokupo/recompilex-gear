@@ -86,6 +86,15 @@ bool FileMappingPastEnd(std::uintptr_t address);
 
 #endif
 
+constexpr std::size_t DirectMemoryUnit = 64u * 1024u;
+
+constexpr std::size_t ClampDirectMemoryBudget(std::size_t requested, std::size_t arenaContiguous, std::size_t physical) {
+    std::size_t budget = requested;
+    if (arenaContiguous != 0) budget = std::min(budget, arenaContiguous - arenaContiguous / 4);
+    if (physical != 0) budget = std::min(budget, physical / 2);
+    return budget / DirectMemoryUnit * DirectMemoryUnit;
+}
+
 std::size_t LargestContiguousGuestArena();
 std::size_t HostPhysicalMemory();
 std::size_t DirectMemoryBudget(std::size_t requested);

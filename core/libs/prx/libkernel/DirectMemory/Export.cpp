@@ -316,8 +316,6 @@ void ReleaseFlexibleMappingRange(std::uintptr_t address, size_t len) {
     _releaseFlexible(address, len);
 }
 
-constexpr std::size_t DirectMemoryUnit = 64u * 1024u;
-
 std::size_t LargestContiguousGuestArena() {
     constexpr std::size_t page = 4096;
     if (GuestArena::GuestArenaHighestFree_nid_no_patch(DirectMemoryUnit, page) == 0) return 0;
@@ -354,11 +352,7 @@ std::size_t DirectMemoryBudget(std::size_t requested) {
         const unsigned long long mib = std::strtoull(cap, &end, 10);
         if (end != cap && mib > 0) budget = std::min(budget, static_cast<std::size_t>(mib) << 20);
     }
-    const std::size_t arena = LargestContiguousGuestArena();
-    if (arena != 0) budget = std::min(budget, arena - arena / 4);
-    const std::size_t physical = HostPhysicalMemory();
-    if (physical != 0) budget = std::min(budget, physical / 2);
-    return budget / DirectMemoryUnit * DirectMemoryUnit;
+    return ClampDirectMemoryBudget(budget, LargestContiguousGuestArena(), HostPhysicalMemory());
 }
 
 size_t DirectMemorySize() {
