@@ -1921,6 +1921,7 @@ std::string PartName(std::size_t index) {
 constexpr std::uint64_t OversizedFunctionBytes = 1ull << 20;
 constexpr std::uint64_t MaximumPieceBytes = 1ull << 16;
 constexpr std::size_t DiscoveryRounds = 16;
+constexpr std::size_t SeedPassLimit = 4;
 
 namespace {
 
@@ -1929,7 +1930,7 @@ char statisticsTables[2][StatisticsTableBytes];
 volatile std::sig_atomic_t statisticsLengths[2] = {0, 0};
 volatile std::sig_atomic_t statisticsCurrent = 0;
 
-enum class FunctionSource { Table, Call, Pointer, Prologue, Piece };
+enum class FunctionSource { Table, Call, Pointer, Prologue, Entry, Piece };
 
 const char* SourceName(FunctionSource source) {
     switch (source) {
@@ -1937,6 +1938,7 @@ const char* SourceName(FunctionSource source) {
     case FunctionSource::Call: return "call-target";
     case FunctionSource::Pointer: return "data-pointer";
     case FunctionSource::Prologue: return "prologue";
+    case FunctionSource::Entry: return "code-address";
     default: return "piece";
     }
 }
@@ -1947,6 +1949,18 @@ bool SeedPointers() {
 
 bool SeedPrologues() {
     return std::getenv("RX_SEED_PROLOGUES") != nullptr;
+}
+
+bool SeedEntries() {
+    return std::getenv("RX_SEED_ENTRIES") != nullptr;
+}
+
+bool HasPrologue(const ElfImage& image, const std::vector<std::vector<std::uint8_t>>& patterns, std::uint64_t address) {
+    for (const auto& pattern : patterns) {
+        const auto bytes = image.Bytes(address, pattern.size());
+        if (bytes.size() == pattern.size() && std::equal(pattern.begin(), pattern.end(), bytes.begin())) return true;
+    }
+    return false;
 }
 
 bool IsPadding(std::uint8_t byte) {
@@ -2114,9 +2128,23 @@ struct EntryCheck {
     bool valid = false;
     const char* reason = "trivial";
     std::size_t instructions = 0;
+    std::vector<std::uint64_t> adjacent;
 };
 
-EntryCheck ValidateEntry(const ElfImage& image, ZydisDecoder& decoder, std::uint64_t entry, std::uint64_t end, const std::set<std::uint64_t>& starts) {
+bool InstructionBoundary(const ElfImage& image, ZydisDecoder& decoder, std::uint64_t begin, std::uint64_t target) {
+    const auto bytes = image.Bytes(begin, target - begin + ZYDIS_MAX_INSTRUCTION_LENGTH);
+    ZydisDecodedInstruction instruction;
+    ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
+    std::uint64_t address = begin;
+    while (address < target) {
+        if (bytes.empty() || ZYAN_FAILED(ZydisDecoderDecodeFull(&decoder, bytes.data() + (address - begin), static_cast<ZyanUSize>(bytes.size() - (address - begin)), &instruction, operands))) return false;
+        address += instruction.length;
+    }
+    return address == target;
+}
+
+EntryCheck ValidateEntry(const ElfImage& image, ZydisDecoder& decoder, std::uint64_t entry, std::uint64_t end, const std::set<std::uint64_t>& starts, std::uint64_t adjacent, bool trap,
+                         bool tight) {
     EntryCheck check;
     std::vector<std::array<std::uint64_t, 3>> work{{entry, 0, entry}};
     std::set<std::uint64_t> visited;
@@ -2126,6 +2154,10 @@ EntryCheck ValidateEntry(const ElfImage& image, ZydisDecoder& decoder, std::uint
         const auto [address, afterCall, lastEnd] = work.back();
         work.pop_back();
         if (address >= end) {
+            if (tight) {
+                check.reason = "boundary";
+                return check;
+            }
             const auto padding = image.Bytes(lastEnd, end - lastEnd);
             if (address == end && padding.size() == end - lastEnd && std::all_of(padding.begin(), padding.end(), IsPadding)) continue;
             check.reason = "boundary";
@@ -2165,6 +2197,10 @@ EntryCheck ValidateEntry(const ElfImage& image, ZydisDecoder& decoder, std::uint
                     return check;
                 }
                 if (target < end) work.push_back({target, 0, target});
+                else if (target < adjacent && InstructionBoundary(image, decoder, end, target)) {
+                    meaningful = true;
+                    check.adjacent.push_back(target);
+                }
             }
             work.push_back({next, 0, next});
         } else if (category == ZYDIS_CATEGORY_UNCOND_BR) {
@@ -2175,13 +2211,14 @@ EntryCheck ValidateEntry(const ElfImage& image, ZydisDecoder& decoder, std::uint
                     return check;
                 }
                 if (target < end) work.push_back({target, 0, target});
+                else if (target < adjacent && InstructionBoundary(image, decoder, end, target)) check.adjacent.push_back(target);
             }
         } else if (category == ZYDIS_CATEGORY_CALL) {
             const bool known = direct && (starts.contains(target) || IsStub(decoder, image.Bytes(target, ZYDIS_MAX_INSTRUCTION_LENGTH)));
             if (known) meaningful = true;
             work.push_back({next, known ? 1 : 0, next});
         } else if (IsBoundary(instruction)) {
-            if (category == ZYDIS_CATEGORY_RET) meaningful = true;
+            if (category == ZYDIS_CATEGORY_RET || (trap && instruction.mnemonic == ZYDIS_MNEMONIC_UD2)) meaningful = true;
         } else {
             work.push_back({next, 0, next});
         }
@@ -2216,10 +2253,29 @@ std::vector<std::pair<std::uint64_t, std::uint64_t>> SeedGaps(const ElfImage& im
     return gaps;
 }
 
+struct EntryCuts {
+    std::size_t owners = 0;
+    std::size_t clusters = 0;
+    std::size_t functions = 0;
+};
+
+std::uint64_t ReachableEnd(const ElfImage& image, ZydisDecoder& decoder, const ImageSymbol& function, bool followCalls);
+EntryCuts CutSwallowedEntries(const ElfImage& image, std::vector<ImageSymbol>& functions, ZydisDecoder& decoder, std::map<std::uint64_t, FunctionSource>& sources,
+                              std::vector<ImageSymbol>& pending);
+
 std::size_t SeedFunctions(const ElfImage& image, std::vector<ImageSymbol>& functions, ZydisDecoder& decoder, std::map<std::uint64_t, FunctionSource>& sources,
                            std::vector<ImageSymbol>& pending, bool stats, std::uint64_t started) {
     std::set<std::uint64_t> starts;
     for (const auto& function : functions) starts.insert(function.address);
+    std::map<std::string, std::size_t> counts;
+    std::map<std::string, std::size_t> patterns;
+    if (SeedEntries()) {
+        const auto cuts = CutSwallowedEntries(image, functions, decoder, sources, pending);
+        counts["entry_cuts"] = cuts.owners;
+        counts["entry_clusters"] = cuts.clusters;
+        counts["entry_functions"] = cuts.functions;
+        for (const auto& function : functions) starts.insert(function.address);
+    }
     const auto segments = SeedSegments(image, functions);
     const auto gaps = SeedGaps(image, segments, functions);
     const auto seedEnd = [&](std::uint64_t address) {
@@ -2231,22 +2287,22 @@ std::size_t SeedFunctions(const ElfImage& image, std::vector<ImageSymbol>& funct
         return std::uint64_t{0};
     };
     std::map<std::uint64_t, FunctionSource> candidates;
-    std::map<std::string, std::size_t> counts;
-    std::map<std::string, std::size_t> patterns;
+    std::set<std::uint64_t> relocated;
     const auto covered = [&](std::uint64_t address) {
         const auto next = std::upper_bound(functions.begin(), functions.end(), address, [](std::uint64_t value, const ImageSymbol& symbol) { return value < symbol.address; });
         if (next == functions.begin()) return false;
         const auto& owner = *std::prev(next);
         return address < owner.address + std::max<std::uint64_t>(owner.size, 1);
     };
-    const auto consider = [&](std::uint64_t value) {
+    const auto consider = [&](std::uint64_t value, const char* kind, bool trusted) {
         if (value == 0 || seedEnd(value) == 0 || image.Bytes(value, 1).empty()) return;
-        ++counts["pointer_values"];
+        ++counts[std::string(kind) + "_values"];
+        if (trusted) relocated.insert(value);
         if (covered(value)) {
-            ++counts["pointer_covered"];
+            ++counts[std::string(kind) + "_covered"];
             return;
         }
-        if (!starts.contains(value)) candidates.emplace(value, FunctionSource::Pointer);
+        if (!starts.contains(value)) candidates.emplace(value, std::string_view(kind) == "address" ? FunctionSource::Entry : FunctionSource::Pointer);
     };
     if (SeedPointers()) {
         for (const auto& segment : image.Segments()) {
@@ -2255,9 +2311,11 @@ std::size_t SeedFunctions(const ElfImage& image, std::vector<ImageSymbol>& funct
             for (std::size_t offset = 0; offset + 8 <= bytes.size(); offset += 8) {
                 std::uint64_t value = 0;
                 std::memcpy(&value, bytes.data() + offset, 8);
-                consider(value);
+                consider(value, "pointer", false);
             }
         }
+    }
+    if (SeedPointers() || SeedEntries()) {
         const auto [table, bytes] = image.Relocations();
         const auto entries = image.Bytes(table, bytes);
         for (std::size_t offset = 0; offset + 24 <= entries.size(); offset += 24) {
@@ -2267,10 +2325,38 @@ std::size_t SeedFunctions(const ElfImage& image, std::vector<ImageSymbol>& funct
             std::memcpy(&addend, entries.data() + offset + 16, 8);
             if (info != 8) continue;
             ++counts["relocation_relative"];
-            consider(static_cast<std::uint64_t>(addend));
+            if (SeedPointers()) consider(static_cast<std::uint64_t>(addend), "pointer", true);
+            else relocated.insert(static_cast<std::uint64_t>(addend));
+        }
+    }
+    for (const auto& [address, source] : candidates) {
+        if (source == FunctionSource::Pointer) ++counts["pointer_uncovered"];
+    }
+    if (SeedEntries()) {
+        ZydisDecodedInstruction instruction;
+        ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
+        for (const auto& function : functions) {
+            const auto bytes = image.Bytes(function.address, function.size);
+            for (std::uint64_t offset = 0; offset < bytes.size();) {
+                if (ZYAN_FAILED(ZydisDecoderDecodeFull(&decoder, bytes.data() + offset, static_cast<ZyanUSize>(bytes.size() - offset), &instruction, operands))) break;
+                const std::uint64_t address = function.address + offset;
+                offset += instruction.length;
+                if (instruction.operand_count < 2) continue;
+                std::uint64_t value = 0;
+                if (instruction.mnemonic == ZYDIS_MNEMONIC_LEA && operands[1].type == ZYDIS_OPERAND_TYPE_MEMORY && operands[1].mem.base == ZYDIS_REGISTER_RIP &&
+                    operands[1].mem.index == ZYDIS_REGISTER_NONE) {
+                    if (ZYAN_FAILED(ZydisCalcAbsoluteAddress(&instruction, &operands[1], address, &value))) continue;
+                } else if (instruction.mnemonic == ZYDIS_MNEMONIC_MOV && operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER && operands[0].size == 64 &&
+                           operands[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+                    value = operands[1].imm.is_signed ? static_cast<std::uint64_t>(operands[1].imm.value.s) : operands[1].imm.value.u;
+                } else {
+                    continue;
+                }
+                consider(value, "address", true);
+            }
         }
         for (const auto& [address, source] : candidates) {
-            if (source == FunctionSource::Pointer) ++counts["pointer_uncovered"];
+            if (source == FunctionSource::Entry) ++counts["address_uncovered"];
         }
     }
     if (SeedPrologues()) {
@@ -2293,21 +2379,54 @@ std::size_t SeedFunctions(const ElfImage& image, std::vector<ImageSymbol>& funct
             }
         }
     }
+    const auto prologues = ProloguePatterns();
     std::vector<std::pair<std::uint64_t, FunctionSource>> valid;
+    std::map<std::uint64_t, std::set<std::uint64_t>> cuts;
     for (const auto& [address, source] : candidates) {
         if (starts.contains(address)) continue;
         const auto next = std::upper_bound(functions.begin(), functions.end(), address, [](std::uint64_t value, const ImageSymbol& symbol) { return value < symbol.address; });
         std::uint64_t end = seedEnd(address);
         if (next != functions.end()) end = std::min(end, next->address);
-        const std::string kind = source == FunctionSource::Pointer ? "pointer" : "prologue";
+        const std::string kind = source == FunctionSource::Pointer ? "pointer" : source == FunctionSource::Prologue ? "prologue" : "address";
         if (IsStub(decoder, image.Bytes(address, ZYDIS_MAX_INSTRUCTION_LENGTH))) {
             ++counts[kind + "_rejected_stub"];
             continue;
         }
-        const auto check = ValidateEntry(image, decoder, address, end, starts);
+        const bool relaxed = SeedEntries() && (source == FunctionSource::Entry || relocated.contains(address));
+        const std::uint64_t adjacent = relaxed && next != functions.end() && next->address == end ? next->address + next->size : 0;
+        const bool trap = relaxed && HasPrologue(image, prologues, address);
+        const auto check = ValidateEntry(image, decoder, address, end, starts, adjacent, trap, false);
         ++counts[kind + (check.valid ? "_passed" : std::string("_rejected_") + check.reason)];
-        if (check.valid) valid.emplace_back(address, source);
+        if (check.valid) {
+            valid.emplace_back(address, source);
+            if (!check.adjacent.empty()) cuts[next->address].insert(check.adjacent.begin(), check.adjacent.end());
+        }
     }
+    std::size_t cutCount = 0;
+    for (const auto& [owner, entries] : cuts) {
+        const auto byAddress = [](const ImageSymbol& symbol, std::uint64_t value) { return symbol.address < value; };
+        const auto function = std::lower_bound(functions.begin(), functions.end(), owner, byAddress);
+        if (function == functions.end() || function->address != owner) continue;
+        const std::uint64_t limit = function->address + function->size;
+        std::vector<ImageSymbol> parts;
+        for (const auto entry : entries) {
+            if (entry <= owner || entry >= limit) continue;
+            char name[32];
+            std::snprintf(name, sizeof(name), "sub_%llx", static_cast<unsigned long long>(entry));
+            parts.push_back({name, entry, 0});
+        }
+        if (parts.empty()) continue;
+        function->size = parts.front().address - owner;
+        for (std::size_t index = 0; index < parts.size(); ++index) {
+            parts[index].size = (index + 1 < parts.size() ? parts[index + 1].address : limit) - parts[index].address;
+            sources[parts[index].address] = FunctionSource::Piece;
+            starts.insert(parts[index].address);
+            pending.push_back(parts[index]);
+            ++cutCount;
+        }
+        functions.insert(std::next(std::lower_bound(functions.begin(), functions.end(), owner, byAddress)), parts.begin(), parts.end());
+    }
+    counts["adjacent_cuts"] = cutCount;
     std::vector<ImageSymbol> added;
     for (std::size_t index = 0; index < valid.size(); ++index) {
         const auto [address, source] = valid[index];
@@ -2549,6 +2668,19 @@ std::uint64_t SeededFunctionEnd(const ElfImage& image, ZydisDecoder& decoder, co
         return !bytes.empty() && ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder, bytes.data(), static_cast<ZyanUSize>(bytes.size()), &instruction, operands));
     };
     for (std::uint64_t address = begin; address < end && decode(address) && instruction.mnemonic != ZYDIS_MNEMONIC_INT3; address += instruction.length) farthest = address + instruction.length;
+    return std::max(farthest, ReachableEnd(image, decoder, function, true));
+}
+
+std::uint64_t ReachableEnd(const ElfImage& image, ZydisDecoder& decoder, const ImageSymbol& function, bool followCalls) {
+    const std::uint64_t begin = function.address;
+    const std::uint64_t end = begin + function.size;
+    std::uint64_t farthest = begin;
+    ZydisDecodedInstruction instruction;
+    ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
+    const auto decode = [&](std::uint64_t address) {
+        const auto bytes = image.Bytes(address, end - address);
+        return !bytes.empty() && ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder, bytes.data(), static_cast<ZyanUSize>(bytes.size()), &instruction, operands));
+    };
     std::vector<std::uint64_t> work{begin};
     std::set<std::uint64_t> visited;
     while (!work.empty()) {
@@ -2559,9 +2691,72 @@ std::uint64_t SeededFunctionEnd(const ElfImage& image, ZydisDecoder& decoder, co
         const auto category = instruction.meta.category;
         if (category != ZYDIS_CATEGORY_UNCOND_BR && !IsBoundary(instruction)) work.push_back(address + instruction.length);
         std::uint64_t target = 0;
-        if (DirectTarget(instruction, operands[0], address, target) && target >= begin && target < end) work.push_back(target);
+        if (followCalls || category != ZYDIS_CATEGORY_CALL) {
+            if (DirectTarget(instruction, operands[0], address, target) && target >= begin && target < end) work.push_back(target);
+        }
     }
     return farthest;
+}
+
+EntryCuts CutSwallowedEntries(const ElfImage& image, std::vector<ImageSymbol>& functions, ZydisDecoder& decoder, std::map<std::uint64_t, FunctionSource>& sources,
+                              std::vector<ImageSymbol>& pending) {
+    const auto [table, bytes] = image.Relocations();
+    const auto entries = image.Bytes(table, bytes);
+    std::vector<std::uint64_t> addends;
+    for (std::size_t offset = 0; offset + 24 <= entries.size(); offset += 24) {
+        std::uint64_t where = 0;
+        std::uint64_t info = 0;
+        std::int64_t addend = 0;
+        std::memcpy(&where, entries.data() + offset, 8);
+        std::memcpy(&info, entries.data() + offset + 8, 8);
+        std::memcpy(&addend, entries.data() + offset + 16, 8);
+        if (info != 8 || image.IsExecutable(where) || !image.IsExecutable(static_cast<std::uint64_t>(addend))) continue;
+        addends.push_back(static_cast<std::uint64_t>(addend));
+    }
+    std::sort(addends.begin(), addends.end());
+    addends.erase(std::unique(addends.begin(), addends.end()), addends.end());
+    std::map<std::uint64_t, std::vector<std::uint64_t>> swallowed;
+    for (const auto addend : addends) {
+        const auto next = std::upper_bound(functions.begin(), functions.end(), addend, [](std::uint64_t value, const ImageSymbol& symbol) { return value < symbol.address; });
+        if (next == functions.begin()) continue;
+        const auto owner = std::prev(next);
+        if (addend == owner->address || addend >= owner->address + owner->size) continue;
+        const auto source = sources.find(owner->address);
+        if (source != sources.end() && source->second == FunctionSource::Table) continue;
+        if (!InstructionBoundary(image, decoder, owner->address, addend)) continue;
+        swallowed[owner->address].push_back(addend);
+    }
+    EntryCuts cuts;
+    std::vector<ImageSymbol> added;
+    const auto byAddress = [](const ImageSymbol& symbol, std::uint64_t value) { return symbol.address < value; };
+    for (const auto& [address, entries] : swallowed) {
+        const auto owner = std::lower_bound(functions.begin(), functions.end(), address, byAddress);
+        if (owner == functions.end() || owner->address != address || entries.empty()) continue;
+        if (entries.front() < ReachableEnd(image, decoder, *owner, false)) continue;
+        bool standalone = true;
+        std::vector<ImageSymbol> parts;
+        for (std::size_t index = 0; index < entries.size() && standalone; ++index) {
+            const std::uint64_t end = index + 1 < entries.size() ? entries[index + 1] : address + owner->size;
+            standalone = ValidateEntry(image, decoder, entries[index], end, {}, 0, false, true).valid;
+            if (standalone) {
+                char name[32];
+                std::snprintf(name, sizeof(name), "sub_%llx", static_cast<unsigned long long>(entries[index]));
+                parts.push_back({name, entries[index], end - entries[index]});
+            }
+        }
+        if (!standalone) continue;
+        owner->size = entries.front() - address;
+        ++cuts.owners;
+        cuts.clusters += entries.size() > 1 ? 1 : 0;
+        cuts.functions += parts.size();
+        added.insert(added.end(), parts.begin(), parts.end());
+    }
+    for (const auto& part : added) {
+        functions.insert(std::lower_bound(functions.begin(), functions.end(), part.address, byAddress), part);
+        sources[part.address] = FunctionSource::Pointer;
+        pending.push_back(part);
+    }
+    return cuts;
 }
 
 std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<ImageSymbol> functions) {
@@ -2595,10 +2790,12 @@ std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<Im
     ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
     std::vector<ImageSymbol> pending = functions;
     std::set<std::uint64_t> seeds;
-    const bool seeding = SeedPointers() || SeedPrologues();
+    const bool seeding = SeedPointers() || SeedPrologues() || SeedEntries();
     const std::uint64_t splitLimit = seeding ? MaximumPieceBytes : OversizedFunctionBytes;
     std::size_t seedRound = DiscoveryRounds;
     bool seeded = !seeding;
+    std::size_t seedPasses = 0;
+    bool changedSinceSeed = false;
     std::size_t boundedSeeds = 0;
     std::uint64_t boundedBytes = 0;
     for (std::size_t round = 0;; ++round) {
@@ -2636,15 +2833,17 @@ std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<Im
             std::sort(found.begin(), found.end());
             found.erase(std::unique(found.begin(), found.end()), found.end());
             pending.clear();
-            for (const std::uint64_t start : found) {
+            for (std::size_t index = 0; index < found.size(); ++index) {
+                const std::uint64_t start = found[index];
                 if (covered(start)) continue;
                 const auto next = std::upper_bound(functions.begin(), functions.end(), start, [](std::uint64_t value, const ImageSymbol& symbol) { return value < symbol.address; });
-                const std::uint64_t end = next == functions.end() ? segmentEnd(start) : std::min(next->address, segmentEnd(start));
+                std::uint64_t end = next == functions.end() ? segmentEnd(start) : std::min(next->address, segmentEnd(start));
+                if (SeedEntries() && index + 1 < found.size()) end = std::min(end, found[index + 1]);
                 char name[32];
                 std::snprintf(name, sizeof(name), "sub_%llx", static_cast<unsigned long long>(start));
                 const ImageSymbol symbol{name, start, end - start};
                 functions.insert(next, symbol);
-                if (stats) sources[start] = FunctionSource::Call;
+                sources[start] = FunctionSource::Call;
                 pending.push_back(symbol);
             }
             if (stats) {
@@ -2655,13 +2854,22 @@ std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<Im
                 ++pass;
             }
         }
-        if (round == seedRound) break;
+        if (round == seedRound) {
+            if (seeded) break;
+            if (++seedPasses > SeedPassLimit) break;
+            if (SeedFunctions(image, functions, decoder, sources, pending, stats, started) == 0) break;
+            seeded = true;
+            seedRound = round + DiscoveryRounds + 1;
+            continue;
+        }
         std::vector<ImageSymbol> split;
         split.reserve(functions.size());
         bool changed = false;
         for (auto function : functions) {
             const auto source = sources.find(function.address);
-            if (seeding && source != sources.end() && (source->second == FunctionSource::Pointer || source->second == FunctionSource::Prologue)) {
+            const bool bounded = source != sources.end() && (source->second == FunctionSource::Pointer || source->second == FunctionSource::Prologue || source->second == FunctionSource::Entry ||
+                                                              (source->second == FunctionSource::Call && SeedEntries()));
+            if (seeding && bounded) {
                 const auto bounded = SeededFunctionEnd(image, decoder, function) - function.address;
                 if (bounded < function.size) {
                     ++boundedSeeds;
@@ -2687,12 +2895,15 @@ std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<Im
         }
         seeds.clear();
         if (!changed) {
-            if (seeded) break;
-            seeded = true;
+            if (seeded && (!SeedEntries() || !changedSinceSeed)) break;
+            if (++seedPasses > SeedPassLimit) break;
+            changedSinceSeed = false;
             if (SeedFunctions(image, functions, decoder, sources, pending, stats, started) == 0) break;
+            seeded = true;
             seedRound = round + DiscoveryRounds + 1;
             continue;
         }
+        changedSinceSeed = true;
         functions = std::move(split);
         pending = functions;
     }

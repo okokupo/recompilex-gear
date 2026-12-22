@@ -48,6 +48,20 @@ struct Image {
     std::uint64_t tablejump = 0;
     std::uint64_t plt = 0;
     std::uint64_t thunk = 0;
+    std::uint64_t merged = 0;
+    std::uint64_t zero = 0;
+    std::uint64_t body = 0;
+    std::uint64_t caller = 0;
+    std::uint64_t swallowed = 0;
+    std::uint64_t trap = 0;
+    std::uint64_t taken = 0;
+    std::uint64_t direct = 0;
+    std::uint64_t paddedless = 0;
+    std::uint64_t glued = 0;
+    std::uint64_t clustered = 0;
+    std::uint64_t handlers = 0;
+    std::uint64_t switching = 0;
+    std::uint64_t kase = 0;
 };
 
 Image MakeImage(bool indirect, std::uint64_t blobBytes) {
@@ -404,6 +418,178 @@ Image MakeSeedImage(std::vector<std::uint64_t>& table, bool extended = false) {
     return image;
 }
 
+Image MakeEntryImage(std::vector<std::uint64_t>& table) {
+    std::vector<std::uint8_t> code;
+    const auto address = [&code]() { return Code + code.size(); };
+    code.push_back(0xE8);
+    Append(code, 0, 4);
+    const std::size_t zeroCall = code.size() - 5;
+    code.push_back(0xE8);
+    Append(code, 0, 4);
+    const std::size_t callerCall = code.size() - 5;
+    code.insert(code.end(), {0x48, 0x8D, 0x05});
+    Append(code, 0, 4);
+    const std::size_t takenLoad = code.size() - 7;
+    code.push_back(0xE8);
+    Append(code, 0, 4);
+    const std::size_t gluedCall = code.size() - 5;
+    code.push_back(0xC3);
+    code.resize(0x20, 0xCC);
+    Image image;
+    image.merged = address();
+    code.insert(code.end(), {0xB0, 0x01, 0x83, 0xFA, 0x02, 0x74, 0x10, 0x8B, 0x87, 0xE8, 0x02, 0x00, 0x00, 0x3B, 0x87, 0x14, 0x03, 0x00, 0x00, 0x75, 0x03});
+    image.zero = address();
+    code.insert(code.end(), {0x31, 0xC0, 0xC3});
+    image.body = address();
+    code.insert(code.end(), {0x55, 0x48, 0x89, 0xE5, 0xB8, 0x05, 0x00, 0x00, 0x00, 0x5D, 0xC3});
+    code.resize(0x50, 0xCC);
+    image.caller = address();
+    code.insert(code.end(), {0x55, 0x48, 0x89, 0xE5, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x5D, 0xC3});
+    code.resize(0x60, 0xCC);
+    image.swallowed = address();
+    code.insert(code.end(), {0x55, 0x48, 0x89, 0xE5, 0xB8, 0x07, 0x00, 0x00, 0x00, 0x5D, 0xC3});
+    code.resize(0x70, 0xCC);
+    image.trap = address();
+    code.insert(code.end(), {0x55, 0x48, 0x89, 0xE5, 0x0F, 0x0B});
+    code.resize(0x80, 0xCC);
+    image.taken = address();
+    code.insert(code.end(), {0x48, 0x8B, 0x00, 0x48, 0x85, 0xC0, 0x74, 0x05, 0xB8, 0x09, 0x00, 0x00, 0x00, 0xC3, 0xB8, 0x08, 0x00, 0x00, 0x00, 0xC3});
+    code.resize(0xA0, 0xCC);
+    image.direct = address();
+    code.insert(code.end(), {0xC3});
+    code.resize(0xC0, 0xCC);
+    const std::uint64_t tail = address();
+    code.insert(code.end(), {0xC3});
+    code.resize(0x100, 0xCC);
+    image.paddedless = address();
+    code.insert(code.end(), {0x55, 0x48, 0x89, 0xE5, 0x31, 0xC0, 0x5D, 0xC3});
+    image.glued = address();
+    code.insert(code.end(), {0x55, 0x48, 0x89, 0xE5, 0xB8, 0x0A, 0x00, 0x00, 0x00, 0x5D, 0xC3});
+    code.resize(0x140, 0xCC);
+    image.clustered = address();
+    code.insert(code.end(), {0x55, 0x48, 0x89, 0xE5, 0x31, 0xC0, 0x5D, 0xC3});
+    image.handlers = address();
+    for (std::uint8_t value = 1; value <= 3; ++value) code.insert(code.end(), {0xB8, value, 0x00, 0x00, 0x00, 0xC3});
+    code.resize(0x160, 0xCC);
+    image.switching = address();
+    code.insert(code.end(), {0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3});
+    image.kase = address();
+    code.insert(code.end(), {0xEB, 0xF8, 0xC3});
+    code.resize(0x180, 0xCC);
+    Store(code, zeroCall + 1, image.zero - (Code + zeroCall + 5), 4);
+    Store(code, gluedCall + 1, image.paddedless - (Code + gluedCall + 5), 4);
+    code[0xA0] = 0xE8;
+    Store(code, 0xA1, image.clustered - (Code + 0xA5), 4);
+    code[0xA5] = 0xE8;
+    Store(code, 0xA6, image.switching - (Code + 0xAA), 4);
+    code[0xAA] = 0xC3;
+    Store(code, callerCall + 1, image.caller - (Code + callerCall + 5), 4);
+    Store(code, takenLoad + 3, image.taken - (Code + takenLoad + 7), 4);
+    table = {Code};
+
+    auto& file = image.file;
+    file.assign(0x1000, 0);
+    const std::uint8_t ident[16] = {0x7F, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    std::copy(ident, ident + 16, file.begin());
+    Store(file, 16, 2, 2);
+    Store(file, 18, 62, 2);
+    Store(file, 20, 1, 4);
+    Store(file, 24, Code, 8);
+    Store(file, 32, 64, 8);
+    Store(file, 52, 64, 2);
+    Store(file, 54, 56, 2);
+    Store(file, 58, 64, 2);
+    Store(file, 60, 5, 2);
+    Store(file, 62, 4, 2);
+    Store(file, 64, 1, 4);
+    Store(file, 68, 5, 4);
+    Store(file, 80, Base, 8);
+    Store(file, 88, Base, 8);
+    Store(file, 96, 0x1000 + code.size(), 8);
+    Store(file, 104, 0x1000 + code.size(), 8);
+    Store(file, 112, 0x1000, 8);
+    file.insert(file.end(), code.begin(), code.end());
+    const std::uint64_t symbolTable = file.size();
+    file.resize(file.size() + 4 * 24, 0);
+    const std::uint64_t symbols[3][2] = {{Code, EntryBytes}, {image.direct, 0x20}, {tail, 0x40}};
+    const std::uint64_t relocations[9][3] = {{Base + 0x2008, 8, image.merged}, {Base + 0x2010, 8, image.swallowed}, {Base + 0x2018, 8, image.trap}, {Base + 0x2020, 8, image.glued},
+                                          {Base + 0x2028, 8, image.handlers}, {Base + 0x2030, 8, image.handlers + 6}, {Base + 0x2038, 8, image.handlers + 12}, {Base + 0x2040, 8, image.kase},
+                                          {Base + 0x2048, 8, image.clustered}};
+    const std::uint64_t symbolNames[3] = {1, 10, 20};
+    for (std::size_t index = 0; index < 3; ++index) {
+        Store(file, symbolTable + 24 * (index + 1), symbolNames[index], 4);
+        Store(file, symbolTable + 24 * (index + 1) + 4, 0x12, 4);
+        Store(file, symbolTable + 24 * (index + 1) + 6, 1, 2);
+        Store(file, symbolTable + 24 * (index + 1) + 8, symbols[index][0], 8);
+        Store(file, symbolTable + 24 * (index + 1) + 16, symbols[index][1], 8);
+    }
+    const std::uint64_t strings = file.size();
+    const std::string names = std::string("\0rx_entry\0rx_direct\0rx_tail\0", sizeof("\0rx_entry\0rx_direct\0rx_tail\0") - 1);
+    file.insert(file.end(), names.begin(), names.end());
+    const std::uint64_t sectionNames = file.size();
+    const std::string sections = std::string("\0.text\0.symtab\0.strtab\0.shstrtab\0", sizeof("\0.text\0.symtab\0.strtab\0.shstrtab\0") - 1);
+    file.insert(file.end(), sections.begin(), sections.end());
+    file.resize((file.size() + 7) & ~std::uint64_t{7}, 0);
+    const std::uint64_t headers = file.size();
+    file.resize(file.size() + 5 * 64, 0);
+    Store(file, headers + 64 + 4, 1, 4);
+    Store(file, headers + 64 + 8, 6, 8);
+    Store(file, headers + 64 + 16, Code, 8);
+    Store(file, headers + 64 + 24, 0x1000, 8);
+    Store(file, headers + 64 + 32, code.size(), 8);
+    Store(file, headers + 64 + 48, 16, 8);
+    Store(file, headers + 128 + 4, 2, 4);
+    Store(file, headers + 128 + 24, symbolTable, 8);
+    Store(file, headers + 128 + 32, 4 * 24, 8);
+    Store(file, headers + 128 + 40, 3, 4);
+    Store(file, headers + 128 + 44, 1, 4);
+    Store(file, headers + 128 + 56, 24, 8);
+    Store(file, headers + 192 + 4, 3, 4);
+    Store(file, headers + 192 + 24, strings, 8);
+    Store(file, headers + 192 + 32, names.size(), 8);
+    Store(file, headers + 256 + 4, 3, 4);
+    Store(file, headers + 256 + 24, sectionNames, 8);
+    Store(file, headers + 256 + 32, sections.size(), 8);
+    Store(file, 40, headers, 8);
+    file.resize(0x2000 + table.size() * 8 + 0x60, 0);
+    for (std::size_t index = 0; index < table.size(); ++index) Store(file, 0x2000 + 8 * index, table[index], 8);
+    Store(file, 56, 2, 2);
+    Store(file, 64 + 56, 1, 4);
+    Store(file, 64 + 56 + 4, 6, 4);
+    Store(file, 64 + 56 + 8, 0x2000, 8);
+    Store(file, 64 + 56 + 16, Base + 0x2000, 8);
+    Store(file, 64 + 56 + 24, Base + 0x2000, 8);
+    Store(file, 64 + 56 + 32, table.size() * 8 + 0x60, 8);
+    Store(file, 64 + 56 + 40, table.size() * 8 + 0x60, 8);
+    Store(file, 64 + 56 + 48, 0x1000, 8);
+    file.resize(0x31E0, 0);
+    const std::uint64_t dynamic[4][2] = {{7, Base + 0x3100}, {8, 9 * 24}, {9, 24}, {0, 0}};
+    for (std::size_t index = 0; index < 4; ++index) {
+        Store(file, 0x3000 + 16 * index, dynamic[index][0], 8);
+        Store(file, 0x3000 + 16 * index + 8, dynamic[index][1], 8);
+    }
+    for (std::size_t index = 0; index < 9; ++index) {
+        Store(file, 0x3100 + 24 * index, relocations[index][0], 8);
+        Store(file, 0x3100 + 24 * index + 8, relocations[index][1], 8);
+        Store(file, 0x3100 + 24 * index + 16, relocations[index][2], 8);
+    }
+    Store(file, 56, 4, 2);
+    Store(file, 64 + 2 * 56, 1, 4);
+    Store(file, 64 + 2 * 56 + 4, 4, 4);
+    Store(file, 64 + 2 * 56 + 8, 0x3000, 8);
+    Store(file, 64 + 2 * 56 + 16, Base + 0x3000, 8);
+    Store(file, 64 + 2 * 56 + 24, Base + 0x3000, 8);
+    Store(file, 64 + 2 * 56 + 32, 0x1E0, 8);
+    Store(file, 64 + 2 * 56 + 40, 0x1E0, 8);
+    Store(file, 64 + 2 * 56 + 48, 0x1000, 8);
+    Store(file, 64 + 3 * 56, 2, 4);
+    Store(file, 64 + 3 * 56 + 8, 0x3000, 8);
+    Store(file, 64 + 3 * 56 + 16, Base + 0x3000, 8);
+    Store(file, 64 + 3 * 56 + 24, Base + 0x3000, 8);
+    Store(file, 64 + 3 * 56 + 32, 4 * 16, 8);
+    return image;
+}
+
 struct TemporaryFile {
     explicit TemporaryFile(const Image& image) : path(std::filesystem::temp_directory_path() / "rx_function_discovery_test.elf") {
         std::ofstream stream(path, std::ios::binary | std::ios::trunc);
@@ -551,6 +737,60 @@ void CheckSeedBounds() {
     unsetenv("RX_SEED_PROLOGUES");
 }
 
+
+void CheckSeedEntries() {
+    std::vector<std::uint64_t> table;
+    const auto image = MakeEntryImage(table);
+    const auto loaded = Load(image);
+    unsetenv("RX_SEED_POINTERS");
+    unsetenv("RX_SEED_PROLOGUES");
+    unsetenv("RX_SEED_ENTRIES");
+    const auto plain = rx::DiscoverFunctions(loaded, loaded.Functions());
+    Check(plain.size() == 5, "the entry image changed without switches: " + std::to_string(plain.size()));
+    Check(FunctionAt(plain, image.clustered) == nullptr && FunctionAt(plain, image.switching) == nullptr && FunctionAt(plain, image.handlers) == nullptr && FunctionAt(plain, image.kase) == nullptr, "an entry behind the last call target was found without switches");
+    Check(FunctionAt(plain, image.paddedless) != nullptr && FunctionAt(plain, image.paddedless)->size == Code + 0x180 - image.paddedless, "the call target does not swallow the glued entry: " + std::to_string(FunctionAt(plain, image.paddedless) == nullptr ? 0 : FunctionAt(plain, image.paddedless)->size));
+    Check(FunctionAt(plain, image.glued) == nullptr, "the glued entry was found without switches");
+    Check(FunctionAt(plain, image.zero) != nullptr && FunctionAt(plain, image.zero)->size == image.direct - image.zero, "the call target does not reach the next known function: " + std::to_string(FunctionAt(plain, image.zero) == nullptr ? 0 : FunctionAt(plain, image.zero)->size));
+    Check(FunctionAt(plain, image.caller) == nullptr && FunctionAt(plain, image.swallowed) == nullptr, "a swallowed entry was found without switches");
+    setenv("RX_SEED_POINTERS", "1", 1);
+    setenv("RX_SEED_PROLOGUES", "1", 1);
+    const auto seeds = rx::DiscoverFunctions(loaded, loaded.Functions());
+    Check(FunctionAt(seeds, image.merged) == nullptr && FunctionAt(seeds, image.trap) == nullptr && FunctionAt(seeds, image.taken) == nullptr && FunctionAt(seeds, image.glued) == nullptr && FunctionAt(seeds, image.handlers) == nullptr, "the merged entry, the trap stub, the taken address, the glued entry or a handler passed without the entry switch");
+    setenv("RX_SEED_ENTRIES", "1", 1);
+    const auto functions = rx::DiscoverFunctions(loaded, loaded.Functions());
+    Check(functions.size() == 18, "unexpected count with entry seeds: " + std::to_string(functions.size()));
+    for (std::size_t index = 0; index < functions.size(); ++index) {
+        Check(functions[index].size != 0, "an entry seed produced an empty function");
+        if (index != 0) Check(functions[index - 1].address + functions[index - 1].size <= functions[index].address, "the entry seeds overlap or are unsorted");
+    }
+    const auto sized = [&](std::uint64_t address, std::uint64_t size, const char* what) {
+        const auto* found = FunctionAt(functions, address);
+        Check(found != nullptr && found->size == size, std::string(what) + " is missing or has the wrong size: " + std::to_string(found == nullptr ? 0 : found->size));
+    };
+    sized(image.merged, 0x15, "the merged entry");
+    sized(image.zero, 2, "the cut call target");
+    sized(image.zero + 2, 1, "the shared return");
+    sized(image.body, 0x0B, "the body after the shared return");
+    sized(image.caller, 0x0B, "the call target that follows the swallowed function");
+    sized(image.swallowed, 0x0B, "the swallowed function");
+    sized(image.trap, 6, "the trap stub");
+    sized(image.taken, 0x14, "the address taken in code");
+    sized(image.paddedless, 8, "the call target that swallowed the glued entry");
+    sized(image.glued, 0x0B, "the glued entry");
+    sized(image.clustered, 8, "the call target in front of the handlers");
+    sized(image.handlers, 6, "the first handler");
+    sized(image.handlers + 6, 6, "the second handler");
+    sized(image.handlers + 12, 6, "the third handler");
+    sized(image.switching, 9, "the call target whose case jumps back into it");
+    Check(FunctionAt(functions, image.kase) == nullptr, "a case label that jumps back into its function was cut out as a function");
+    const auto translation = rx::TranslateSplit(loaded, functions, 1, {});
+    Check(translation.report.functions == functions.size(), "the entry seeds were not all translated");
+    Check(translation.report.traps >= 1, "the trap stub lost its trap");
+    unsetenv("RX_SEED_POINTERS");
+    unsetenv("RX_SEED_PROLOGUES");
+    unsetenv("RX_SEED_ENTRIES");
+}
+
 }
 
 int main() {
@@ -561,6 +801,7 @@ int main() {
         CheckForcedCut();
         CheckSeeds();
         CheckSeedBounds();
+        CheckSeedEntries();
         std::printf("rx_function_discovery_test: ok\n");
         return 0;
     } catch (const std::exception& error) {
