@@ -1,6 +1,6 @@
-execute_process(COMMAND ${OBJCOPY} --strip-sections ${LIBRARY} ${WORK}/stripped.so RESULT_VARIABLE stripped)
+execute_process(COMMAND ${STRIP_COMMAND} ${LIBRARY} ${WORK}/stripped.so RESULT_VARIABLE stripped)
 if(NOT stripped EQUAL 0)
-    message(FATAL_ERROR "objcopy could not strip ${LIBRARY}")
+    message(FATAL_ERROR "the section headers could not be stripped from ${LIBRARY}")
 endif()
 execute_process(COMMAND ${RX} ${LIBRARY} -o ${WORK}/symbols.cpp RESULT_VARIABLE fromSymbols OUTPUT_QUIET)
 execute_process(COMMAND ${RX} ${WORK}/stripped.so -o ${WORK}/unwind.cpp RESULT_VARIABLE fromUnwind OUTPUT_QUIET)
