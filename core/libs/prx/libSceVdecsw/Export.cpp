@@ -253,7 +253,7 @@ int deliveredPictureInfo(const OutputInfo* output, TInfo* info) {
     throw std::runtime_error("Vdecsw: picture info requested for a frame buffer no decoder returned");
 }
 
-void advance(std::uint64_t handle, Decoder& decoder) {
+int advance(std::uint64_t handle, Decoder& decoder) {
     while (decoder.pictures.size() < MaxQueuedPictures) {
         std::vector<std::uint8_t> pixels = takePixelBuffer(decoder);
         SceVideodec2::FrameBuffer frame{sizeof(SceVideodec2::FrameBuffer), pixels.data(), pixels.size(), false};
@@ -262,29 +262,41 @@ void advance(std::uint64_t handle, Decoder& decoder) {
             const auto* au = static_cast<const void*>(decoder.inputs.front().input.auData);
             auto input = decoder.inputs.front().input;
             input.auData = decoder.inputs.front().data.data();
+            int status = 0;
             try {
-                sceVideodec2Decode_nid_postfix(handle, &input, &frame, &output);
+                status = sceVideodec2Decode_nid_postfix(handle, &input, &frame, &output);
             } catch (...) {
                 recyclePixelBuffer(decoder, std::move(pixels), true);
                 decoder.inputs.pop_front();
                 decoder.consumed.push_back({au, 0u});
                 throw;
             }
+            if (status != 0) {
+                recyclePixelBuffer(decoder, std::move(pixels), true);
+                decoder.inputs.pop_front();
+                decoder.consumed.push_back({au, 0u});
+                return status;
+            }
 
             decoder.inputs.pop_front();
             decoder.consumed.push_back({au, output.isValid ? 1u : 0u});
         } else if (decoder.finalized && !decoder.drained) {
+            int status = 0;
             try {
-                sceVideodec2Flush_nid_postfix(handle, &frame, &output);
+                status = sceVideodec2Flush_nid_postfix(handle, &frame, &output);
             } catch (...) {
                 recyclePixelBuffer(decoder, std::move(pixels), true);
                 throw;
+            }
+            if (status != 0) {
+                recyclePixelBuffer(decoder, std::move(pixels), true);
+                return status;
             }
 
             decoder.drained = !output.isValid;
         } else {
             recyclePixelBuffer(decoder, std::move(pixels), false);
-            return;
+            return 0;
         }
         if (output.isValid) {
             const auto info = output.codecType == CodecVp9 ? PictureInfo{} : pictureInfo(handle, output);
@@ -293,6 +305,7 @@ void advance(std::uint64_t handle, Decoder& decoder) {
             recyclePixelBuffer(decoder, std::move(pixels), false);
         }
     }
+    return 0;
 }
 
 }
@@ -414,8 +427,7 @@ int APS5_VABI sceVdecswSetDecodeInput(std::uint64_t handle, const SceVideodec2::
         std::vector<std::uint8_t> auData(localInput.auSize);
         if (!copyIn(auData.data(), localInput.auData, auData.size())) throw std::runtime_error("Vdecsw: invalid decode input");
         decoder->inputs.push_back({localInput, std::move(auData)});
-        advance(handle, *decoder);
-        return 0;
+        return advance(handle, *decoder);
     } catch (const std::exception& error) {
         return VdecswFailure(error);
     }
@@ -428,7 +440,8 @@ int APS5_VABI sceVdecswTrySyncDecodeInput(std::uint64_t handle, InputResult* res
         if (local.thisSize < sizeof(InputResult)) throw std::runtime_error("Vdecsw: invalid decode input result");
         const auto decoder = findDecoder(handle);
         std::lock_guard lock(decoder->mutex);
-        advance(handle, *decoder);
+        const int inputStatus = advance(handle, *decoder);
+        if (inputStatus != 0) return inputStatus;
         if (!decoder->consumed.empty()) {
             local.decodedAu = decoder->consumed.front().au;
             local.outputFrameCount = decoder->consumed.front().frames;
@@ -477,7 +490,8 @@ int APS5_VABI sceVdecswTrySyncDecodeOutput(std::uint64_t handle, OutputInfo* out
         if (local.thisSize < sizeof(OutputInfo)) throw std::runtime_error("Vdecsw: invalid decode output info");
         const auto decoder = findDecoder(handle);
         std::lock_guard lock(decoder->mutex);
-        advance(handle, *decoder);
+        const int outputStatus = advance(handle, *decoder);
+        if (outputStatus != 0) return outputStatus;
         if (decoder->outputs.empty()) throw std::runtime_error("Vdecsw: output sync without an output buffer");
         const bool ended = decoder->finalized && decoder->drained;
         if (decoder->pictures.size() < (ended ? 1u : 2u)) {
@@ -605,8 +619,7 @@ int APS5_VABI sceVdecswFinalizeDecodeSequence(std::uint64_t handle) {
         const auto decoder = findDecoder(handle);
         std::lock_guard lock(decoder->mutex);
         decoder->finalized = true;
-        advance(handle, *decoder);
-        return 0;
+        return advance(handle, *decoder);
     } catch (const std::exception& error) {
         return VdecswFailure(error);
     }
