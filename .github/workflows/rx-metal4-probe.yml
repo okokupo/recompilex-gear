@@ -1,9 +1,6 @@
 name: Rx Metal 4 toolchain probe
 
 on:
-  push:
-    branches:
-      - 'metal4/**'
   workflow_dispatch:
     inputs:
       runner:

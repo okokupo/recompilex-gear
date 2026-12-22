@@ -11,17 +11,16 @@ on:
           - macos-26
           - macos-15-intel
           - macos-26-intel
-        default: macos-15
+        default: macos-26
         required: true
 
 permissions:
   contents: read
 
 jobs:
-  rx-probe:
-    if: github.ref == 'refs/heads/main'
-    runs-on: ${{ inputs.runner }}
-    timeout-minutes: 20
+  rx-metal4-probe:
+    runs-on: ${{ inputs.runner || 'macos-26' }}
+    timeout-minutes: 25
     defaults:
       run:
         shell: bash
@@ -31,50 +30,126 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Install build tools
-        run: brew install ninja ccache pkg-config
+      - name: Record the toolchain and the checked out sources
+        continue-on-error: true
+        run: |
+          sw_vers
+          uname -m
+          echo "runner_arch=$RUNNER_ARCH"
+          xcodebuild -version
+          xcrun clang --version | head -2
+          echo "default_sdk=$(xcrun --show-sdk-path) version=$(xcrun --show-sdk-version)"
+          ios=$(xcrun --sdk iphoneos --show-sdk-path)
+          echo "iphoneos_sdk=$ios"
+          echo "ios_sdk=$ios" >> "$GITHUB_ENV"
+          git log --format='%H %s' -4
+          git diff --stat HEAD^1 HEAD | tail -12 || true
+          : > "$GITHUB_WORKSPACE/metal4-probe2-results.txt"
 
-      - name: Select Xcode and verify host and target architectures
-        env:
-          RUNNER_LABEL: ${{ inputs.runner }}
-        run: bash tools/ios/prepare-hosted-runner.sh "$RUNNER_LABEL"
+      - name: Record the Metal 4 and MetalFX declarations the upscaler uses
+        continue-on-error: true
+        run: |
+          m="$ios_sdk/System/Library/Frameworks/Metal.framework/Headers"
+          f="$ios_sdk/System/Library/Frameworks/MetalFX.framework/Headers"
+          echo "--- MTL4CommandQueue.h: commit, waitForEvent, signalEvent"
+          grep -n -E '(commit|waitForEvent|signalEvent)' "$m/MTL4CommandQueue.h" || true
+          echo "--- MTL4CommandBuffer.h: beginCommandBuffer, endCommandBuffer"
+          grep -n -E '(beginCommandBuffer|endCommandBuffer)' "$m/MTL4CommandBuffer.h" || true
+          echo "--- MTLDevice.h: newCommandBuffer, newCommandAllocatorWithDescriptor, newCompilerWithDescriptor, newMTL4CommandQueueWithDescriptor"
+          grep -rn -E '(newCommandBuffer|newCommandAllocatorWithDescriptor|newCompilerWithDescriptor|newMTL4CommandQueueWithDescriptor|newSharedEvent)' "$m" --include='MTLDevice.h' --include='MTL4*.h' || true
+          echo "--- MTL4CommandAllocator.h: reset"
+          grep -rn -E '\breset\b' "$m" --include='MTL4CommandAllocator.h' || true
+          echo "--- MetalFX: supports, make, usage, encode"
+          grep -rn -E '(supportsMetal4FX|newSpatialScalerWithDevice|colorTextureUsage|outputTextureUsage|encodeToCommandBuffer|colorProcessingMode|inputContentWidth)' "$f" || true
 
-      - name: Build and package unsigned IPA
-        run: bash tools/ios/build-rx-probe.sh
+      - name: Compile and link the MetalFX upscaler and its stub for iOS arm64
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          git submodule update --init --depth=1 3rdparty/Vulkan-Headers
+          P=tools/ios/probes/metal4-probe2
+          A=core/libs/prx/libSceAgcDriver/Execution
+          R="$GITHUB_WORKSPACE/metal4-probe2-results.txt"
+          common=(-std=c++20 -arch arm64 -miphoneos-version-min=18.0 -isysroot "$ios_sdk" -Wall -Wextra -Icore/libs -I3rdparty/Vulkan-Headers/include)
+          record() { echo "$1 rc=$2" >> "$R"; }
+          report() {
+            local name=$1 rc=$2 log=$3
+            if [ "$rc" -eq 0 ]; then echo "PROBE $name OK warnings=$(grep -c 'warning:' "$log" || true)"; else echo "PROBE $name FAIL rc=$rc"; head -60 "$log"; fi
+            record "$name" "$rc"
+          }
+          rc=0; xcrun clang++ -x objective-c++ -fobjc-arc -Werror=unguarded-availability-new "${common[@]}" -c "$A/src/MetalFxUpscaler.mm" -o /tmp/MetalFxUpscaler.o > /tmp/metalfx_mm.log 2>&1 || rc=$?
+          report metalfx_mm_compile "$rc" /tmp/metalfx_mm.log
+          rc=0; xcrun clang++ -x c++ "${common[@]}" -c "$A/src/MetalFxUnavailable.cpp" -o /tmp/MetalFxUnavailable.o > /tmp/metalfx_stub.log 2>&1 || rc=$?
+          report metalfx_stub_compile "$rc" /tmp/metalfx_stub.log
+          rc=0; xcrun clang++ -x c++ -DAPS5_RX_GUEST "${common[@]}" -c "$A/src/MetalFxUnavailable.cpp" -o /tmp/MetalFxUnavailable_guest.o > /tmp/metalfx_stub_guest.log 2>&1 || rc=$?
+          report metalfx_stub_compile_guest "$rc" /tmp/metalfx_stub_guest.log
+          rc=0; xcrun clang++ -x c++ "${common[@]}" -c "$P/probe_main.cpp" -o /tmp/probe_main.o > /tmp/probe_main.log 2>&1 || rc=$?
+          report probe_main_compile "$rc" /tmp/probe_main.log
+          rc=0; xcrun clang++ -arch arm64 -miphoneos-version-min=18.0 -isysroot "$ios_sdk" /tmp/MetalFxUpscaler.o /tmp/probe_main.o -framework Foundation -framework Metal -framework MetalFX -o /tmp/bin_metalfx_mm > /tmp/metalfx_mm_link.log 2>&1 || rc=$?
+          report metalfx_mm_link "$rc" /tmp/metalfx_mm_link.log
+          rc=0; xcrun clang++ -arch arm64 -miphoneos-version-min=18.0 -isysroot "$ios_sdk" /tmp/MetalFxUnavailable.o /tmp/probe_main.o -o /tmp/bin_metalfx_stub > /tmp/metalfx_stub_link.log 2>&1 || rc=$?
+          report metalfx_stub_link "$rc" /tmp/metalfx_stub_link.log
+          rc=0; xcrun clang++ -x objective-c++ -fobjc-arc -Werror=unguarded-availability-new "${common[@]}" -c "$P/try_probe.mm" -o /tmp/try_probe_ios.o > /tmp/try_probe_ios.log 2>&1 || rc=$?
+          report try_probe_ios_compile "$rc" /tmp/try_probe_ios.log
+          mkdir -p stub/prx/libSceAgcDriver/Graphics/shaders
+          printf '#pragma once\n#include <cstdint>\ninline constexpr uint32_t SPLIT_SELECT_SPV[] = {\n0x00000000u,\n};\n' > stub/prx/libSceAgcDriver/Graphics/shaders/SplitSelect_spv.h
+          printf '#pragma once\n#define APS5_TRACE_COMMIT "probe"\n#define APS5_TRACE_DIRTY 1\n' > stub/prx/libSceAgcDriver/TraceRevision.hpp
+          inc=(-Icore/libs -Icore/recompiler/include -Icore/shader/recompiler -Icore/shader/recompiler/IntermediateRepresentation/include -Icore/shader/recompiler/ControlFlow/include -Icore/shader/recompiler/RdnaDecoder/include -I3rdparty/Vulkan-Headers/include -I3rdparty/SPIRV-Headers/include -I3rdparty/SDL2/include -Istub)
+          git submodule update --init --depth=1 3rdparty/SPIRV-Headers 3rdparty/SDL2
+          rc=0; xcrun clang++ -std=c++20 -Wall -Wextra -Werror=unguarded-availability-new "${inc[@]}" -x c++ -fsyntax-only -DVK_ENABLE_BETA_EXTENSIONS -DAPS5_ENABLE_TIMING_LOG=0 "$A/src/VulkanDevice.cpp" > /tmp/vulkandevice.log 2>&1 || rc=$?
+          report vulkandevice_syntax "$rc" /tmp/vulkandevice.log
+          echo "--- load commands and linked libraries of the iOS upscaler executable"
+          xcrun otool -l /tmp/bin_metalfx_mm 2>/dev/null | grep -A4 LC_BUILD_VERSION | head -6 || true
+          xcrun otool -L /tmp/bin_metalfx_mm 2>/dev/null || true
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: RxProbe-unsigned
-          path: |
-            RxProbe-unsigned.ipa
-            RxProbe-unsigned.zip
-            RxProbe-unsigned-manifest.json
-          if-no-files-found: error
-          retention-days: 14
+      - name: Run the launcher environment test with the Apple toolchain
+        continue-on-error: true
+        run: |
+          R="$GITHUB_WORKSPACE/metal4-probe2-results.txt"
+          rc=0; xcrun clang++ -std=c++20 -Wall -Wextra -Icore/recompiler/player core/recompiler/tests/LauncherEnv.cpp -o /tmp/launcher_env > /tmp/launcher_env.log 2>&1 || rc=$?
+          echo "launcher_env_compile rc=$rc" >> "$R"
+          if [ "$rc" -eq 0 ]; then /tmp/launcher_env; echo "launcher_env_run rc=$?" >> "$R"; else head -20 /tmp/launcher_env.log; fi
 
-      - name: Retain compiled-app recovery archive (not installable)
-        if: success()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: RxProbe-compiled-app-recovery-not-installable
-          path: build-rx-probe/RxProbe-compiled-recovery-not-installable.tar.gz
-          if-no-files-found: error
-          retention-days: 14
+      - name: Run the host probes for exceptions and the process environment
+        continue-on-error: true
+        run: |
+          P=tools/ios/probes/metal4-probe2
+          R="$GITHUB_WORKSPACE/metal4-probe2-results.txt"
+          rc=0; xcrun clang++ -x objective-c++ -fobjc-arc -std=c++20 -Wall -Wextra "$P/try_probe.mm" -framework Foundation -o /tmp/try_probe > /tmp/try_probe.log 2>&1 || rc=$?
+          echo "try_catch_compile rc=$rc" >> "$R"
+          if [ "$rc" -eq 0 ]; then /tmp/try_probe; echo "try_catch_run rc=$?" >> "$R"; else head -20 /tmp/try_probe.log; fi
+          rc=0; xcrun clang++ -x objective-c++ -fobjc-arc -std=c++20 -Wall -Wextra "$P/env_probe.mm" -framework Foundation -o /tmp/env_probe > /tmp/env_probe.log 2>&1 || rc=$?
+          echo "env_probe_compile rc=$rc" >> "$R"
+          if [ "$rc" -eq 0 ]; then /tmp/env_probe; /tmp/env_probe touched; echo "env_probe_run rc=$?" >> "$R"; else head -20 /tmp/env_probe.log; fi
 
-      - name: Retain unvalidated RxProbe diagnostics
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: RxProbe-unvalidated-diagnostics
-          path: |
-            build-rx-probe/rxprobe-cmake-configure.log
-            build-rx-probe/rxprobe-target-settings.log
-            build-rx-probe/rxreference-target-settings.log
-            build-rx-probe/rxprobe-build-settings.log
-            build-rx-probe/rxprobe-xcodebuild.log
-            build-rx-probe/rxprobe-app-provenance.json
-            build-rx-probe/RxProbe-compiled-recovery-not-installable.tar.gz
-            build-rx-probe/Release-iphoneos/RxProbe.app/**
-            build-rx-probe/unvalidated-candidate.*/**
-          if-no-files-found: warn
-          retention-days: 7
+      - name: Probe MoltenVK v1.4.2 on the host for the runtime facts
+        continue-on-error: true
+        run: |
+          P=tools/ios/probes/metal4-probe2
+          R="$GITHUB_WORKSPACE/metal4-probe2-results.txt"
+          dir="$RUNNER_TEMP/moltenvk-macos"
+          mkdir -p "$dir"
+          rc=0; curl --fail --location --retry 3 --silent --show-error "https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar" --output "$dir/MoltenVK-macos.tar" || rc=$?
+          echo "moltenvk_download rc=$rc" >> "$R"
+          if [ "$rc" -eq 0 ]; then
+            tar -xf "$dir/MoltenVK-macos.tar" -C "$dir"
+            dylib=$(find "$dir" -type f -name MoltenVK -path '*macos*' ! -path '*imulator*' | head -n 1)
+            if [ -z "$dylib" ]; then dylib=$(find "$dir" -type f -name 'libMoltenVK*.dylib' ! -path '*imulator*' | head -n 1); fi
+            echo "moltenvk=$dylib"
+            if [ -n "$dylib" ]; then
+              rc=0; xcrun clang++ -std=c++20 -Wall -Wextra -I3rdparty/Vulkan-Headers/include "$P/mvk_probe.cpp" -o /tmp/mvk_probe > /tmp/mvk_probe.log 2>&1 || rc=$?
+              echo "mvk_probe_compile rc=$rc" >> "$R"
+              if [ "$rc" -eq 0 ]; then /tmp/mvk_probe "$dylib"; echo "mvk_probe_run rc=$?" >> "$R"; else head -30 /tmp/mvk_probe.log; fi
+            else
+              echo "PROBE mvk_package FAIL: no macOS library in the archive"
+              find "$dir" -maxdepth 4 | head -30
+              echo "mvk_package rc=1" >> "$R"
+            fi
+          fi
+
+      - name: Summarize
+        if: always()
+        run: |
+          echo "--- results"
+          cat metal4-probe2-results.txt 2>/dev/null || echo "no results file"
+          if grep -v ' rc=0$' metal4-probe2-results.txt 2>/dev/null; then echo "PROBE SUMMARY some checks failed"; exit 1; fi
+          echo "PROBE SUMMARY all recorded checks passed"
