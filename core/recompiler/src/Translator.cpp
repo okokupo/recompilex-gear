@@ -2538,6 +2538,32 @@ std::vector<ImageSymbol> SplitOversized(const ElfImage& image, const ImageSymbol
     return pieces;
 }
 
+std::uint64_t SeededFunctionEnd(const ElfImage& image, ZydisDecoder& decoder, const ImageSymbol& function) {
+    const std::uint64_t begin = function.address;
+    const std::uint64_t end = begin + function.size;
+    std::uint64_t farthest = begin;
+    ZydisDecodedInstruction instruction;
+    ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
+    const auto decode = [&](std::uint64_t address) {
+        const auto bytes = image.Bytes(address, end - address);
+        return !bytes.empty() && ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder, bytes.data(), static_cast<ZyanUSize>(bytes.size()), &instruction, operands));
+    };
+    for (std::uint64_t address = begin; address < end && decode(address) && instruction.mnemonic != ZYDIS_MNEMONIC_INT3; address += instruction.length) farthest = address + instruction.length;
+    std::vector<std::uint64_t> work{begin};
+    std::set<std::uint64_t> visited;
+    while (!work.empty()) {
+        const std::uint64_t address = work.back();
+        work.pop_back();
+        if (address < begin || address >= end || !visited.insert(address).second || !decode(address)) continue;
+        farthest = std::max(farthest, address + instruction.length);
+        const auto category = instruction.meta.category;
+        if (category != ZYDIS_CATEGORY_UNCOND_BR && !IsBoundary(instruction)) work.push_back(address + instruction.length);
+        std::uint64_t target = 0;
+        if (DirectTarget(instruction, operands[0], address, target) && target >= begin && target < end) work.push_back(target);
+    }
+    return farthest;
+}
+
 std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<ImageSymbol> functions) {
     const auto started = StatisticsClock();
     const bool stats = StatisticsEnabled();
@@ -2573,6 +2599,8 @@ std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<Im
     const std::uint64_t splitLimit = seeding ? MaximumPieceBytes : OversizedFunctionBytes;
     std::size_t seedRound = DiscoveryRounds;
     bool seeded = !seeding;
+    std::size_t boundedSeeds = 0;
+    std::uint64_t boundedBytes = 0;
     for (std::size_t round = 0;; ++round) {
         std::size_t pass = 0;
         while (!pending.empty()) {
@@ -2631,7 +2659,17 @@ std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<Im
         std::vector<ImageSymbol> split;
         split.reserve(functions.size());
         bool changed = false;
-        for (const auto& function : functions) {
+        for (auto function : functions) {
+            const auto source = sources.find(function.address);
+            if (seeding && source != sources.end() && (source->second == FunctionSource::Pointer || source->second == FunctionSource::Prologue)) {
+                const auto bounded = SeededFunctionEnd(image, decoder, function) - function.address;
+                if (bounded < function.size) {
+                    ++boundedSeeds;
+                    boundedBytes += function.size - bounded;
+                    function.size = bounded;
+                    changed = true;
+                }
+            }
             if (function.size <= splitLimit) {
                 split.push_back(function);
                 continue;
@@ -2667,6 +2705,7 @@ std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<Im
         std::string summary;
         for (const auto& [name, count] : bySource) summary += std::format(" {}={}", name, count);
         StatisticsLine(std::format("rx-stats: sources functions={}{}\n", functions.size(), summary));
+        StatisticsLine(std::format("rx-stats: seed-bounds bounded={} dropped_bytes={}\n", boundedSeeds, boundedBytes));
         StatisticsLine(StatisticsSnapshot(functions, "discover-done", 0, StatisticsClock() - started));
         StatisticsTable(std::string("--- rx-stats top 20 functions (interrupted) ---\n  rank address bytes source name\n") + StatisticsTop(functions, 20));
         for (const auto& function : functions) {
