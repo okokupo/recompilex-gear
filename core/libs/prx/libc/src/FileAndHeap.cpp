@@ -672,7 +672,10 @@ FileStream* APS5_VABI freopen_nid_postfix(const char* filename, const char* mode
         errno = error;
         return nullptr;
     } catch (const std::bad_alloc&) { errno = 12; return nullptr; }
-      catch (const std::filesystem::filesystem_error&) { errno = 5; return nullptr; }
+      catch (const std::filesystem::filesystem_error& error) {
+        errno = error.code() == std::errc::filename_too_long ? 63 : error.code().value() != 0 ? error.code().value() : 5;
+        return nullptr;
+    }
 }
 
 static std::optional<FileStream*> OpenArchivedStream(const std::filesystem::path& path, const GuestFileMode& parsed) {

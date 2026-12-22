@@ -26,6 +26,11 @@
 #include <sstream>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#else
+#include <unistd.h>
+#endif
 #ifdef __APPLE__
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
@@ -311,12 +316,63 @@ void ReleaseFlexibleMappingRange(std::uintptr_t address, size_t len) {
     _releaseFlexible(address, len);
 }
 
+constexpr std::size_t DirectMemoryUnit = 64u * 1024u;
+
+std::size_t LargestContiguousGuestArena() {
+    constexpr std::size_t page = 4096;
+    if (GuestArena::GuestArenaHighestFree_nid_no_patch(DirectMemoryUnit, page) == 0) return 0;
+    std::size_t low = DirectMemoryUnit;
+    std::size_t high = DIRECT_MEMORY_SIZE;
+    while (high - low > DirectMemoryUnit) {
+        const std::size_t mid = low + (high - low) / 2 / DirectMemoryUnit * DirectMemoryUnit;
+        if (GuestArena::GuestArenaHighestFree_nid_no_patch(mid, page) != 0) low = mid;
+        else high = mid;
+    }
+    return low;
+}
+
+std::size_t HostPhysicalMemory() {
+#if defined(__APPLE__)
+    std::uint64_t bytes = 0;
+    std::size_t length = sizeof(bytes);
+    if (sysctlbyname("hw.memsize", &bytes, &length, nullptr, 0) != 0) return 0;
+    return static_cast<std::size_t>(bytes);
+#elif !defined(_WIN32)
+    const long pages = ::sysconf(_SC_PHYS_PAGES);
+    const long pageSize = ::sysconf(_SC_PAGESIZE);
+    if (pages <= 0 || pageSize <= 0) return 0;
+    return static_cast<std::size_t>(pages) * static_cast<std::size_t>(pageSize);
+#else
+    return 0;
+#endif
+}
+
+std::size_t DirectMemoryBudget(std::size_t requested) {
+    std::size_t budget = requested;
+    if (const char* cap = std::getenv("APS5_DIRECT_MEMORY_CAP")) {
+        char* end = nullptr;
+        const unsigned long long mib = std::strtoull(cap, &end, 10);
+        if (end != cap && mib > 0) budget = std::min(budget, static_cast<std::size_t>(mib) << 20);
+    }
+    const std::size_t arena = LargestContiguousGuestArena();
+    if (arena != 0) budget = std::min(budget, arena - arena / 4);
+    const std::size_t physical = HostPhysicalMemory();
+    if (physical != 0) budget = std::min(budget, physical / 2);
+    return budget / DirectMemoryUnit * DirectMemoryUnit;
+}
+
 size_t DirectMemorySize() {
     static const size_t size = [] {
-        if (std::getenv("APS5_DIRECT_MEMORY_FROM_FLEXIBLE") == nullptr) return DIRECT_MEMORY_SIZE;
-        const size_t flexible = _configuredFlexibleSize();
-        if (flexible >= GAME_MEMORY_SIZE) throw std::runtime_error("param.json kernel.flexibleMemorySize leaves no direct memory");
-        return GAME_MEMORY_SIZE - flexible;
+        const size_t requested = [&] {
+            if (std::getenv("APS5_DIRECT_MEMORY_FROM_FLEXIBLE") == nullptr) return DIRECT_MEMORY_SIZE;
+            const size_t flexible = _configuredFlexibleSize();
+            if (flexible >= GAME_MEMORY_SIZE) throw std::runtime_error("param.json kernel.flexibleMemorySize leaves no direct memory");
+            return GAME_MEMORY_SIZE - flexible;
+        }();
+        const size_t budget = DirectMemoryBudget(requested);
+        if (budget != requested)
+            std::fprintf(stderr, "direct memory: reporting 0x%zx of the requested 0x%zx bytes\n", budget, requested);
+        return budget;
     }();
     return size;
 }
