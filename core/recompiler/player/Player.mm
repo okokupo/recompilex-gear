@@ -8,6 +8,7 @@
 #include "InputProfile.hpp"
 #include "LiveContainerTweaks.hpp"
 #include "PaddleRows.hpp"
+#include "ReturnToLibrary.hpp"
 #include "ViewportLayout.hpp"
 #import "GearMenu.h"
 #import "LauncherSettingsVC.h"
@@ -41,6 +42,8 @@ std::vector<std::uint64_t> guestArguments;
 GuestEntry guestEntry = nullptr;
 EnterGuestMainStack enterGuestMainStack = nullptr;
 std::atomic<std::uint64_t> presentedFrames{0};
+bool quitting = false;
+rx::player::ParkWatch parkWatch;
 
 NSString* const DiagnosticsKey = @"RXShowDiagnostics";
 NSString* const HiddenGamesKey = @"RXHiddenGames";
@@ -243,6 +246,23 @@ NSString* ParameterTitle(NSDictionary* parameters) {
 
 void Report(NSString* message) {
     std::fprintf(stderr, "player: %s\n", message.UTF8String);
+}
+
+void SyncWrittenPathsNow() {
+    const auto sync = reinterpret_cast<SyncWrittenPaths>(dlsym(RTLD_DEFAULT, "SyncWrittenPaths_nid_no_patch"));
+    if (sync == nullptr) return;
+    try {
+        sync();
+        Report(@"quit: the written paths are synced");
+    } catch (const std::exception& error) {
+        Report([NSString stringWithFormat:@"quit: the written paths sync failed: %s", error.what()]);
+    } catch (...) {
+        Report(@"quit: the written paths sync failed with an unknown error");
+    }
+}
+
+void SyncWrittenPathsInBackground() {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{ SyncWrittenPathsNow(); });
 }
 
 UIWindowScene* ActiveWindowScene() {
@@ -538,6 +558,7 @@ BOOL AttachWindow(UIWindow* window) {
 @property(nonatomic, strong) NSTimer* timer;
 @property(nonatomic, assign) std::uint64_t lastFrames;
 @property(nonatomic, assign) CFTimeInterval lastTime;
+- (double)cpuPercent;
 @end
 
 @implementation RxDiagnostics
@@ -1984,7 +2005,7 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
 }
 
 - (void)showMenu:(UITapGestureRecognizer*)tap {
-    if (tap.state != UIGestureRecognizerStateEnded || self.adjusting || (self.menuWindow != nil && !self.menuWindow.hidden)) return;
+    if (tap.state != UIGestureRecognizerStateEnded || quitting || self.adjusting || (self.menuWindow != nil && !self.menuWindow.hidden)) return;
     UIWindowScene* scene = tap.view.window.windowScene ?: self.window.windowScene;
     self.menuWindow = [self menuWindowInScene:scene];
     self.menuWindow.hidden = NO;
@@ -2053,7 +2074,7 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
 }
 
 - (void)openGearMenu {
-    if (self.game == nil || self.adjusting || self.gearMenu.window == nil || (self.menuWindow != nil && !self.menuWindow.hidden)) return;
+    if (quitting || self.game == nil || self.adjusting || self.gearMenu.window == nil || (self.menuWindow != nil && !self.menuWindow.hidden)) return;
     [self.gearMenu wake];
     self.menuWindow = [self menuWindowInScene:self.gearMenu.window.windowScene ?: self.window.windowScene];
     self.menuWindow.hidden = NO;
@@ -2106,7 +2127,7 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
 
 - (void)confirmQuit {
     UIAlertController* confirm = [UIAlertController alertControllerWithTitle:@"退回游戏库？"
-        message:@"上次存档之后的进度会丢失。RecompileX 会关闭；重新打开可再选游戏。"
+        message:@"上次存档之后的进度会丢失。游戏会停下来，RecompileX 回到游戏库；回到游戏库以后，这次运行里不能再启动游戏。"
         preferredStyle:UIAlertControllerStyleAlert];
     __weak RxPlayerDelegate* weakSelf = self;
     [confirm addAction:[UIAlertAction actionWithTitle:@"退出" style:UIAlertActionStyleDestructive handler:^(UIAlertAction*) {
@@ -2115,16 +2136,108 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
     [confirm addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:^(UIAlertAction*) {
         [weakSelf closeMenu];
     }]];
-    [self.menuWindow.rootViewController presentViewController:confirm animated:YES completion:nil];
+    [self presentInMenu:confirm];
+}
+
+- (void)presentInMenu:(UIViewController*)controller {
+    UIViewController* root = self.menuWindow.rootViewController;
+    void (^present)(void) = ^{ [root presentViewController:controller animated:YES completion:nil]; };
+    if (root.presentedViewController != nil) [root dismissViewControllerAnimated:NO completion:present];
+    else present();
 }
 
 - (void)quitToLibrary {
-    Report(@"quitting to the library");
-    const auto sync = reinterpret_cast<SyncWrittenPaths>(dlsym(RTLD_DEFAULT, "SyncWrittenPaths_nid_no_patch"));
-    if (sync != nullptr) sync();
-    std::fflush(stdout);
-    std::fflush(stderr);
-    _exit(0);
+    if (quitting) return;
+    quitting = true;
+    [self closeMenu];
+    [self.gearMenu hide];
+    const auto arm = reinterpret_cast<void (*)()>(dlsym(RTLD_DEFAULT, "LibcStartExit_nid_postfix"));
+    const auto stop = reinterpret_cast<void (*)()>(dlsym(RTLD_DEFAULT, "LibcRequestShutdown_nid_postfix"));
+    if (arm == nullptr || stop == nullptr) {
+        Report(@"quit: this runtime cannot stop the game in place; ending the process");
+        [self endProcess];
+        return;
+    }
+    parkWatch = rx::player::ParkWatch();
+    arm();
+    stop();
+    Report(@"quit: the game is asked to stop; watching the processor load");
+    [self samplePark];
+}
+
+- (void)samplePark {
+    const double cpu = [self.diagnostics cpuPercent];
+    Report([NSString stringWithFormat:@"quit: processor load %.1f%% (sample %d)", cpu, parkWatch.Samples() + 1]);
+    switch (parkWatch.Observe(cpu)) {
+    case rx::player::ParkVerdict::Waiting:
+        [self performSelector:@selector(samplePark) withObject:nil afterDelay:0.25];
+        return;
+    case rx::player::ParkVerdict::StillRunning:
+        Report([NSString stringWithFormat:@"quit: the game is still running after %d samples; ending the process", parkWatch.Samples()]);
+        [self endProcess];
+        return;
+    case rx::player::ParkVerdict::Unverified:
+        Report(@"quit: the game's stop is not confirmed; returning to the library anyway");
+        break;
+    case rx::player::ParkVerdict::Parked:
+        Report(@"quit: the game stopped");
+        break;
+    }
+    [self returnToLibrary];
+}
+
+- (void)returnToLibrary {
+    SyncWrittenPathsInBackground();
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:UIWindowDidBecomeVisibleNotification object:nil];
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:UIWindowDidBecomeKeyNotification object:nil];
+    [self.displayParent.layer removeObserver:self forKeyPath:@"bounds"];
+    [self.displayMetal.layer removeObserver:self forKeyPath:@"bounds"];
+    [self.displayMetal.layer removeObserver:self forKeyPath:@"position"];
+    [self.displayBackdrop removeFromSuperview];
+    self.displayParent = nil;
+    self.displayMetal = nil;
+    self.displayBackdrop = nil;
+    for (UIWindow* window in self.watchedWindows)
+        for (UIGestureRecognizer* gesture in window.gestureRecognizers.copy)
+            if (gesture.delegate == self) [window removeGestureRecognizer:gesture];
+    self.window.rootViewController = [self stoppedLibrary];
+    self.window.hidden = NO;
+    [self.window makeKeyWindow];
+    for (UIWindow* window in self.watchedWindows)
+        if ([NSStringFromClass([window class]) hasPrefix:@"SDL_"]) window.hidden = YES;
+    [self.watchedWindows removeAllObjects];
+    self.game = nil;
+    Report(@"quit: back in the library");
+}
+
+- (RxLibraryController*)stoppedLibrary {
+    RxLibraryController* library = [[RxLibraryController alloc] init];
+    __weak RxPlayerDelegate* weakSelf = self;
+    library.launch = ^(RxGame*) {
+        RxPlayerDelegate* delegate = weakSelf;
+        UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"游戏已停止"
+            message:@"回到游戏库以后，这次运行里不能再启动游戏。要再玩，请关闭 RecompileX 再重新打开。"
+            preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"留在游戏库" style:UIAlertActionStyleCancel handler:nil]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"关闭 RecompileX" style:UIAlertActionStyleDestructive handler:^(UIAlertAction*) {
+            [delegate endProcess];
+        }]];
+        [delegate.window.rootViewController presentViewController:alert animated:YES completion:nil];
+    };
+    return library;
+}
+
+- (void)endProcess {
+    Report(@"quit: ending the process with _exit(0)");
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+        SyncWrittenPathsNow();
+        std::fflush(nullptr);
+        _exit(0);
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(8.0 * NSEC_PER_SEC)), dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+        Report(@"quit: the written paths sync did not finish within 8 seconds; ending the process with _exit(0)");
+        _exit(0);
+    });
 }
 
 - (void)prepareInputMapping {
