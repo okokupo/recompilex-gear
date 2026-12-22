@@ -29,6 +29,7 @@ public:
     const char* Status() const noexcept { return status; }
     bool Available() const noexcept { return available; }
     const char* Reason() const noexcept { return reason; }
+    const char* Submits() const noexcept { return submits; }
     bool Select(VkImage stage, std::uint32_t contentWidth, std::uint32_t contentHeight, VkImage destination, std::uint32_t outputWidth, std::uint32_t outputHeight) noexcept;
     bool Submit(std::uint64_t readyValue, std::uint64_t doneValue) noexcept;
     void Invalidate() noexcept;
@@ -40,6 +41,7 @@ private:
     std::unique_ptr<Impl> impl;
     bool available = false;
     const char* reason = "not probed";
+    const char* submits = "unknown";
 
     explicit MetalFxUpscaler(std::unique_ptr<Impl> implementation) noexcept;
 };

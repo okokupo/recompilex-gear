@@ -6,6 +6,7 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalFxUpscaler.hpp"
 #include <vulkan/vulkan_metal.h>
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <tuple>
 
@@ -21,6 +22,10 @@ struct ScalerKey {
 };
 
 constexpr ScalerKey kProbeKey{1920, 1080, 2560, 1440};
+
+bool IsZero(const char* text) {
+    return text != nullptr && std::strtod(text, nullptr) == 0.0;
+}
 
 MTLFXSpatialScalerDescriptor* ScalerDescriptor(const ScalerKey& key) {
     MTLFXSpatialScalerDescriptor* descriptor = [MTLFXSpatialScalerDescriptor new];
@@ -78,6 +83,11 @@ std::unique_ptr<MetalFxUpscaler> MetalFxUpscaler::Create(VkDevice device, VkInst
     auto& state = *upscaler->impl;
     const auto fail = [&upscaler](const char* why) { upscaler->status = why; upscaler->reason = why; return std::move(upscaler); };
     state.device = device;
+    const char* processSubmits = std::getenv("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS");
+    NSString* foundationSubmits = NSProcessInfo.processInfo.environment[@"MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS"];
+    const char* moltenVkSubmits = foundationSubmits.UTF8String;
+    const bool asynchronous = IsZero(processSubmits) || IsZero(moltenVkSubmits);
+    upscaler->submits = asynchronous ? "off" : moltenVkSubmits != nullptr ? "on" : "unknown";
     upscaler->status = "the system is older than 26";
     upscaler->reason = upscaler->status;
     VkExportMetalDeviceInfoEXT deviceInfo{VK_STRUCTURE_TYPE_EXPORT_METAL_DEVICE_INFO_EXT};
@@ -86,6 +96,7 @@ std::unique_ptr<MetalFxUpscaler> MetalFxUpscaler::Create(VkDevice device, VkInst
     VkExportMetalSharedEventInfoEXT eventInfo{VK_STRUCTURE_TYPE_EXPORT_METAL_SHARED_EVENT_INFO_EXT};
     eventInfo.semaphore = timeline;
     if (@available(iOS 26.0, macOS 26.0, *)) {
+        if (asynchronous) return fail("MoltenVK submits its queues asynchronously (MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=0); MetalFX needs synchronous queue submits, so remove the variable from the environment");
         upscaler->reason = "VK_EXT_metal_objects is unavailable";
         if (instanceProc != nullptr) state.exportObjects = reinterpret_cast<PFN_vkExportMetalObjectsEXT>(instanceProc(instance, "vkExportMetalObjectsEXT"));
         if (state.exportObjects != nullptr) {
