@@ -29,6 +29,8 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <cstdio>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 
@@ -548,7 +550,17 @@ int APS5_VABI sceKernelOpen(const char* path, int flags, std::uint16_t mode) {
     }
     if (path != nullptr && File::IsRandomDevicePath(path)) {
         if ((flags & SCE_KERNEL_O_ACCMODE) != SCE_KERNEL_O_RDONLY) throw std::runtime_error(std::string(__func__) + ": writing to " + path + " is not implemented");
-        if ((flags & (SCE_KERNEL_O_SHLOCK | SCE_KERNEL_O_EXLOCK)) != 0) NotImplemented_nid_no_patch("sceKernelOpen with O_SHLOCK or O_EXLOCK on the random device");
+        if ((flags & (SCE_KERNEL_O_SHLOCK | SCE_KERNEL_O_EXLOCK)) != 0) {
+            static std::mutex reportMutex;
+            static std::uint64_t reportCount = 0;
+            std::uint64_t occurrence;
+            {
+                std::lock_guard reportLock(reportMutex);
+                occurrence = ++reportCount;
+            }
+            if (ReportDirectMemoryOccurrence(occurrence))
+                std::fprintf(stderr, "rx: sceKernelOpen: ignoring O_SHLOCK/O_EXLOCK on %s (occurrence %llu)\n", path, static_cast<unsigned long long>(occurrence));
+        }
         const int fd = File::OpenRandomDevice();
         if (fd < 0) return File::KernelFileResult(savedErrno, SceErrorFromErrno(errno));
         File::RememberDescriptor(fd, flags);
