@@ -2472,6 +2472,47 @@ static void CheckDirectMapExhaustion() {
     for (const auto& [pointer, length] : held) GuestArenaRelease_nid_postfix(pointer, length);
     Require(sceKernelReleaseDirectMemory(phys, bytes) == 0);
 }
+
+static void CheckReserveExhaustion() {
+    using namespace GuestArena;
+    constexpr std::size_t alignment = 0x200000;
+    constexpr std::size_t bytes = 16 * 1024 * 1024;
+    constexpr std::size_t huge = std::size_t{512} << 30;
+    std::uintptr_t base;
+    std::size_t size;
+    GuestArenaRange_nid_postfix(&base, &size);
+    const auto limit = base + size;
+    std::vector<std::pair<void*, std::size_t>> held;
+    auto cursor = std::uintptr_t{0x200000000ull} + GuestAddressOffset;
+    while (cursor < limit) {
+        std::uintptr_t start = limit;
+        std::uintptr_t end = limit;
+        GuestArenaNextUsed_nid_no_patch(cursor, &start, &end);
+        if (start > cursor) {
+            auto& range = held.emplace_back(reinterpret_cast<void*>(cursor), std::min(start, limit) - cursor);
+            GuestArenaMarkUsed_nid_postfix(range.first, range.second);
+        }
+        Require(end > cursor);
+        cursor = end;
+    }
+    void* hinted = reinterpret_cast<void*>(0x1000000000ull + GuestAddressOffset);
+    Require(sceKernelReserveVirtualRange(&hinted, huge, 0, alignment) == SCE_KERNEL_ERROR_ENOMEM);
+    Require(hinted == reinterpret_cast<void*>(0x1000000000ull + GuestAddressOffset));
+    void* plain = nullptr;
+    Require(sceKernelReserveVirtualRange(&plain, bytes, 0, alignment) == SCE_KERNEL_ERROR_ENOMEM);
+    Require(plain == nullptr);
+    void* flexible = nullptr;
+    Require(sceKernelMapFlexibleMemory(&flexible, bytes, 3, 0) == SCE_KERNEL_ERROR_ENOMEM);
+    Require(flexible == nullptr);
+    for (const auto& [pointer, length] : held) GuestArenaRelease_nid_postfix(pointer, length);
+    Require(sceKernelReserveVirtualRange(&plain, bytes, 0, alignment) == 0);
+    Require(plain != nullptr && GuestArenaContains_nid_postfix(plain, bytes));
+    Require(sceKernelMunmap(reinterpret_cast<std::uintptr_t>(plain), bytes) == 0);
+    flexible = nullptr;
+    Require(sceKernelMapFlexibleMemory(&flexible, bytes, 3, 0) == 0);
+    Require(flexible != nullptr && GuestArenaContains_nid_postfix(flexible, bytes));
+    Require(sceKernelMunmap(reinterpret_cast<std::uintptr_t>(flexible), bytes) == 0);
+}
 #endif
 
 static void CheckUnhintedKernelMappingsLandInTheWindow() {
@@ -5871,6 +5912,7 @@ int main(int argc, char** argv) {
     CheckSharedArenaEnd();
 #if defined(__linux__) || defined(__APPLE__)
     CheckDirectMapExhaustion();
+    CheckReserveExhaustion();
 #endif
     CheckUnhintedKernelMappingsLandInTheWindow();
 #if defined(__linux__)

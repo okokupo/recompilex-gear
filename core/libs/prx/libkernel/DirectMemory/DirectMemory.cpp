@@ -1574,11 +1574,18 @@ static int MapAnonymous(void** addr, size_t len, int prot, int flags, size_t ali
         return 0;
     }
     ReplaceFixedOverlap(mutation, placed, len, flags);
+    void* mapped;
+    try {
 #ifdef _WIN32
-    void* mapped = MapAligned(placed, len, zero ? PROT_NONE : LinuxProtFromSce(prot), flags, alignment);
+        mapped = MapAligned(placed, len, zero ? PROT_NONE : LinuxProtFromSce(prot), flags, alignment);
 #else
-    void* mapped = MapAligned(placed, len, LinuxProtFromSce(prot), flags, alignment);
+        mapped = MapAligned(placed, len, LinuxProtFromSce(prot), flags, alignment);
 #endif
+    } catch (const std::system_error& error) {
+        if ((flags & GuestMapFixedFlag) != 0 || error.code() != std::errc::not_enough_memory) throw;
+        std::fprintf(stderr, "map anon: ENOMEM hint=%p bytes=0x%zx alignment=0x%zx prot=0x%x flags=0x%x\n", placed, len, alignment, prot, flags);
+        return SCE_KERNEL_ERROR_ENOMEM;
+    }
     try {
 #ifdef _WIN32
         if (zero) GuestArena::GuestArenaMapZero_nid_postfix(mapped, len);
@@ -2134,7 +2141,13 @@ int DoReserveVirtual(void** addr, size_t len, int flags, size_t alignment, bool*
             return SCE_KERNEL_ERROR_EINVAL;
         }
     } else {
-        mapped = MapAligned(*addr, len, PROT_NONE, 0, alignment);
+        try {
+            mapped = MapAligned(*addr, len, PROT_NONE, 0, alignment);
+        } catch (const std::system_error& error) {
+            if (error.code() != std::errc::not_enough_memory) throw;
+            std::fprintf(stderr, "reserve: ENOMEM hint=%p bytes=0x%zx alignment=0x%zx flags=0x%x\n", *addr, len, alignment, flags);
+            return SCE_KERNEL_ERROR_ENOMEM;
+        }
     }
     try {
         mutation.Add(mapped, len, false, false, false);
