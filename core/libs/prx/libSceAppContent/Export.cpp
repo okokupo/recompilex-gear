@@ -256,7 +256,12 @@ int APS5_VABI sceAppContentGetAddcontInfo(uint32_t service_label, const NpUnifie
             return copied ? 0 : SCE_APP_CONTENT_ERROR_PARAMETER;
         }
     }
-    return SCE_APP_CONTENT_ERROR_DRM_NO_ENTITLEMENT;
+    if (!AnyPS5::Entitlements::UnlockAllAddons()) return SCE_APP_CONTENT_ERROR_DRM_NO_ENTITLEMENT;
+    AppContentAddcontInfo unlocked{};
+    std::memcpy(unlocked.entitlement_label.data, label->data, sizeof(label->data));
+    unlocked.status = 4;
+    const bool copied = GuestCopyOut_nid_no_patch(info, &unlocked, sizeof(unlocked));
+    return copied ? 0 : SCE_APP_CONTENT_ERROR_PARAMETER;
 }
 
 int APS5_VABI sceAppContentGetAddcontInfoList(uint32_t serviceLabel, AppContentAddcontInfo* list, uint32_t listNum, uint32_t* hitNum) {

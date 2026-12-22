@@ -41,6 +41,18 @@ static void SetEntitlements(const std::filesystem::path& file) {
 #endif
 }
 
+static void SetUnlockAddons(const char* value) {
+#ifdef _WIN32
+    Require(_putenv_s("ANYPS5_UNLOCK_ADDONS", value == nullptr ? "" : value) == 0);
+#else
+    if (value == nullptr) {
+        Require(::unsetenv("ANYPS5_UNLOCK_ADDONS") == 0);
+    } else {
+        Require(::setenv("ANYPS5_UNLOCK_ADDONS", value, 1) == 0);
+    }
+#endif
+}
+
 struct EntitlementsTestGuard {
     std::filesystem::path root;
 #ifdef _WIN32
@@ -325,6 +337,23 @@ int main(int argc, char** argv) {
 
     NpUnifiedEntitlementLabel unlisted{};
     std::memcpy(unlisted.data, "UNLISTED00000001", 16);
+    Require(sceAppContentGetAddcontInfo(0, &unlisted, &info) == ErrorDrmNoEntitlement);
+    SetUnlockAddons("0");
+    Require(sceAppContentGetAddcontInfo(0, &unlisted, &info) == ErrorDrmNoEntitlement);
+    SetUnlockAddons("true");
+    Require(sceAppContentGetAddcontInfo(0, &unlisted, &info) == ErrorDrmNoEntitlement);
+    SetUnlockAddons("1");
+    errno = EBUSY;
+    std::memset(&info, 0x5a, sizeof(info));
+    Require(sceAppContentGetAddcontInfo(0, &unlisted, &info) == 0);
+    Require(std::strcmp(info.entitlement_label.data, "UNLISTED00000001") == 0 && info.status == 4);
+    Require(errno == EBUSY);
+    Require(sceAppContentGetAddcontInfo(0, &unlisted, reinterpret_cast<AppContentAddcontInfo*>(std::uintptr_t{0x10})) == ErrorParameter);
+    Require(errno == EBUSY);
+    Require(sceAppContentGetAddcontInfo(0, nullptr, &info) == ErrorParameter);
+    AppContentMountPoint unlistedMount{};
+    Require(sceAppContentAddcontMount(0, &unlisted, &unlistedMount) == ErrorNotFound);
+    SetUnlockAddons(nullptr);
     Require(sceAppContentGetAddcontInfo(0, &unlisted, &info) == ErrorDrmNoEntitlement);
 
     Require(access_nid_postfix("/addcont0/sample.txt", 0) == -1);
