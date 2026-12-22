@@ -1,8 +1,11 @@
 #include "rx/Runtime.hpp"
 
+#include <atomic>
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <string_view>
 #if !defined(_WIN32)
 #include <dlfcn.h>
 #endif
@@ -46,4 +49,78 @@ void UnknownTarget(GuestContext* context, std::uint64_t address, std::uint64_t t
     Stop(context, "branch to code with no translation", address, target);
 }
 
+namespace {
+
+struct ExportFailureSlot {
+    std::atomic<std::uint64_t> count{0};
+    char key[256];
+};
+
+constexpr std::size_t ExportFailureSlots = 128;
+
+std::atomic_flag ExportFailureLock;
+ExportFailureSlot ExportFailureTable[ExportFailureSlots];
+std::atomic<std::uint64_t> ExportFailureOverflow{0};
+
+std::uint64_t HashExportFailure(const char* key) noexcept {
+    std::uint64_t hash = 1469598103934665603ull;
+    for (const unsigned char* cursor = reinterpret_cast<const unsigned char*>(key); *cursor != 0; ++cursor) {
+        hash ^= *cursor;
+        hash *= 1099511628211ull;
+    }
+    return hash;
+}
+
+std::string_view ExportNameOf(const char* signature) noexcept {
+    const std::string_view text(signature);
+    const auto start = text.find("<&");
+    if (start != std::string_view::npos) {
+        const auto begin = start + 2;
+        const auto end = text.find_first_of(",>", begin);
+        return text.substr(begin, end == std::string_view::npos ? end : end - begin);
+    }
+    const auto marked = text.find("auto Function = ");
+    if (marked != std::string_view::npos) {
+        const auto begin = marked + 16;
+        const auto end = text.find(';', begin);
+        return text.substr(begin, end == std::string_view::npos ? end : end - begin);
+    }
+    return text;
+}
+
+std::uint64_t CountExportFailure(const char* key) noexcept {
+    const std::size_t length = std::strlen(key) + 1;
+    std::size_t index = static_cast<std::size_t>(HashExportFailure(key)) % ExportFailureSlots;
+    while (ExportFailureLock.test_and_set(std::memory_order_acquire)) {
+    }
+    for (std::size_t probe = 0; probe < ExportFailureSlots; ++probe) {
+        ExportFailureSlot& slot = ExportFailureTable[index];
+        if (slot.count.load(std::memory_order_relaxed) == 0) {
+            std::memcpy(slot.key, key, length);
+            const auto occurrence = slot.count.fetch_add(1, std::memory_order_relaxed) + 1;
+            ExportFailureLock.clear(std::memory_order_release);
+            return occurrence;
+        }
+        if (std::memcmp(slot.key, key, length) == 0) {
+            const auto occurrence = slot.count.fetch_add(1, std::memory_order_relaxed) + 1;
+            ExportFailureLock.clear(std::memory_order_release);
+            return occurrence;
+        }
+        index = (index + 1) % ExportFailureSlots;
+    }
+    ExportFailureLock.clear(std::memory_order_release);
+    return ExportFailureOverflow.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+
+}
+
+void ReportExportFailure(const char* signature, std::uint64_t stackPointer, const char* type, const char* what) noexcept {
+    char key[sizeof(ExportFailureTable[0].key)];
+    std::snprintf(key, sizeof(key), "%s|%s", signature != nullptr ? signature : "", what != nullptr ? what : "");
+    const std::uint64_t occurrence = CountExportFailure(key);
+    if (occurrence != 1 && occurrence != 10 && occurrence != 100 && occurrence != 1000 && occurrence % 100000 != 0) return;
+    const auto name = ExportNameOf(signature != nullptr ? signature : "");
+    std::fprintf(stderr, "rx: export %.*s failed with %s: %s (guest rsp 0x%" PRIx64 "; occurrence %" PRIu64 ")\n",
+        static_cast<int>(name.size()), name.data(), type != nullptr ? type : "?", what != nullptr ? what : "?", stackPointer, occurrence);
+}
 }

@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <cstddef>
+#include <exception>
 #include <mutex>
 #include <vector>
 
@@ -82,3 +83,5 @@ bool FileMappingPastEnd(std::uintptr_t address);
 #endif
 
 #endif
+
+int DirectMemoryErrorFromException(const char* site, const std::exception& error) noexcept;
