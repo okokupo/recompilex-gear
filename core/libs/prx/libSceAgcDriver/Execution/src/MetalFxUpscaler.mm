@@ -22,8 +22,8 @@ MTLFXSpatialScalerDescriptor* ProbeDescriptor() {
 
 struct MetalFxUpscaler::Impl {
     id<MTLDevice> device = nil;
-    id<MTL4CommandQueue> queue = nil;
-    id<MTL4Compiler> compiler = nil;
+    id queue = nil;
+    id compiler = nil;
 };
 
 MetalFxUpscaler::MetalFxUpscaler() : impl(std::make_unique<Impl>()) {
