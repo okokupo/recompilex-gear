@@ -6,12 +6,14 @@
 #include <bit>
 #include <cstdio>
 #include <format>
+#include <iterator>
 #include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace rx {
@@ -1903,6 +1905,124 @@ std::string PartName(std::size_t index) {
 
 }
 
+constexpr std::uint64_t OversizedFunctionBytes = 1ull << 20;
+constexpr std::uint64_t MaximumPieceBytes = 1ull << 16;
+constexpr std::size_t DiscoveryRounds = 16;
+
+bool DirectTarget(const ZydisDecodedInstruction& instruction, const ZydisDecodedOperand& operand, std::uint64_t address, std::uint64_t& target) {
+    const auto category = instruction.meta.category;
+    if (operand.type != ZYDIS_OPERAND_TYPE_IMMEDIATE) return false;
+    if (category != ZYDIS_CATEGORY_CALL && category != ZYDIS_CATEGORY_UNCOND_BR && category != ZYDIS_CATEGORY_COND_BR) return false;
+    return ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&instruction, &operand, address, &target));
+}
+
+bool IsStub(ZydisDecoder& decoder, std::span<const std::uint8_t> head) {
+    ZydisDecodedInstruction instruction;
+    ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
+    if (head.empty() || ZYAN_FAILED(ZydisDecoderDecodeFull(&decoder, head.data(), static_cast<ZyanUSize>(head.size()), &instruction, operands))) return false;
+    return instruction.mnemonic == ZYDIS_MNEMONIC_JMP && operands[0].type == ZYDIS_OPERAND_TYPE_MEMORY && operands[0].mem.base == ZYDIS_REGISTER_RIP;
+}
+
+bool IsBoundary(const ZydisDecodedInstruction& instruction) {
+    if (instruction.meta.category == ZYDIS_CATEGORY_RET) return true;
+    return instruction.mnemonic == ZYDIS_MNEMONIC_UD2 || instruction.mnemonic == ZYDIS_MNEMONIC_HLT || instruction.mnemonic == ZYDIS_MNEMONIC_INT3;
+}
+
+std::vector<ImageSymbol> SplitOversized(const ElfImage& image, const ImageSymbol& function, ZydisDecoder& decoder) {
+    const std::uint64_t begin = function.address;
+    const std::uint64_t end = function.address + function.size;
+    std::map<std::uint64_t, std::uint8_t> lengths;
+    std::map<std::uint64_t, std::uint64_t> branches;
+    std::set<std::uint64_t> knownRoots{begin};
+    std::vector<std::uint64_t> roots{begin};
+    while (!roots.empty()) {
+        const std::uint64_t root = roots.back();
+        roots.pop_back();
+        std::vector<std::pair<std::uint64_t, bool>> work{{root, false}};
+        while (!work.empty()) {
+            const std::uint64_t address = work.back().first;
+            const bool linear = work.back().second;
+            work.pop_back();
+            if (address < begin || address >= end || lengths.contains(address)) continue;
+            if (linear && knownRoots.contains(address)) continue;
+            const auto bytes = image.Bytes(address, end - address);
+            ZydisDecodedInstruction instruction;
+            ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT]{};
+            if (bytes.empty() || ZYAN_FAILED(ZydisDecoderDecodeFull(&decoder, bytes.data(), static_cast<ZyanUSize>(bytes.size()), &instruction, operands))) continue;
+            lengths.emplace(address, static_cast<std::uint8_t>(instruction.length));
+            std::uint64_t target = 0;
+            const auto category = instruction.meta.category;
+            const bool direct = DirectTarget(instruction, operands[0], address, target);
+            const std::uint64_t next = address + instruction.length;
+            if (category == ZYDIS_CATEGORY_COND_BR) {
+                if (direct) {
+                    branches.emplace(address, target);
+                    work.emplace_back(target, false);
+                }
+                work.emplace_back(next, linear);
+            } else if (category == ZYDIS_CATEGORY_UNCOND_BR) {
+                if (direct) {
+                    branches.emplace(address, target);
+                    work.emplace_back(target, false);
+                }
+                if (!direct || linear) work.emplace_back(next, true);
+            } else if (category == ZYDIS_CATEGORY_CALL) {
+                work.emplace_back(next, linear);
+                if (direct && target > begin && target < end && knownRoots.insert(target).second &&
+                    !IsStub(decoder, image.Bytes(target, ZYDIS_MAX_INSTRUCTION_LENGTH))) roots.push_back(target);
+            } else if (IsBoundary(instruction)) {
+                if (linear && instruction.meta.category == ZYDIS_CATEGORY_RET) work.emplace_back(next, linear);
+            } else {
+                work.emplace_back(next, linear);
+            }
+        }
+    }
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> runs;
+    std::uint64_t runBegin = 0;
+    std::uint64_t runEnd = 0;
+    for (const auto& [address, length] : lengths) {
+        if (address != runEnd || knownRoots.contains(address)) {
+            if (runEnd > runBegin) runs.emplace_back(runBegin, runEnd);
+            runBegin = address;
+        }
+        runEnd = address + length;
+    }
+    if (runEnd > runBegin) runs.emplace_back(runBegin, runEnd);
+    std::vector<ImageSymbol> pieces;
+    const auto emit = [&](std::uint64_t pieceBegin, std::uint64_t pieceEnd) {
+        char name[32];
+        std::snprintf(name, sizeof(name), "sub_%llx", static_cast<unsigned long long>(pieceBegin));
+        pieces.push_back({name, pieceBegin, pieceEnd - pieceBegin});
+    };
+    for (const auto& [pieceBegin, pieceEnd] : runs) {
+        std::uint64_t start = pieceBegin;
+        while (pieceEnd - start > MaximumPieceBytes) {
+            std::uint64_t cut = 0;
+            for (auto candidate = lengths.lower_bound(start + MaximumPieceBytes); candidate != lengths.end() && candidate->first < pieceEnd; ++candidate) {
+                bool safe = true;
+                for (const auto& [from, to] : branches) {
+                    if (from < start || from >= pieceEnd || to == candidate->first) continue;
+                    if ((from < candidate->first) != (to < candidate->first)) {
+                        safe = false;
+                        break;
+                    }
+                }
+                if (safe) {
+                    cut = candidate->first;
+                    break;
+                }
+            }
+            if (cut == 0) break;
+            emit(start, cut);
+            start = cut;
+        }
+        emit(start, pieceEnd);
+    }
+    if (pieces.size() == 1 && pieces.front().size == function.size) return {function};
+    if (!pieces.empty() && pieces.front().address == function.address) pieces.front().name = function.name;
+    return pieces;
+}
+
 std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<ImageSymbol> functions) {
     std::sort(functions.begin(), functions.end(), [](const ImageSymbol& left, const ImageSymbol& right) { return left.address < right.address; });
     const auto covered = [&](std::uint64_t address) {
@@ -1920,44 +2040,66 @@ std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<Im
     ZydisDecoder decoder;
     ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
     std::vector<ImageSymbol> pending = functions;
-    while (!pending.empty()) {
-        std::vector<std::uint64_t> found;
-        for (const auto& function : pending) {
-            const auto bytes = image.Bytes(function.address, function.size);
-            ZydisDecodedInstruction instruction;
-            ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
-            for (std::uint64_t offset = 0; offset < bytes.size();) {
-                if (ZYAN_FAILED(ZydisDecoderDecodeFull(&decoder, bytes.data() + offset, bytes.size() - offset, &instruction, operands))) break;
-                const std::uint64_t address = function.address + offset;
-                offset += instruction.length;
-                const bool transfer = instruction.meta.category == ZYDIS_CATEGORY_CALL || instruction.meta.category == ZYDIS_CATEGORY_UNCOND_BR ||
-                                      instruction.meta.category == ZYDIS_CATEGORY_COND_BR;
-                if (!transfer || operands[0].type != ZYDIS_OPERAND_TYPE_IMMEDIATE) continue;
-                std::uint64_t target = 0;
-                if (ZYAN_FAILED(ZydisCalcAbsoluteAddress(&instruction, &operands[0], address, &target))) continue;
-                if (segmentEnd(target) == 0 || covered(target)) continue;
-                const auto head = image.Bytes(target, std::min<std::uint64_t>(ZYDIS_MAX_INSTRUCTION_LENGTH, segmentEnd(target) - target));
-                ZydisDecodedInstruction first;
-                ZydisDecodedOperand firstOperands[ZYDIS_MAX_OPERAND_COUNT];
-                const bool stub = ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder, head.data(), head.size(), &first, firstOperands)) &&
-                                  first.mnemonic == ZYDIS_MNEMONIC_JMP && firstOperands[0].type == ZYDIS_OPERAND_TYPE_MEMORY &&
-                                  firstOperands[0].mem.base == ZYDIS_REGISTER_RIP;
-                if (!stub) found.push_back(target);
+    for (std::size_t round = 0;; ++round) {
+        while (!pending.empty()) {
+            std::vector<std::uint64_t> found;
+            for (const auto& function : pending) {
+                const auto bytes = image.Bytes(function.address, function.size);
+                ZydisDecodedInstruction instruction;
+                ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
+                for (std::uint64_t offset = 0; offset < bytes.size();) {
+                    if (ZYAN_FAILED(ZydisDecoderDecodeFull(&decoder, bytes.data() + offset, bytes.size() - offset, &instruction, operands))) break;
+                    const std::uint64_t address = function.address + offset;
+                    offset += instruction.length;
+                    const bool transfer = instruction.meta.category == ZYDIS_CATEGORY_CALL || instruction.meta.category == ZYDIS_CATEGORY_UNCOND_BR ||
+                                          instruction.meta.category == ZYDIS_CATEGORY_COND_BR;
+                    if (!transfer || operands[0].type != ZYDIS_OPERAND_TYPE_IMMEDIATE) continue;
+                    std::uint64_t target = 0;
+                    if (ZYAN_FAILED(ZydisCalcAbsoluteAddress(&instruction, &operands[0], address, &target))) continue;
+                    if (segmentEnd(target) == 0 || covered(target)) continue;
+                    const auto head = image.Bytes(target, std::min<std::uint64_t>(ZYDIS_MAX_INSTRUCTION_LENGTH, segmentEnd(target) - target));
+                    ZydisDecodedInstruction first;
+                    ZydisDecodedOperand firstOperands[ZYDIS_MAX_OPERAND_COUNT];
+                    const bool stub = ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder, head.data(), head.size(), &first, firstOperands)) &&
+                                      first.mnemonic == ZYDIS_MNEMONIC_JMP && firstOperands[0].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+                                      firstOperands[0].mem.base == ZYDIS_REGISTER_RIP;
+                    if (!stub) found.push_back(target);
+                }
+            }
+            std::sort(found.begin(), found.end());
+            found.erase(std::unique(found.begin(), found.end()), found.end());
+            pending.clear();
+            for (const std::uint64_t start : found) {
+                if (covered(start)) continue;
+                const auto next = std::upper_bound(functions.begin(), functions.end(), start, [](std::uint64_t value, const ImageSymbol& symbol) { return value < symbol.address; });
+                const std::uint64_t end = next == functions.end() ? segmentEnd(start) : std::min(next->address, segmentEnd(start));
+                char name[32];
+                std::snprintf(name, sizeof(name), "sub_%llx", static_cast<unsigned long long>(start));
+                const ImageSymbol symbol{name, start, end - start};
+                functions.insert(next, symbol);
+                pending.push_back(symbol);
             }
         }
-        std::sort(found.begin(), found.end());
-        found.erase(std::unique(found.begin(), found.end()), found.end());
-        pending.clear();
-        for (const std::uint64_t start : found) {
-            if (covered(start)) continue;
-            const auto next = std::upper_bound(functions.begin(), functions.end(), start, [](std::uint64_t value, const ImageSymbol& symbol) { return value < symbol.address; });
-            const std::uint64_t end = next == functions.end() ? segmentEnd(start) : std::min(next->address, segmentEnd(start));
-            char name[32];
-            std::snprintf(name, sizeof(name), "sub_%llx", static_cast<unsigned long long>(start));
-            const ImageSymbol symbol{name, start, end - start};
-            functions.insert(next, symbol);
-            pending.push_back(symbol);
+        if (round == DiscoveryRounds) break;
+        std::vector<ImageSymbol> split;
+        split.reserve(functions.size());
+        bool changed = false;
+        for (const auto& function : functions) {
+            if (function.size <= OversizedFunctionBytes) {
+                split.push_back(function);
+                continue;
+            }
+            auto pieces = SplitOversized(image, function, decoder);
+            if (pieces.size() == 1 && pieces.front().size == function.size) {
+                split.push_back(function);
+                continue;
+            }
+            changed = true;
+            split.insert(split.end(), std::make_move_iterator(pieces.begin()), std::make_move_iterator(pieces.end()));
         }
+        if (!changed) break;
+        functions = std::move(split);
+        pending = functions;
     }
     return functions;
 }
