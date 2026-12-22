@@ -85,8 +85,11 @@ RX_HEADERS = REPO / "core" / "recompiler" / "include"
 LEVELS = {"-O0": "-O0", "-O1": "-O0", "-O2": "-O1", "-O3": "-O2"}
 JOURNAL = "compile-journal.jsonl"
 SUMMARY = "compile-summary.txt"
+DEFAULT_LABELS = 2000
 OUTCOME = {"ok": "", "cached": " (unchanged)", "failed": " (failed)", "timeout": " (timed out)", "error": " (error)"}
 UNKNOWN = object()
+FUNCTION = re.compile(rb"^(?:static\s+|inline\s+)*void\s+\w+\(")
+CASE = re.compile(rb"^\s*case\b")
 
 
 def file_digest(digest, path):
@@ -117,8 +120,20 @@ def job_limit(jobs, budget, available=UNKNOWN, cpus=None):
     return max(1, min(jobs, cpus, available // budget))
 
 
-def unit_flags(flags, size, threshold):
-    return [LEVELS.get(flag, flag) for flag in flags] if threshold and size > threshold else list(flags)
+def unit_flags(flags, size, threshold, labels, label_threshold):
+    unit = [LEVELS.get(flag, flag) for flag in flags] if threshold and size > threshold else list(flags)
+    return ["-O0" if flag.startswith("-O") else flag for flag in unit] if label_threshold and labels > label_threshold else unit
+
+
+def largest_case_count(source):
+    largest, current = 0, 0
+    with source.open("rb") as stream:
+        for line in stream:
+            if FUNCTION.match(line):
+                largest, current = max(largest, current), 0
+            elif CASE.match(line):
+                current += 1
+    return max(largest, current)
 
 
 def resident_peak_kb(pid):
@@ -140,7 +155,7 @@ def timestamp():
     return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
 
 
-def compile_all(clang, flags, sources, objects, jobs, out, threshold=0, timeout=0):
+def compile_all(clang, flags, sources, objects, jobs, out, threshold=0, timeout=0, label_threshold=0):
     objects.mkdir(parents=True, exist_ok=True)
     out.mkdir(parents=True, exist_ok=True)
     headers = "".join(path.read_text() for path in sorted((RX_HEADERS / "rx").glob("*.hpp")))
@@ -150,10 +165,11 @@ def compile_all(clang, flags, sources, objects, jobs, out, threshold=0, timeout=
 
     def one(source):
         size = source.stat().st_size
-        unit = unit_flags(flags, size, threshold)
+        labels = largest_case_count(source)
+        unit = unit_flags(flags, size, threshold, labels, label_threshold)
         target, stamp, errors = (objects / (source.stem + suffix) for suffix in (".o", ".sha256", ".stderr"))
         digest = file_digest(hashlib.sha256((" ".join(str(flag) for flag in unit) + headers).encode()), source)
-        record = {"file": source.name, "bytes": size, "opt": next((flag for flag in unit if flag in LEVELS), None), "start": None, "end": None, "seconds": 0.0,
+        record = {"file": source.name, "bytes": size, "max_labels": labels, "opt": next((flag for flag in unit if flag in LEVELS), None), "start": None, "end": None, "seconds": 0.0,
                   "peak_rss_kb": None, "rc": None, "stderr": None, "status": "ok"}
         if target.exists() and stamp.exists() and stamp.read_text() == digest:
             record["status"] = "cached"
@@ -197,7 +213,7 @@ def compile_all(clang, flags, sources, objects, jobs, out, threshold=0, timeout=
         try:
             record = one(source)
         except Exception as error:
-            record = {"file": source.name, "bytes": source.stat().st_size if source.exists() else None, "opt": None, "start": None, "end": timestamp(), "seconds": 0.0,
+            record = {"file": source.name, "bytes": source.stat().st_size if source.exists() else None, "max_labels": None, "opt": None, "start": None, "end": timestamp(), "seconds": 0.0,
                       "peak_rss_kb": None, "rc": None, "stderr": None, "status": "error", "error": f"{type(error).__name__}: {error}"}
         with lock:
             tally[record["status"]] += 1
@@ -223,7 +239,7 @@ def compile_all(clang, flags, sources, objects, jobs, out, threshold=0, timeout=
             levels[record["opt"]] = levels.get(record["opt"], 0) + 1
     lines = [f"compile summary {timestamp()}",
              f"files {total}  ok {tally['ok']}  cached {tally['cached']}  failed {tally['failed']}  timed out {tally['timeout']}  error {tally['error']}  wall {time.monotonic() - started:.1f} s",
-             f"jobs {max(1, jobs)}  size threshold {threshold} B (larger files compile one level lower)  timeout {timeout} s  compiled by level: "
+             f"jobs {max(1, jobs)}  size threshold {threshold} B (larger files compile one level lower)  case-label threshold {label_threshold} (a file with a function of more case labels compiles at -O0)  timeout {timeout} s  compiled by level: "
              + (", ".join(f"{level}: {count}" for level, count in sorted(levels.items(), key=lambda item: str(item[0]))) or "nothing"),
              f"journal {journal}"]
     for status in ("failed", "timeout", "error"):
@@ -401,7 +417,8 @@ def main():
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
     parser.add_argument("--parts", type=int, default=0, help="translation parts (default: four per job, at least 32)")
     parser.add_argument("--player", type=pathlib.Path, help="a RecompileX player IPA you made before, to add this game to its library (default: the artifact's RxPlayer-unsigned.ipa)")
-    parser.add_argument("--compile-o0-above", type=int, default=512 * 1024, metavar="BYTES", help="compile translation units larger than BYTES one optimization level lower (-O1 becomes -O0) (default: 524288; 0 keeps the level for every file)")
+    parser.add_argument("--compile-o0-above", type=int, default=0, metavar="BYTES", help="compile translation units larger than BYTES one optimization level lower (-O1 becomes -O0) (default: 0, every file keeps its level)")
+    parser.add_argument("--compile-o0-labels-above", type=int, default=DEFAULT_LABELS, metavar="CASES", help=f"compile translation units holding a function with more than CASES case labels at -O0 (default: {DEFAULT_LABELS}; 0 keeps the level for every file)")
     parser.add_argument("--compile-budget-mb", type=int, default=512, metavar="MiB", help="memory one compile job may take; jobs = min(--jobs, cpus, available memory / budget) (default: 512; 0 applies no memory limit)")
     parser.add_argument("--compile-timeout", type=float, default=0, metavar="SECONDS", help="kill a compile job that runs longer than SECONDS and count it as a failure (default: 0, no limit)")
     args = parser.parse_args()
@@ -453,8 +470,8 @@ def main():
     jobs = job_limit(args.jobs, budget, available)
     log(f"compiling {len(sources)} files for iOS with {jobs} jobs; the largest can take a long time"
         + ("" if jobs == args.jobs else f" ({args.jobs} requested, {os.cpu_count() or 2} cpus, {available / 2**30:.1f} GiB available, {args.compile_budget_mb} MiB per job)")
-        + f"; files over {args.compile_o0_above} B compile one level lower; every file lands in {out / JOURNAL}")
-    compile_all(clang, [*flags, "-I", translated], sources, objects, jobs, out, args.compile_o0_above, args.compile_timeout)
+        + f"; files over {args.compile_o0_above} B compile one level lower and files with a function of more than {args.compile_o0_labels_above} case labels compile at -O0; every file lands in {out / JOURNAL}")
+    compile_all(clang, [*flags, "-I", translated], sources, objects, jobs, out, args.compile_o0_above, args.compile_timeout, args.compile_o0_labels_above)
     run([tool("clang-18", "clang"), "--target=" + TARGET, "-c", "-I", image, image / "Image.s", "-o", objects / "Image_s.o"])
 
     library = link(work, prx, runtime, app)
