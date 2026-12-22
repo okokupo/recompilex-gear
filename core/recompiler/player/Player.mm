@@ -2139,13 +2139,6 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
     [self presentInMenu:confirm];
 }
 
-- (void)presentInMenu:(UIViewController*)controller {
-    UIViewController* root = self.menuWindow.rootViewController;
-    void (^present)(void) = ^{ [root presentViewController:controller animated:YES completion:nil]; };
-    if (root.presentedViewController != nil) [root dismissViewControllerAnimated:NO completion:present];
-    else present();
-}
-
 - (void)quitToLibrary {
     if (quitting) return;
     quitting = true;
