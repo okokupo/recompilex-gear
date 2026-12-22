@@ -100,6 +100,17 @@ void checkThrows(TAction action) {
 }
 
 template <typename TAction>
+bool refused(TAction action) {
+    const int result = action();
+    return static_cast<unsigned>(result) >= 0x811D0101u && static_cast<unsigned>(result) <= 0x811D0203u;
+}
+
+template <typename TAction>
+void checkRefused(TAction action) {
+    check(refused(action), "expected an error code from the export");
+}
+
+template <typename TAction>
 bool tryProjection(TAction action) {
     try {
         action();
@@ -185,24 +196,24 @@ void testFailures() {
     DecoderConfigInfo config{sizeof(DecoderConfigInfo), 0, 2, 100, 0, static_cast<std::int32_t>(Width), static_cast<std::int32_t>(Height), 4, 1};
     DecoderMemoryInfo memory{sizeof(DecoderMemoryInfo)};
     std::uint64_t handle = 0;
-    checkThrows([&] { sceVideodec2CreateDecoder_nid_postfix(&config, &memory, &handle); });
+    checkRefused([&] { return sceVideodec2CreateDecoder_nid_postfix(&config, &memory, &handle); });
     check(handle == 0, "unsupported codec created a decoder");
     config.codecType = 1;
     config.maxFrameWidth = 0;
-    checkThrows([&] { sceVideodec2QueryDecoderMemoryInfo_nid_postfix(&config, &memory); });
+    checkRefused([&] { return sceVideodec2QueryDecoderMemoryInfo_nid_postfix(&config, &memory); });
     check(memory.cpuMemorySize != 0 && memory.maxFrameBufferSize == 0, "invalid dimensions keep the work sizes written before the throw");
     config.maxFrameWidth = Width;
     errno = 71;
-    checkThrows([&] { sceVideodec2QueryDecoderMemoryInfo_nid_postfix(reinterpret_cast<const DecoderConfigInfo*>(0x10), &memory); });
-    checkThrows([&] { sceVideodec2QueryDecoderMemoryInfo_nid_postfix(&config, reinterpret_cast<DecoderMemoryInfo*>(0x10)); });
+    checkRefused([&] { return sceVideodec2QueryDecoderMemoryInfo_nid_postfix(reinterpret_cast<const DecoderConfigInfo*>(0x10), &memory); });
+    checkRefused([&] { return sceVideodec2QueryDecoderMemoryInfo_nid_postfix(&config, reinterpret_cast<DecoderMemoryInfo*>(0x10)); });
     check(errno == 71, "memory query preserves errno");
     check(memory.maxFrameBufferSize == 0, "an unreadable config writes nothing");
     check(sceVideodec2QueryDecoderMemoryInfo_nid_postfix(&config, &memory) == 0, "memory query failed");
     check(memory.thisSize == sizeof(DecoderMemoryInfo) && memory.maxFrameBufferSize != 0 && memory.frameBufferAlignment != 0, "memory query fills the sizes");
     errno = 71;
-    checkThrows([&] { sceVideodec2CreateDecoder_nid_postfix(reinterpret_cast<const DecoderConfigInfo*>(0x10), &memory, &handle); });
-    checkThrows([&] { sceVideodec2CreateDecoder_nid_postfix(&config, reinterpret_cast<const DecoderMemoryInfo*>(0x10), &handle); });
-    checkThrows([&] { sceVideodec2CreateDecoder_nid_postfix(&config, &memory, reinterpret_cast<std::uint64_t*>(0x10)); });
+    checkRefused([&] { return sceVideodec2CreateDecoder_nid_postfix(reinterpret_cast<const DecoderConfigInfo*>(0x10), &memory, &handle); });
+    checkRefused([&] { return sceVideodec2CreateDecoder_nid_postfix(&config, reinterpret_cast<const DecoderMemoryInfo*>(0x10), &handle); });
+    checkRefused([&] { return sceVideodec2CreateDecoder_nid_postfix(&config, &memory, reinterpret_cast<std::uint64_t*>(0x10)); });
     check(errno == 71, "preserves errno");
     check(sceVideodec2CreateDecoder_nid_postfix(&config, &memory, &handle) == 0, "decoder creation failed");
     std::vector<std::uint8_t> storage;
@@ -211,17 +222,17 @@ void testFailures() {
     OutputInfo output{sizeof(OutputInfo)};
     const std::array<std::uint8_t, 5> malformed{0, 0, 0, 8, 0x65};
     InputData input{sizeof(InputData), malformed.data(), malformed.size(), 0, 0, 0};
-    checkThrows([&] { sceVideodec2Decode_nid_postfix(handle, &input, &frame, &output); });
+    checkRefused([&] { return sceVideodec2Decode_nid_postfix(handle, &input, &frame, &output); });
     input.auSize = 2;
-    checkThrows([&] { sceVideodec2Decode_nid_postfix(handle, &input, &frame, &output); });
+    checkRefused([&] { return sceVideodec2Decode_nid_postfix(handle, &input, &frame, &output); });
     errno = 71;
-    checkThrows([&] { sceVideodec2Decode_nid_postfix(handle, reinterpret_cast<const InputData*>(0x10), &frame, &output); });
-    checkThrows([&] { sceVideodec2Decode_nid_postfix(handle, &input, reinterpret_cast<FrameBuffer*>(0x10), &output); });
-    checkThrows([&] { sceVideodec2Decode_nid_postfix(handle, &input, &frame, reinterpret_cast<OutputInfo*>(0x10)); });
-    checkThrows([&] { sceVideodec2Flush_nid_postfix(handle, reinterpret_cast<FrameBuffer*>(0x10), &output); });
-    checkThrows([&] { sceVideodec2Flush_nid_postfix(handle, &frame, reinterpret_cast<OutputInfo*>(0x10)); });
+    checkRefused([&] { return sceVideodec2Decode_nid_postfix(handle, reinterpret_cast<const InputData*>(0x10), &frame, &output); });
+    checkRefused([&] { return sceVideodec2Decode_nid_postfix(handle, &input, reinterpret_cast<FrameBuffer*>(0x10), &output); });
+    checkRefused([&] { return sceVideodec2Decode_nid_postfix(handle, &input, &frame, reinterpret_cast<OutputInfo*>(0x10)); });
+    checkRefused([&] { return sceVideodec2Flush_nid_postfix(handle, reinterpret_cast<FrameBuffer*>(0x10), &output); });
+    checkRefused([&] { return sceVideodec2Flush_nid_postfix(handle, &frame, reinterpret_cast<OutputInfo*>(0x10)); });
     const InputData unmappedAu{sizeof(InputData), reinterpret_cast<const std::uint8_t*>(0x10), 16, 0, 0, 0};
-    checkThrows([&] { sceVideodec2Decode_nid_postfix(handle, &unmappedAu, &frame, &output); });
+    checkRefused([&] { return sceVideodec2Decode_nid_postfix(handle, &unmappedAu, &frame, &output); });
     check(errno == 71, "decode and flush pointer checks preserve errno");
     OutputInfo undersizedOutput{0x28};
     undersizedOutput.isValid = true;
@@ -240,16 +251,14 @@ void testFailures() {
     output.frameBuffer = buffer.data();
     check(sceVideodec2GetAvcPictureInfo_nid_postfix(&output, &avc, nullptr) == static_cast<int>(0x811D010Fu) && !avc.isValid, "missing picture count must precede destination size");
     frame.frameBufferSize = 1;
-    checkThrows([&] {
-        for (const auto& unit : accessUnits(false)) {
-            input.auData = unit.data();
-            input.auSize = unit.size();
-            sceVideodec2Decode_nid_postfix(handle, &input, &frame, &output);
-
-        }
-        sceVideodec2Flush_nid_postfix(handle, &frame, &output);
-
-    });
+    int refusedCalls = 0;
+    for (const auto& unit : accessUnits(false)) {
+        input.auData = unit.data();
+        input.auSize = unit.size();
+        refusedCalls += refused([&] { return sceVideodec2Decode_nid_postfix(handle, &input, &frame, &output); });
+    }
+    refusedCalls += refused([&] { return sceVideodec2Flush_nid_postfix(handle, &frame, &output); });
+    check(refusedCalls != 0, "a frame buffer that is too small was accepted");
     check(sceVideodec2DeleteDecoder_nid_postfix(handle) == 0, "delete failed");
 }
 
@@ -514,7 +523,7 @@ void testDecode(bool lengthPrefixed, bool separateParameters = false) {
     check(pictures == PictureHashes.size(), "missing pictures after flush");
     check(sceVideodec2Reset_nid_postfix(handle) == 0, "reset failed");
     check(sceVideodec2DeleteDecoder_nid_postfix(handle) == 0, "delete failed");
-    checkThrows([&] { sceVideodec2DeleteDecoder_nid_postfix(handle); });
+    check(sceVideodec2DeleteDecoder_nid_postfix(handle) == static_cast<int>(0x811D0103u), "double delete was not refused");
 }
 
 void decodeInOrder(const std::vector<std::vector<std::uint8_t>>& units) {
@@ -1189,13 +1198,7 @@ void testParameterSetsBound() {
         std::memcpy(largeParameters.data() + offset, DifferentParameters, sizeof(DifferentParameters));
     }
     const InputData largeInput{sizeof(InputData), largeParameters.data(), largeParameters.size(), 1000, 0, 0};
-    bool threw = false;
-    try {
-        sceVideodec2Decode_nid_postfix(handle, &largeInput, &frame, &output);
-    } catch (const std::runtime_error& error) {
-        threw = std::string(error.what()) == "Videodec2: invalid access unit";
-    }
-    check(threw, "oversized parameter unit did not throw");
+    check(sceVideodec2Decode_nid_postfix(handle, &largeInput, &frame, &output) == static_cast<int>(0x811D010Du), "oversized parameter unit was not refused");
     const InputData sliceInput{sizeof(InputData), first.data(), first.size(), 1001, 0, 0xa0};
     check(sceVideodec2Decode_nid_postfix(handle, &sliceInput, &frame, &output) == 0, "slice decode failed after rejected parameter unit");
     if (!output.isValid) check(sceVideodec2Flush_nid_postfix(handle, &frame, &output) == 0, "flush failed");
@@ -1258,13 +1261,7 @@ void testHevcParameterSets() {
     const InputData largeInput{sizeof(InputData), largeParameters.data(), largeParameters.size(), 998, 0, 0};
     FrameBuffer frame{sizeof(FrameBuffer), buffer.data(), buffer.size(), false};
     OutputInfo output{sizeof(OutputInfo)};
-    bool threw = false;
-    try {
-        sceVideodec2Decode_nid_postfix(handle, &largeInput, &frame, &output);
-    } catch (const std::runtime_error& error) {
-        threw = std::string(error.what()) == "Videodec2: invalid access unit";
-    }
-    check(threw, "oversized HEVC parameter unit did not throw");
+    check(sceVideodec2Decode_nid_postfix(handle, &largeInput, &frame, &output) == static_cast<int>(0x811D010Du), "oversized HEVC parameter unit was not refused");
     std::size_t pictures = 0;
     const auto take = [&](const OutputInfo& out, const FrameBuffer& fb) {
         check(out.isValid == fb.isAccepted, "frame buffer acceptance disagrees with output");
@@ -1309,13 +1306,13 @@ void testComputeQueues() {
     const SceVideodec2::ComputeConfigInfo config{sizeof(SceVideodec2::ComputeConfigInfo), 0, 0, false};
     std::uint64_t first = 0;
     std::uint64_t second = 0;
-    checkThrows([&] { sceVideodec2AllocateComputeQueue_nid_postfix(nullptr, &memory, &first); });
-    checkThrows([&] { sceVideodec2AllocateComputeQueue_nid_postfix(&config, nullptr, &first); });
-    checkThrows([&] { sceVideodec2AllocateComputeQueue_nid_postfix(&config, &memory, nullptr); });
+    checkRefused([&] { return sceVideodec2AllocateComputeQueue_nid_postfix(nullptr, &memory, &first); });
+    checkRefused([&] { return sceVideodec2AllocateComputeQueue_nid_postfix(&config, nullptr, &first); });
+    checkRefused([&] { return sceVideodec2AllocateComputeQueue_nid_postfix(&config, &memory, nullptr); });
     errno = 71;
-    checkThrows([&] { sceVideodec2AllocateComputeQueue_nid_postfix(reinterpret_cast<const SceVideodec2::ComputeConfigInfo*>(0x10), &memory, &first); });
-    checkThrows([&] { sceVideodec2AllocateComputeQueue_nid_postfix(&config, reinterpret_cast<const SceVideodec2::ComputeMemoryInfo*>(0x10), &first); });
-    checkThrows([&] { sceVideodec2AllocateComputeQueue_nid_postfix(&config, &memory, reinterpret_cast<std::uint64_t*>(0x10)); });
+    checkRefused([&] { return sceVideodec2AllocateComputeQueue_nid_postfix(reinterpret_cast<const SceVideodec2::ComputeConfigInfo*>(0x10), &memory, &first); });
+    checkRefused([&] { return sceVideodec2AllocateComputeQueue_nid_postfix(&config, reinterpret_cast<const SceVideodec2::ComputeMemoryInfo*>(0x10), &first); });
+    checkRefused([&] { return sceVideodec2AllocateComputeQueue_nid_postfix(&config, &memory, reinterpret_cast<std::uint64_t*>(0x10)); });
     check(errno == 71, "preserves errno");
     check(first == 0, "a rejected allocation wrote a queue");
     check(sceVideodec2AllocateComputeQueue_nid_postfix(&config, &memory, &first) == 0 && first != 0, "the first compute queue was not allocated");

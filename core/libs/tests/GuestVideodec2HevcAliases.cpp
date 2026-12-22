@@ -32,27 +32,27 @@ static auto Fields(const DecoderMemoryInfo& memory) {
 }
 
 template <typename TAction>
-static std::string Failure(TAction action) {
+static int Failure(TAction action) {
     try {
-        action();
-    } catch (const std::runtime_error& error) {
-        return error.what();
+        return action();
+    } catch (const std::runtime_error&) {
+        throw std::runtime_error("invalid argument threw instead of returning an error code");
     }
-    throw std::runtime_error("invalid argument did not throw");
 }
 
 int main() {
     try {
+        constexpr int ErrorArgumentPointer = static_cast<int>(0x811D0102u);
         const DecoderConfigInfo config{sizeof(DecoderConfigInfo), 1, 974921, 1, 0, H264Fixture::Width, H264Fixture::Height, 4, 1};
         DecoderMemoryInfo generic{sizeof(DecoderMemoryInfo)}, alias{sizeof(DecoderMemoryInfo)};
         const auto expected = sceVideodec2QueryDecoderMemoryInfo_nid_postfix(&config, &generic);
         Require(sceVideodec2QueryHevcDecoderMemoryInfo(&config, &alias) == expected && expected == 0, "memory query result differs");
         Require(Fields(alias) == Fields(generic), "memory query fields differ");
-        Require(Failure([&] { sceVideodec2QueryHevcDecoderMemoryInfo(nullptr, &alias); }) ==
-            Failure([&] { sceVideodec2QueryDecoderMemoryInfo_nid_postfix(nullptr, &generic); }), "query argument error differs");
+        Require(Failure([&] { return sceVideodec2QueryHevcDecoderMemoryInfo(nullptr, &alias); }) ==
+            Failure([&] { return sceVideodec2QueryDecoderMemoryInfo_nid_postfix(nullptr, &generic); }), "query argument error differs");
         std::uint64_t handle = 0, reference = 0;
-        Require(Failure([&] { sceVideodec2CreateHevcDecoder(&config, nullptr, &handle); }) ==
-            Failure([&] { sceVideodec2CreateDecoder_nid_postfix(&config, nullptr, &reference); }), "create argument error differs");
+        Require(Failure([&] { return sceVideodec2CreateHevcDecoder(&config, nullptr, &handle); }) ==
+            Failure([&] { return sceVideodec2CreateDecoder_nid_postfix(&config, nullptr, &reference); }), "create argument error differs");
         Require(sceVideodec2CreateHevcDecoder(&config, &alias, &handle) == 0 && handle != 0, "alias creation failed");
         Require(sceVideodec2CreateDecoder_nid_postfix(&config, &generic, &reference) == 0, "generic creation failed");
         std::vector<std::uint8_t> storage;
@@ -63,17 +63,17 @@ int main() {
         const auto error = sceVideodec2Decode_nid_postfix(reference, &empty, &frame, &output);
         Require(error != 0 && sceVideodec2Decode_nid_postfix(handle, &empty, &frame, &output) == error, "decoder error code differs");
         errno = 71;
-        Require(Failure([&] { sceVideodec2Decode_nid_postfix(handle, reinterpret_cast<const InputData*>(0x10), &frame, &output); }) == "Videodec2: invalid argument pointer", "unreadable input pointer did not throw");
+        Require(Failure([&] { return sceVideodec2Decode_nid_postfix(handle, reinterpret_cast<const InputData*>(0x10), &frame, &output); }) == ErrorArgumentPointer, "unreadable input pointer did not throw");
         Require(errno == 71, "unreadable input pointer mutated errno");
         errno = 71;
-        Require(Failure([&] { sceVideodec2Decode_nid_postfix(handle, &empty, &frame, reinterpret_cast<OutputInfo*>(0x10)); }) == "Videodec2: invalid argument pointer", "unwritable output pointer did not throw");
+        Require(Failure([&] { return sceVideodec2Decode_nid_postfix(handle, &empty, &frame, reinterpret_cast<OutputInfo*>(0x10)); }) == ErrorArgumentPointer, "unwritable output pointer did not throw");
         Require(errno == 71, "unwritable output pointer mutated errno");
         output.isValid = true;
         output.isErrorFrame = true;
         output.pictureCount = 9;
         output.codecType = 0x12345678u;
         errno = 71;
-        Require(Failure([&] { sceVideodec2Decode_nid_postfix(handle, &empty, reinterpret_cast<FrameBuffer*>(0x10), &output); }) == "Videodec2: invalid argument pointer", "unwritable frame pointer did not throw");
+        Require(Failure([&] { return sceVideodec2Decode_nid_postfix(handle, &empty, reinterpret_cast<FrameBuffer*>(0x10), &output); }) == ErrorArgumentPointer, "unwritable frame pointer did not throw");
         Require(errno == 71, "unwritable frame pointer mutated errno");
         Require(output.isValid && output.isErrorFrame && output.pictureCount == 9 && output.codecType == 0x12345678u, "unwritable frame pointer mutated output");
         if (GuestArena::GuestArenaAvailable_nid_postfix()) {
@@ -143,7 +143,7 @@ int main() {
                 Require(!collectDirty(), "arm videodec2 watched output before read-only frame check");
             }
             errno = 71;
-            Require(Failure([&] { sceVideodec2Decode_nid_postfix(handle, &empty, watchedFrame, watchedOutput); }) == "Videodec2: invalid argument pointer", "read-only frame pointer did not throw");
+            Require(Failure([&] { return sceVideodec2Decode_nid_postfix(handle, &empty, watchedFrame, watchedOutput); }) == ErrorArgumentPointer, "read-only frame pointer did not throw");
             Require(errno == 71, "read-only frame pointer mutated errno");
             Require(watchedOutput->isValid && watchedOutput->isErrorFrame && watchedOutput->pictureCount == 9 &&
                 watchedOutput->codecType == 0x12345678u && watchedFrame->isAccepted, "read-only frame mutated output before rejecting");
@@ -151,7 +151,7 @@ int main() {
                 Require(!collectDirty(), "read-only frame dirtied watched output page");
             }
             errno = 71;
-            Require(Failure([&] { sceVideodec2Flush_nid_postfix(handle, watchedFrame, watchedOutput); }) == "Videodec2: invalid argument pointer", "read-only flush frame pointer did not throw");
+            Require(Failure([&] { return sceVideodec2Flush_nid_postfix(handle, watchedFrame, watchedOutput); }) == ErrorArgumentPointer, "read-only flush frame pointer did not throw");
             Require(errno == 71, "read-only flush frame pointer mutated errno");
             Require(watchedOutput->isValid && watchedOutput->isErrorFrame && watchedOutput->pictureCount == 9 &&
                 watchedOutput->codecType == 0x12345678u && watchedFrame->isAccepted, "read-only flush frame mutated output");
@@ -171,7 +171,7 @@ int main() {
                 Require(!collectDirty(), "arm videodec2 straddling output");
             }
             errno = 71;
-            Require(Failure([&] { sceVideodec2Decode_nid_postfix(handle, &empty, nullptr, straddlingOutput); }) == "Videodec2: invalid argument pointer", "straddling unwritable output did not throw");
+            Require(Failure([&] { return sceVideodec2Decode_nid_postfix(handle, &empty, nullptr, straddlingOutput); }) == ErrorArgumentPointer, "straddling unwritable output did not throw");
             Require(errno == 71, "straddling unwritable output mutated errno");
             OutputInfo kept{};
             std::memcpy(&kept, straddlingRead, offsetof(OutputInfo, codecType));
