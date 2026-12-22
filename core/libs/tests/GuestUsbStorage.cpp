@@ -304,9 +304,8 @@ void TestMapCallbacks() {
     Require(sceUsbStorageUnregisterCallbackForMapUnavailable(0, nullptr, Callback()) == UsbStorage::InvalidArgument, "unregister map-unavailable callback with a null directory");
     Require(sceUsbStorageUnregisterCallbackForMapUnavailable(0, "/data", nullptr) == UsbStorage::InvalidArgument, "unregister a null map-unavailable callback");
     char directory[] = "/dir";
-    Require(ThrowsWith([&] { sceUsbStorageRegisterCallbackForMapAvailable(0, directory, Callback(), nullptr); },
-                       "sceUsbStorageRegisterCallbackForMapAvailable: registering before sceUsbStorageInit is not implemented"),
-            "register a map-available callback with a readable directory before initialize did not throw");
+    Require(sceUsbStorageRegisterCallbackForMapAvailable(0, directory, Callback(), nullptr) == UsbStorage::InvalidArgument,
+            "register a map-available callback with a readable directory before initialize");
     auto* const unreadable = reinterpret_cast<const char*>(0x10);
     Require(ThrowsWith([&] { sceUsbStorageRegisterCallbackForMapAvailable(0, unreadable, Callback(), nullptr); },
                        "sceUsbStorageRegisterCallbackForMapAvailable: an unreadable directory is not implemented"),
