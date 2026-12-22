@@ -2177,7 +2177,7 @@ EntryCheck ValidateEntry(const ElfImage& image, ZydisDecoder& decoder, std::uint
                 if (target < end) work.push_back({target, 0, target});
             }
         } else if (category == ZYDIS_CATEGORY_CALL) {
-            const bool known = direct && starts.contains(target);
+            const bool known = direct && (starts.contains(target) || IsStub(decoder, image.Bytes(target, ZYDIS_MAX_INSTRUCTION_LENGTH)));
             if (known) meaningful = true;
             work.push_back({next, known ? 1 : 0, next});
         } else if (IsBoundary(instruction)) {

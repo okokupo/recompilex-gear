@@ -46,6 +46,8 @@ struct Image {
     std::uint64_t stray = 0;
     std::uint64_t ghost = 0;
     std::uint64_t tablejump = 0;
+    std::uint64_t plt = 0;
+    std::uint64_t thunk = 0;
 };
 
 Image MakeImage(bool indirect, std::uint64_t blobBytes) {
@@ -284,6 +286,17 @@ Image MakeSeedImage(std::vector<std::uint64_t>& table, bool extended = false) {
         image.tablejump = address();
         code.insert(code.end(), {0x55, 0x48, 0x89, 0xE5, 0x31, 0xC0, 0xFF, 0x24, 0xC5, 0x00, 0x00, 0x00, 0x00, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3, 0xB8, 0x02, 0x00, 0x00, 0x00, 0xC3});
         code.resize(0x160, 0xCC);
+        image.plt = address();
+        code.insert(code.end(), {0xFF, 0x25});
+        Append(code, Base + 0x2400 - (address() + 4), 4);
+        code.insert(code.end(), {0x68, 0x00, 0x00, 0x00, 0x00, 0xE9});
+        Append(code, 0, 4);
+        code.resize(0x180, 0xCC);
+        image.thunk = address();
+        code.insert(code.end(), {0x55, 0x48, 0x89, 0xE5, 0xE8});
+        Append(code, image.plt - (address() + 4), 4);
+        code.insert(code.end(), {0x0F, 0x0B});
+        code.resize(0x1A0, 0xCC);
     }
     Store(code, entryCall + 1, direct - (Code + entryCall + 5), 4);
     Store(code, directCall + 1, tail - (Code + directCall + 5), 4);
@@ -315,7 +328,7 @@ Image MakeSeedImage(std::vector<std::uint64_t>& table, bool extended = false) {
     const std::uint64_t symbolTable = file.size();
     file.resize(file.size() + 4 * 24, 0);
     const std::uint64_t symbols[3][2] = {{Code, EntryBytes}, {direct, 0x20}, {tail, 0x40}};
-    const std::uint64_t relocations[2][3] = {{Base + 0x2008, 8, relocated}, {Base + 0x2010, 8, image.end}};
+    const std::uint64_t relocations[3][3] = {{Base + 0x2008, 8, relocated}, {Base + 0x2010, 8, image.end}, {Base + 0x2018, 8, image.thunk}};
     const std::uint64_t symbolNames[3] = {1, 10, 20};
     for (std::size_t index = 0; index < 3; ++index) {
         Store(file, symbolTable + 24 * (index + 1), symbolNames[index], 4);
@@ -363,13 +376,13 @@ Image MakeSeedImage(std::vector<std::uint64_t>& table, bool extended = false) {
     Store(file, 64 + 56 + 32, table.size() * 8, 8);
     Store(file, 64 + 56 + 40, table.size() * 8, 8);
     Store(file, 64 + 56 + 48, 0x1000, 8);
-    file.resize(0x3130, 0);
-    const std::uint64_t dynamic[4][2] = {{7, Base + 0x3100}, {8, 2 * 24}, {9, 24}, {0, 0}};
+    file.resize(0x3150, 0);
+    const std::uint64_t dynamic[4][2] = {{7, Base + 0x3100}, {8, (extended ? 3 : 2) * 24}, {9, 24}, {0, 0}};
     for (std::size_t index = 0; index < 4; ++index) {
         Store(file, 0x3000 + 16 * index, dynamic[index][0], 8);
         Store(file, 0x3000 + 16 * index + 8, dynamic[index][1], 8);
     }
-    for (std::size_t index = 0; index < 2; ++index) {
+    for (std::size_t index = 0; index < (extended ? 3 : 2); ++index) {
         Store(file, 0x3100 + 24 * index, relocations[index][0], 8);
         Store(file, 0x3100 + 24 * index + 8, relocations[index][1], 8);
         Store(file, 0x3100 + 24 * index + 16, relocations[index][2], 8);
@@ -521,7 +534,9 @@ void CheckSeedBounds() {
     setenv("RX_SEED_POINTERS", "1", 1);
     setenv("RX_SEED_PROLOGUES", "1", 1);
     const auto functions = rx::DiscoverFunctions(loaded, loaded.Functions());
-    Check(functions.size() == 9, "unexpected count with bounded seeds: " + std::to_string(functions.size()));
+    Check(functions.size() == 10, "unexpected count with bounded seeds: " + std::to_string(functions.size()));
+    const auto* thunk = FunctionAt(functions, image.thunk);
+    Check(thunk != nullptr && thunk->size == 0x0B, "the function whose only transfer calls the procedure linkage table is missing or has the wrong size: " + std::to_string(thunk == nullptr ? 0 : thunk->size));
     const auto* island = FunctionAt(functions, image.island);
     Check(island != nullptr && island->size == 0x17, "the island lost its cold block or kept its trailing padding: " + std::to_string(island == nullptr ? 0 : island->size));
     const auto* stray = FunctionAt(functions, image.stray);
@@ -530,7 +545,7 @@ void CheckSeedBounds() {
     const auto* tablejump = FunctionAt(functions, image.tablejump);
     Check(tablejump != nullptr && tablejump->size == 0x19, "the code after the indirect jump was dropped or its padding kept: " + std::to_string(tablejump == nullptr ? 0 : tablejump->size));
     const auto translation = rx::TranslateSplit(loaded, functions, 1, {});
-    Check(translation.report.traps == plainTranslation.report.traps + 4, "the seeds added traps beyond the padding inside the island: " + std::to_string(translation.report.traps) + " vs " + std::to_string(plainTranslation.report.traps));
+    Check(translation.report.traps == plainTranslation.report.traps + 5, "the seeds added traps beyond the padding inside the island and the ud2 of the thunk: " + std::to_string(translation.report.traps) + " vs " + std::to_string(plainTranslation.report.traps));
     Check(translation.report.functions == functions.size() && translation.report.instructions > plainTranslation.report.instructions, "the bounded functions were not all translated");
     unsetenv("RX_SEED_POINTERS");
     unsetenv("RX_SEED_PROLOGUES");
