@@ -632,7 +632,7 @@ struct CallbackPool<R(Args...)> {
 template <typename T>
 T ConvertFunctionPointer(std::uint64_t address) {
     if (address == 0) return nullptr;
-    if (FindGuest(address) == nullptr) return reinterpret_cast<T>(address);
+    if (FindGuest(address) == nullptr && HostLookup(address) != nullptr) return reinterpret_cast<T>(address);
     return CallbackPool<std::remove_pointer_t<T>>::Get(address);
 }
 
