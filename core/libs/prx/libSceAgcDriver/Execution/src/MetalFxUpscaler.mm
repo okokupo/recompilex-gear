@@ -5,9 +5,11 @@
 
 #include "prx/libSceAgcDriver/Execution/include/MetalFxUpscaler.hpp"
 #include <vulkan/vulkan_metal.h>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <thread>
 #include <tuple>
 
 namespace AgcDriver {
@@ -22,6 +24,18 @@ struct ScalerKey {
 };
 
 constexpr ScalerKey kProbeKey{1920, 1080, 2560, 1440};
+constexpr std::chrono::milliseconds kCompletionBudget{3000};
+constexpr std::chrono::microseconds kCompletionPoll{250};
+
+bool Reached(id<MTLSharedEvent> event, std::uint64_t value, std::uint64_t& observed) noexcept {
+    const auto deadline = std::chrono::steady_clock::now() + kCompletionBudget;
+    for (;;) {
+        observed = event.signaledValue;
+        if (observed >= value) return true;
+        if (std::chrono::steady_clock::now() >= deadline) return false;
+        std::this_thread::sleep_for(kCompletionPoll);
+    }
+}
 
 bool IsZero(const char* text) {
     return text != nullptr && std::strtod(text, nullptr) == 0.0;
@@ -190,6 +204,15 @@ bool MetalFxUpscaler::Submit(std::uint64_t readyValue, std::uint64_t doneValue) 
             id<MTL4CommandQueue> queue = state.queue;
             id<MTL4FXSpatialScaler> scaler = state.scaler;
             if (queue == nil || scaler == nil) return false;
+            std::uint64_t observed = 0;
+            const auto giveUp = [&](const char* why) {
+                available = false;
+                reason = why;
+                std::fprintf(stderr, "[present] MetalFX gives up (%s): the presentation timeline semaphore is at %llu, this frame asked for ready %llu and done %llu; the budget was %lld ms; every frame from this one on uses FSR\n", why, static_cast<unsigned long long>(observed), static_cast<unsigned long long>(readyValue), static_cast<unsigned long long>(doneValue), static_cast<long long>(kCompletionBudget.count()));
+                std::fflush(stderr);
+                return false;
+            };
+            if (!Reached(state.sharedEvent, readyValue, observed)) return giveUp("MoltenVK did not signal the ready value");
             NSError* error = nil;
             id<MTL4CommandAllocator> allocator = state.allocator;
             if (allocator != nil && state.sharedEvent.signaledValue >= state.allocatorRetired) {
@@ -209,13 +232,10 @@ bool MetalFxUpscaler::Submit(std::uint64_t readyValue, std::uint64_t doneValue) 
             scaler.outputTexture = state.target;
             [scaler encodeToCommandBuffer:commandBuffer];
             [commandBuffer endCommandBuffer];
-            [queue waitForEvent:state.sharedEvent value:readyValue];
             id<MTL4CommandBuffer> buffers[] = {commandBuffer};
             [queue commit:buffers count:1];
             [queue signalEvent:state.sharedEvent value:doneValue];
-            id<MTLCommandBuffer> gate = [state.classicQueue commandBuffer];
-            [gate encodeWaitForEvent:state.sharedEvent value:doneValue];
-            [gate commit];
+            if (!Reached(state.sharedEvent, doneValue, observed)) return giveUp("the Metal 4 queue did not signal the done value");
             return true;
         } @catch (NSException*) {
             return false;
