@@ -266,7 +266,10 @@ libusb_device* KnownDevice(void* device, const char* function) {
     auto& state = State();
     std::lock_guard lock(state.mutex);
     auto* host = static_cast<libusb_device*>(device);
-    if (!IsKnownDevice(state, host)) throw std::runtime_error(AbsentDevice(function));
+    if (!IsKnownDevice(state, host)) {
+        APS5_LOG_ERR("%s", AbsentDevice(function).c_str());
+        return nullptr;
+    }
     return host;
 }
 
@@ -293,7 +296,10 @@ libusb_device_handle* KnownHandle(void* deviceHandle, const char* function) {
     auto& state = State();
     std::lock_guard lock(state.mutex);
     auto* host = static_cast<libusb_device_handle*>(deviceHandle);
-    if (FindHandle(state.handles, host) == nullptr) throw std::runtime_error(UnopenedHandle(function));
+    if (FindHandle(state.handles, host) == nullptr) {
+        APS5_LOG_ERR("%s", UnopenedHandle(function).c_str());
+        return nullptr;
+    }
     return host;
 }
 
@@ -305,17 +311,18 @@ void AddDeviceReference(UsbdState& state, libusb_device* device) {
     }
 }
 
-void DropDeviceReference(UsbdState& state, libusb_device* device) {
+bool DropDeviceReference(UsbdState& state, libusb_device* device) {
     for (std::size_t i = 0; i < state.devices.size(); ++i) {
         if (state.devices[i].first == device) {
             if (--state.devices[i].second == 0) {
                 state.devices[i] = std::move(state.devices.back());
                 state.devices.pop_back();
             }
-            return;
+            return true;
         }
     }
-    throw std::runtime_error(AbsentDevice("sceUsbdUnrefDevice"));
+    APS5_LOG_ERR("%s", AbsentDevice("sceUsbdUnrefDevice").c_str());
+    return false;
 }
 
 struct UsbdEvents {
@@ -335,36 +342,50 @@ bool ValidTimeout(const UsbdTimeval* timeout) {
     return timeout == nullptr || (timeout->seconds >= 0 && timeout->seconds <= INT_MAX && timeout->microseconds >= 0 && timeout->microseconds < 1000000);
 }
 
-const UsbdTimeval* CopyGuestTimeout(const UsbdTimeval* timeout, UsbdTimeval& copy, const char* function) {
-    if (timeout == nullptr) return nullptr;
-    if (!GuestCopyIn_nid_no_patch(&copy, timeout, sizeof(copy))) throw std::runtime_error(std::string(function) + ": an unreadable timeout has no known result");
-    return &copy;
+bool CopyGuestTimeout(const UsbdTimeval* timeout, UsbdTimeval& copy, const UsbdTimeval*& local, const char* function) {
+    local = nullptr;
+    if (timeout == nullptr) return true;
+    if (!GuestCopyIn_nid_no_patch(&copy, timeout, sizeof(copy))) {
+        APS5_LOG_ERR("%s: rejected an unreadable timeout", function);
+        return false;
+    }
+    local = &copy;
+    return true;
 }
 
-void AcquireEvents(UsbdEvents& events, const char* function) {
+bool AcquireEvents(UsbdEvents& events, const char* function) {
     const auto self = std::this_thread::get_id();
-    if (events.owner.load() == self) throw std::runtime_error(std::string(function) + ": this thread already holds the event lock");
+    if (events.owner.load() == self) {
+        APS5_LOG_ERR("%s: rejected, this thread already holds the event lock", function);
+        return false;
+    }
     events.lock.lock();
     events.owner.store(self);
+    return true;
 }
 
-void RequireEventLock(UsbdEvents& events, const char* function) {
-    if (events.owner.load() != std::this_thread::get_id()) throw std::runtime_error(std::string(function) + ": this thread does not hold the event lock");
+bool RequireEventLock(UsbdEvents& events, const char* function) {
+    if (events.owner.load() != std::this_thread::get_id()) {
+        APS5_LOG_ERR("%s: rejected, this thread does not hold the event lock", function);
+        return false;
+    }
+    return true;
 }
 
 void ReleaseEvents(UsbdEvents& events, const char* function) {
-    RequireEventLock(events, function);
+    if (!RequireEventLock(events, function)) return;
     events.owner.store(std::thread::id{});
     events.lock.unlock();
 }
 
-void LockEventsAndClaim(UsbdEvents& events, const char* function) {
-    AcquireEvents(events, function);
+bool LockEventsAndClaim(UsbdEvents& events, const char* function) {
+    if (!AcquireEvents(events, function)) return false;
     if (events.handler.load() == std::thread::id{}) events.handler.store(std::this_thread::get_id());
+    return true;
 }
 
 void UnlockEventsAndRelease(UsbdEvents& events, const char* function) {
-    RequireEventLock(events, function);
+    if (!RequireEventLock(events, function)) return;
     if (events.handler.load() == std::this_thread::get_id()) {
         events.handler.store(std::thread::id{});
         events.changed.NotifyAll();
@@ -535,7 +556,11 @@ void APS5_VABI sceUsbdExit() {
     auto& state = State();
     std::lock_guard lock(state.mutex);
     if (state.initCount == 0 || --state.initCount != 0) return;
-    if (state.inFlightCount != 0) throw std::runtime_error(std::string(__func__) + ": transfers are still in flight");
+    if (state.inFlightCount != 0) {
+        APS5_LOG_CHARS_ERR("sceUsbdExit: rejected, transfers are still in flight");
+        ++state.initCount;
+        return;
+    }
     for (const auto& entry : state.handles) libusb_close(entry.handle);
     for (auto* config : state.configs) libusb_free_config_descriptor(config);
     for (auto* list : state.lists) libusb_free_device_list(list, 0);
@@ -578,7 +603,10 @@ void APS5_VABI sceUsbdFreeDeviceList(void** list, std::int32_t unrefDevices) {
     auto& state = State();
     std::lock_guard lock(state.mutex);
     auto* devices = reinterpret_cast<libusb_device**>(list);
-    if (!SwapEraseValue(state.lists, devices)) throw std::runtime_error(std::string(__func__) + ": list was not returned by sceUsbdGetDeviceList");
+    if (!SwapEraseValue(state.lists, devices)) {
+        APS5_LOG_CHARS_ERR("sceUsbdFreeDeviceList: rejected, the list was not returned by sceUsbdGetDeviceList");
+        return;
+    }
     if (unrefDevices != 0) {
         for (auto** device = devices; *device != nullptr; ++device) DropDeviceReference(state, *device);
     }
@@ -592,9 +620,9 @@ std::int32_t APS5_VABI sceUsbdHandleEventsTimeout(const UsbdTimeval* timeout) {
     const bool copied = GuestCopyIn_nid_no_patch(&copy, timeout, sizeof(copy));
     errno = savedErrno;
     if (!copied || copy.seconds < 0 || copy.microseconds < 0 || copy.microseconds >= 1000000) return SCE_USBD_ERROR_INVALID_ARG;
-    if (!ValidTimeout(&copy)) throw std::runtime_error(std::string(__func__) + ": a timeout of more than INT_MAX seconds is not supported");
+    if (!ValidTimeout(&copy)) return SCE_USBD_ERROR_INVALID_ARG;
     auto& events = Events();
-    LockEventsAndClaim(events, __func__);
+    if (!LockEventsAndClaim(events, __func__)) return SCE_USBD_ERROR_INVALID_ARG;
     const std::int32_t result = HandleEventsLocked(events, &copy);
     UnlockEventsAndRelease(events, __func__);
     return result;
@@ -620,7 +648,8 @@ void APS5_VABI sceUsbdFreeTransfer(UsbdTransfer* transfer) {
         auto& state = State();
         std::lock_guard lock(state.mutex);
         if (const auto* entry = state.transfers.Find(transfer); entry != nullptr && entry->host != nullptr) {
-            throw std::runtime_error(std::string(__func__) + ": transfer is still in flight");
+            APS5_LOG_CHARS_ERR("sceUsbdFreeTransfer: rejected, the transfer is still in flight");
+            return;
         }
         state.transfers.Erase(transfer);
     }
@@ -746,7 +775,9 @@ std::int32_t APS5_VABI sceUsbdBulkTransfer(void* deviceHandle, std::uint8_t endp
     std::int32_t moved = 0;
     if (!GuestCopyOut_nid_no_patch(transferred, &moved, sizeof(moved))) return SCE_USBD_ERROR_INVALID_ARG;
     if (!GuestTransferDataUsable(endpoint, data, length)) return SCE_USBD_ERROR_INVALID_ARG;
-    const std::int32_t result = TransferThroughHostCopy(libusb_bulk_transfer, KnownHandle(deviceHandle, __func__), endpoint, data, length, moved, timeout);
+    auto* handle = KnownHandle(deviceHandle, __func__);
+    if (handle == nullptr) return SCE_USBD_ERROR_NOT_FOUND;
+    const std::int32_t result = TransferThroughHostCopy(libusb_bulk_transfer, handle, endpoint, data, length, moved, timeout);
     if (!GuestCopyOut_nid_no_patch(transferred, &moved, sizeof(moved))) return SCE_USBD_ERROR_INVALID_ARG;
     return result;
 }
@@ -760,7 +791,9 @@ std::int32_t APS5_VABI sceUsbdInterruptTransfer(void* deviceHandle, std::uint8_t
     std::int32_t moved = 0;
     if (!GuestCopyOut_nid_no_patch(transferred, &moved, sizeof(moved))) return SCE_USBD_ERROR_INVALID_ARG;
     if (!GuestTransferDataUsable(endpoint, data, length)) return SCE_USBD_ERROR_INVALID_ARG;
-    const std::int32_t result = TransferThroughHostCopy(libusb_interrupt_transfer, KnownHandle(deviceHandle, __func__), endpoint, data, length, moved, timeout);
+    auto* handle = KnownHandle(deviceHandle, __func__);
+    if (handle == nullptr) return SCE_USBD_ERROR_NOT_FOUND;
+    const std::int32_t result = TransferThroughHostCopy(libusb_interrupt_transfer, handle, endpoint, data, length, moved, timeout);
     if (!GuestCopyOut_nid_no_patch(transferred, &moved, sizeof(moved))) return SCE_USBD_ERROR_INVALID_ARG;
     return result;
 }
@@ -786,27 +819,33 @@ void APS5_VABI sceUsbdFreeConfigDescriptor(void* config) {
     auto& state = State();
     std::lock_guard lock(state.mutex);
     auto* host = static_cast<libusb_config_descriptor*>(config);
-    if (!SwapEraseValue(state.configs, host)) throw std::runtime_error(std::string(__func__) + ": descriptor was not returned by this library");
+    if (!SwapEraseValue(state.configs, host)) {
+        APS5_LOG_CHARS_ERR("sceUsbdFreeConfigDescriptor: rejected, the descriptor was not returned by this library");
+        return;
+    }
     libusb_free_config_descriptor(host);
 }
 
 std::int32_t APS5_VABI sceUsbdAttachKernelDriver(void* deviceHandle, std::int32_t interfaceNumber) {
     (void)interfaceNumber;
     if (deviceHandle == nullptr) return SCE_USBD_ERROR_INVALID_ARG;
-    KnownHandle(deviceHandle, __func__);
+    if (KnownHandle(deviceHandle, __func__) == nullptr) return SCE_USBD_ERROR_NOT_FOUND;
     return 0;
 }
 
 std::int32_t APS5_VABI sceUsbdCheckConnected(void* deviceHandle) {
     if (deviceHandle == nullptr) return SCE_USBD_ERROR_INVALID_ARG;
     int configuration = 0;
-    const int result = libusb_get_configuration(KnownHandle(deviceHandle, __func__), &configuration);
+    auto* handle = KnownHandle(deviceHandle, __func__);
+    if (handle == nullptr) return SCE_USBD_ERROR_NOT_FOUND;
+    const int result = libusb_get_configuration(handle, &configuration);
     return result == LIBUSB_ERROR_NO_DEVICE ? ToGuestError(LIBUSB_ERROR_NO_DEVICE) : 0;
 }
 
 std::int32_t APS5_VABI sceUsbdClaimInterface(void* deviceHandle, std::int32_t interfaceNumber) {
     if (deviceHandle == nullptr) return SCE_USBD_ERROR_INVALID_ARG;
     auto* handle = KnownHandle(deviceHandle, __func__);
+    if (handle == nullptr) return SCE_USBD_ERROR_NOT_FOUND;
     const int result = libusb_claim_interface(handle, interfaceNumber);
     if (result == 0) {
         auto& state = State();
@@ -830,7 +869,10 @@ void APS5_VABI sceUsbdClose(void* deviceHandle) {
             break;
         }
     }
-    if (!removed) throw std::runtime_error(UnopenedHandle(__func__));
+    if (!removed) {
+        APS5_LOG_ERR("%s", UnopenedHandle(__func__).c_str());
+        return;
+    }
     libusb_close(host);
 }
 
@@ -840,18 +882,22 @@ std::int32_t APS5_VABI sceUsbdControlTransfer(void* deviceHandle, std::uint8_t r
     if (length != 0 && !GuestCopyIn_nid_no_patch(host.data(), data, length)) return SCE_USBD_ERROR_INVALID_ARG;
     const bool deviceToHost = (requestType & LIBUSB_ENDPOINT_IN) != 0;
     if (deviceToHost && length != 0 && !GuestCopyOut_nid_no_patch(data, host.data(), length)) return SCE_USBD_ERROR_INVALID_ARG;
-    const int result = libusb_control_transfer(KnownHandle(deviceHandle, __func__), requestType, request, value, index, host.data(), length, timeout);
+    auto* handle = KnownHandle(deviceHandle, __func__);
+    if (handle == nullptr) return SCE_USBD_ERROR_NOT_FOUND;
+    const int result = libusb_control_transfer(handle, requestType, request, value, index, host.data(), length, timeout);
     if (deviceToHost && result > 0 && !GuestCopyOut_nid_no_patch(data, host.data(), static_cast<std::size_t>(result))) return SCE_USBD_ERROR_INVALID_ARG;
     return ToGuestError(result);
 }
 
 std::int32_t APS5_VABI sceUsbdGetActiveConfigDescriptor(void* device, void** config) {
-    if (device == nullptr) throw std::runtime_error(std::string(__func__) + ": null device");
+    if (device == nullptr) return SCE_USBD_ERROR_INVALID_ARG;
     if (config == nullptr) return SCE_USBD_ERROR_INVALID_ARG;
     void* const cleared = nullptr;
     if (!GuestCopyOut_nid_no_patch(config, &cleared, sizeof(cleared))) return SCE_USBD_ERROR_INVALID_ARG;
+    auto* known = KnownDevice(device, __func__);
+    if (known == nullptr) return SCE_USBD_ERROR_NOT_FOUND;
     libusb_config_descriptor* host = nullptr;
-    const int result = libusb_get_active_config_descriptor(KnownDevice(device, __func__), &host);
+    const int result = libusb_get_active_config_descriptor(known, &host);
     if (result != 0) return ToGuestError(result);
     auto& state = State();
     std::lock_guard lock(state.mutex);
@@ -866,15 +912,18 @@ std::int32_t APS5_VABI sceUsbdGetActiveConfigDescriptor(void* device, void** con
 
 std::uint8_t APS5_VABI sceUsbdGetBusNumber(void* device) {
     if (device == nullptr) return 0;
-    return libusb_get_bus_number(KnownDevice(device, __func__));
+    auto* host = KnownDevice(device, __func__);
+    return host != nullptr ? libusb_get_bus_number(host) : 0;
 }
 
 std::int32_t APS5_VABI sceUsbdGetConfigDescriptor(void* device, std::uint8_t configIndex, void** config) {
     if (device == nullptr || config == nullptr) return SCE_USBD_ERROR_INVALID_ARG;
     void* const cleared = nullptr;
     if (!GuestCopyOut_nid_no_patch(config, &cleared, sizeof(cleared))) return SCE_USBD_ERROR_INVALID_ARG;
+    auto* known = KnownDevice(device, __func__);
+    if (known == nullptr) return SCE_USBD_ERROR_NOT_FOUND;
     libusb_config_descriptor* host = nullptr;
-    const int result = libusb_get_config_descriptor(KnownDevice(device, __func__), configIndex, &host);
+    const int result = libusb_get_config_descriptor(known, configIndex, &host);
     if (result != 0) return ToGuestError(result);
     auto& state = State();
     std::lock_guard lock(state.mutex);
@@ -889,13 +938,16 @@ std::int32_t APS5_VABI sceUsbdGetConfigDescriptor(void* device, std::uint8_t con
 
 std::uint8_t APS5_VABI sceUsbdGetDeviceAddress(void* device) {
     if (device == nullptr) return 0;
-    return libusb_get_device_address(KnownDevice(device, __func__));
+    auto* host = KnownDevice(device, __func__);
+    return host != nullptr ? libusb_get_device_address(host) : 0;
 }
 
 std::int32_t APS5_VABI sceUsbdGetDeviceDescriptor(void* device, void* descriptor) {
     if (device == nullptr || descriptor == nullptr) return SCE_USBD_ERROR_INVALID_ARG;
     libusb_device_descriptor host{};
-    const int result = libusb_get_device_descriptor(KnownDevice(device, __func__), &host);
+    auto* known = KnownDevice(device, __func__);
+    if (known == nullptr) return SCE_USBD_ERROR_NOT_FOUND;
+    const int result = libusb_get_device_descriptor(known, &host);
     if (result != 0) return ToGuestError(result);
     if (!GuestOutputWritable(descriptor, sizeof(host)) || !GuestCopyOut_nid_no_patch(descriptor, &host, sizeof(host))) return SCE_USBD_ERROR_INVALID_ARG;
     return 0;
@@ -907,6 +959,7 @@ std::int32_t APS5_VABI sceUsbdGetStringDescriptor(void* deviceHandle, std::uint8
     const std::uint8_t empty = 0;
     if (!GuestOutputWritable(data, static_cast<std::size_t>(length)) || !GuestCopyOut_nid_no_patch(data, &empty, sizeof(empty))) return SCE_USBD_ERROR_INVALID_ARG;
     auto* handle = KnownHandle(deviceHandle, __func__);
+    if (handle == nullptr) return SCE_USBD_ERROR_NOT_FOUND;
     std::vector<std::uint8_t> local(static_cast<std::size_t>(length));
     const int result = libusb_get_string_descriptor(handle, descriptorIndex, languageId, local.data(), length);
     if (result > 0 && !GuestCopyOut_nid_no_patch(data, local.data(), static_cast<std::size_t>(result))) return SCE_USBD_ERROR_INVALID_ARG;
@@ -915,16 +968,20 @@ std::int32_t APS5_VABI sceUsbdGetStringDescriptor(void* deviceHandle, std::uint8
 
 std::int32_t APS5_VABI sceUsbdKernelDriverActive(void* deviceHandle, std::int32_t interfaceNumber) {
     if (deviceHandle == nullptr) return SCE_USBD_ERROR_INVALID_ARG;
-    return ToGuestError(libusb_kernel_driver_active(KnownHandle(deviceHandle, __func__), interfaceNumber));
+    auto* handle = KnownHandle(deviceHandle, __func__);
+    if (handle == nullptr) return SCE_USBD_ERROR_NOT_FOUND;
+    return ToGuestError(libusb_kernel_driver_active(handle, interfaceNumber));
 }
 
 std::int32_t APS5_VABI sceUsbdOpen(void* device, void** deviceHandle) {
-    if (device == nullptr) throw std::runtime_error(std::string(__func__) + ": null device");
+    if (device == nullptr) return SCE_USBD_ERROR_INVALID_ARG;
     if (deviceHandle == nullptr) return SCE_USBD_ERROR_INVALID_ARG;
     void* const cleared = nullptr;
     if (!GuestCopyOut_nid_no_patch(deviceHandle, &cleared, sizeof(cleared))) return SCE_USBD_ERROR_INVALID_ARG;
+    auto* known = KnownDevice(device, __func__);
+    if (known == nullptr) return SCE_USBD_ERROR_NOT_FOUND;
     libusb_device_handle* host = nullptr;
-    const int result = libusb_open(KnownDevice(device, __func__), &host);
+    const int result = libusb_open(known, &host);
     if (result != 0) return ToGuestError(result);
     auto& state = State();
     std::lock_guard lock(state.mutex);
@@ -942,7 +999,10 @@ void* APS5_VABI sceUsbdRefDevice(void* device) {
     auto& state = State();
     std::lock_guard lock(state.mutex);
     auto* host = static_cast<libusb_device*>(device);
-    if (!IsKnownDevice(state, host)) throw std::runtime_error(AbsentDevice(__func__));
+    if (!IsKnownDevice(state, host)) {
+        APS5_LOG_ERR("%s", AbsentDevice(__func__).c_str());
+        return nullptr;
+    }
     AddDeviceReference(state, host);
     return libusb_ref_device(host);
 }
@@ -950,6 +1010,7 @@ void* APS5_VABI sceUsbdRefDevice(void* device) {
 std::int32_t APS5_VABI sceUsbdReleaseInterface(void* deviceHandle, std::int32_t interfaceNumber) {
     if (deviceHandle == nullptr) return SCE_USBD_ERROR_INVALID_ARG;
     auto* handle = KnownHandle(deviceHandle, __func__);
+    if (handle == nullptr) return SCE_USBD_ERROR_NOT_FOUND;
     const int result = libusb_release_interface(handle, interfaceNumber);
     if (result == 0) {
         auto& state = State();
@@ -961,12 +1022,16 @@ std::int32_t APS5_VABI sceUsbdReleaseInterface(void* deviceHandle, std::int32_t 
 
 std::int32_t APS5_VABI sceUsbdResetDevice(void* deviceHandle) {
     if (deviceHandle == nullptr) return SCE_USBD_ERROR_INVALID_ARG;
-    return ToGuestError(libusb_reset_device(KnownHandle(deviceHandle, __func__)));
+    auto* handle = KnownHandle(deviceHandle, __func__);
+    if (handle == nullptr) return SCE_USBD_ERROR_NOT_FOUND;
+    return ToGuestError(libusb_reset_device(handle));
 }
 
 std::int32_t APS5_VABI sceUsbdSetConfiguration(void* deviceHandle, std::int32_t configuration) {
     if (deviceHandle == nullptr) return SCE_USBD_ERROR_INVALID_ARG;
-    return ToGuestError(libusb_set_configuration(KnownHandle(deviceHandle, __func__), configuration));
+    auto* handle = KnownHandle(deviceHandle, __func__);
+    if (handle == nullptr) return SCE_USBD_ERROR_NOT_FOUND;
+    return ToGuestError(libusb_set_configuration(handle, configuration));
 }
 
 std::int32_t APS5_VABI sceUsbdSubmitTransfer(UsbdTransfer* transfer) {
@@ -982,8 +1047,12 @@ std::int32_t APS5_VABI sceUsbdSubmitTransfer(UsbdTransfer* transfer) {
         if (submitted.numIsoPackets > IsoCapacity(state, transfer)) return SCE_USBD_ERROR_INVALID_ARG;
     }
     if (submitted.length < 0 || (submitted.length > 0 && submitted.buffer == nullptr)) return SCE_USBD_ERROR_INVALID_ARG;
+    if ((submitted.flags & ~SUPPORTED_TRANSFER_FLAGS) != 0) {
+        APS5_LOG_ERR("%s: rejected transfer flags %u", __func__, static_cast<unsigned>(submitted.flags));
+        return SCE_USBD_ERROR_INVALID_ARG;
+    }
     auto* handle = KnownHandle(submitted.deviceHandle, __func__);
-    if ((submitted.flags & ~SUPPORTED_TRANSFER_FLAGS) != 0) throw std::runtime_error(std::string(__func__) + ": transfer flags " + std::to_string(submitted.flags) + " are not supported");
+    if (handle == nullptr) return SCE_USBD_ERROR_NOT_FOUND;
     if (submitted.numIsoPackets < 0) return SCE_USBD_ERROR_INVALID_ARG;
     std::vector<UsbdIsoPacketDescriptor> packets;
     try {
@@ -1040,21 +1109,25 @@ void APS5_VABI sceUsbdUnrefDevice(void* device) {
     auto& state = State();
     std::lock_guard lock(state.mutex);
     auto* host = static_cast<libusb_device*>(device);
-    DropDeviceReference(state, host);
+    if (!DropDeviceReference(state, host)) return;
     libusb_unref_device(host);
 }
 
 std::int32_t APS5_VABI sceUsbdClearHalt(void* deviceHandle, std::uint8_t endpoint) {
-    if (deviceHandle == nullptr) throw std::runtime_error(std::string(__func__) + ": null handle");
-    const int result = libusb_clear_halt(KnownHandle(deviceHandle, __func__), endpoint);
+    if (deviceHandle == nullptr) return SCE_USBD_ERROR_INVALID_ARG;
+    auto* handle = KnownHandle(deviceHandle, __func__);
+    if (handle == nullptr) return SCE_USBD_ERROR_NOT_FOUND;
+    const int result = libusb_clear_halt(handle, endpoint);
     if (result == 0) return 0;
     if (result == LIBUSB_ERROR_NOT_FOUND) return SCE_USBD_ERROR_OTHER;
-    throw std::runtime_error(std::string(__func__) + ": libusb error " + std::to_string(result) + " has no known console result");
+    return ToGuestError(result);
 }
 
 std::int32_t APS5_VABI sceUsbdDetachKernelDriver(void* deviceHandle, int interfaceNumber) {
     if (deviceHandle == nullptr) return SCE_USBD_ERROR_INVALID_ARG;
-    return libusb_detach_kernel_driver(KnownHandle(deviceHandle, __func__), static_cast<std::uint8_t>(interfaceNumber)) == 0 ? 0 : SCE_USBD_ERROR_OTHER;
+    auto* handle = KnownHandle(deviceHandle, __func__);
+    if (handle == nullptr) return SCE_USBD_ERROR_NOT_FOUND;
+    return libusb_detach_kernel_driver(handle, static_cast<std::uint8_t>(interfaceNumber)) == 0 ? 0 : SCE_USBD_ERROR_OTHER;
 }
 
 std::int32_t APS5_VABI sceUsbdEventHandlerActive() {
@@ -1065,8 +1138,10 @@ std::int32_t APS5_VABI sceUsbdGetConfigDescriptorByValue(void* device, std::uint
     if (device == nullptr || config == nullptr) return SCE_USBD_ERROR_INVALID_ARG;
     void* const cleared = nullptr;
     if (!GuestCopyOut_nid_no_patch(config, &cleared, sizeof(cleared))) return SCE_USBD_ERROR_INVALID_ARG;
+    auto* known = KnownDevice(device, __func__);
+    if (known == nullptr) return SCE_USBD_ERROR_NOT_FOUND;
     libusb_config_descriptor* host = nullptr;
-    const int result = libusb_get_config_descriptor_by_value(KnownDevice(device, __func__), configurationValue, &host);
+    const int result = libusb_get_config_descriptor_by_value(known, configurationValue, &host);
     if (result != 0) return ToGuestError(result);
     auto& state = State();
     std::lock_guard lock(state.mutex);
@@ -1083,7 +1158,9 @@ std::int32_t APS5_VABI sceUsbdGetConfiguration(void* deviceHandle, std::int32_t*
     if (deviceHandle == nullptr || configuration == nullptr) return SCE_USBD_ERROR_INVALID_ARG;
     if (!GuestOutputWritable(configuration, sizeof(*configuration))) return SCE_USBD_ERROR_INVALID_ARG;
     int host = 0;
-    const int result = libusb_get_configuration(KnownHandle(deviceHandle, __func__), &host);
+    auto* handle = KnownHandle(deviceHandle, __func__);
+    if (handle == nullptr) return SCE_USBD_ERROR_NOT_FOUND;
+    const int result = libusb_get_configuration(handle, &host);
     if (result == 0) {
         const std::int32_t localConfig = host;
         if (!GuestCopyOut_nid_no_patch(configuration, &localConfig, sizeof(localConfig))) return SCE_USBD_ERROR_INVALID_ARG;
@@ -1096,24 +1173,29 @@ std::int32_t APS5_VABI sceUsbdGetDescriptor(void* deviceHandle, std::uint8_t des
     if (length > 65535) length = 65535;
     std::vector<std::uint8_t> host(static_cast<std::size_t>(length));
     if (!GuestCopyIn_nid_no_patch(host.data(), data, host.size()) || !GuestCopyOut_nid_no_patch(data, host.data(), host.size())) return SCE_USBD_ERROR_INVALID_ARG;
-    const int result = libusb_get_descriptor(KnownHandle(deviceHandle, __func__), descriptorType, descriptorIndex, host.data(), length);
+    auto* handle = KnownHandle(deviceHandle, __func__);
+    if (handle == nullptr) return SCE_USBD_ERROR_NOT_FOUND;
+    const int result = libusb_get_descriptor(handle, descriptorType, descriptorIndex, host.data(), length);
     if (result > 0 && !GuestCopyOut_nid_no_patch(data, host.data(), static_cast<std::size_t>(result))) return SCE_USBD_ERROR_INVALID_ARG;
     return ToGuestError(result);
 }
 
 void* APS5_VABI sceUsbdGetDevice(void* deviceHandle) {
     if (deviceHandle == nullptr) return nullptr;
-    return libusb_get_device(KnownHandle(deviceHandle, __func__));
+    auto* handle = KnownHandle(deviceHandle, __func__);
+    return handle != nullptr ? libusb_get_device(handle) : nullptr;
 }
 
 int APS5_VABI sceUsbdGetDeviceSpeed(void* device) {
     if (device == nullptr) return LIBUSB_SPEED_UNKNOWN;
-    return std::min(libusb_get_device_speed(KnownDevice(device, __func__)), static_cast<int>(LIBUSB_SPEED_SUPER));
+    auto* host = KnownDevice(device, __func__);
+    return host != nullptr ? std::min(libusb_get_device_speed(host), static_cast<int>(LIBUSB_SPEED_SUPER)) : LIBUSB_SPEED_UNKNOWN;
 }
 
 std::int32_t APS5_VABI sceUsbdGetMaxIsoPacketSize(void* device, std::uint8_t endpoint) {
-    if (device == nullptr) throw std::runtime_error(std::string(__func__) + ": null device");
+    if (device == nullptr) return ToGuestError(LIBUSB_ERROR_NO_DEVICE);
     auto* host = KnownDevice(device, __func__);
+    if (host == nullptr) return SCE_USBD_ERROR_NOT_FOUND;
     int size = MaxPacketSize(host, endpoint);
     const int speed = libusb_get_device_speed(host);
     if (speed != LIBUSB_SPEED_LOW && speed != LIBUSB_SPEED_FULL && size >= 0) size = (size & 0x7FF) * std::min(1 + ((size >> 11) & 3), 3);
@@ -1122,7 +1204,8 @@ std::int32_t APS5_VABI sceUsbdGetMaxIsoPacketSize(void* device, std::uint8_t end
 
 std::int32_t APS5_VABI sceUsbdGetMaxPacketSize(void* device, std::uint8_t endpoint) {
     if (device == nullptr) return ToGuestError(LIBUSB_ERROR_NO_DEVICE);
-    return ToGuestError(MaxPacketSize(KnownDevice(device, __func__), endpoint));
+    auto* host = KnownDevice(device, __func__);
+    return host != nullptr ? ToGuestError(MaxPacketSize(host, endpoint)) : SCE_USBD_ERROR_NOT_FOUND;
 }
 
 std::int32_t APS5_VABI sceUsbdGetStringDescriptorAscii(void* deviceHandle, std::uint8_t descriptorIndex, std::uint8_t* data, std::int32_t length) {
@@ -1131,6 +1214,7 @@ std::int32_t APS5_VABI sceUsbdGetStringDescriptorAscii(void* deviceHandle, std::
     const std::uint8_t empty = 0;
     if (!GuestOutputWritable(data, static_cast<std::size_t>(length)) || !GuestCopyOut_nid_no_patch(data, &empty, sizeof(empty))) return SCE_USBD_ERROR_INVALID_ARG;
     auto* handle = KnownHandle(deviceHandle, __func__);
+    if (handle == nullptr) return SCE_USBD_ERROR_NOT_FOUND;
     std::uint8_t descriptor[STRING_DESCRIPTOR_SIZE];
     if (!RequestStringDescriptor(handle, 0, 0, descriptor)) return SCE_USBD_ERROR_OTHER;
     const auto languageId = static_cast<std::uint16_t>(descriptor[2] | descriptor[3] << 8);
@@ -1162,7 +1246,7 @@ std::int32_t APS5_VABI sceUsbdGetStringDescriptorAscii(void* deviceHandle, std::
 
 std::int32_t APS5_VABI sceUsbdHandleEvents() {
     auto& events = Events();
-    LockEventsAndClaim(events, __func__);
+    if (!LockEventsAndClaim(events, __func__)) return SCE_USBD_ERROR_INVALID_ARG;
     const std::int32_t result = HandleEventsLocked(events, nullptr);
     UnlockEventsAndRelease(events, __func__);
     return result;
@@ -1170,10 +1254,10 @@ std::int32_t APS5_VABI sceUsbdHandleEvents() {
 
 std::int32_t APS5_VABI sceUsbdHandleEventsLocked(UsbdTimeval* timeout) {
     UsbdTimeval copy{};
-    const UsbdTimeval* local = CopyGuestTimeout(timeout, copy, __func__);
-    if (!ValidTimeout(local)) throw std::runtime_error(std::string(__func__) + ": a negative or oversized timeout has no known result");
+    const UsbdTimeval* local = nullptr;
+    if (!CopyGuestTimeout(timeout, copy, local, __func__) || !ValidTimeout(local)) return SCE_USBD_ERROR_INVALID_ARG;
     auto& events = Events();
-    RequireEventLock(events, __func__);
+    if (!RequireEventLock(events, __func__)) return SCE_USBD_ERROR_INVALID_ARG;
     return HandleEventsLocked(events, local);
 }
 
@@ -1207,8 +1291,9 @@ void* APS5_VABI sceUsbdOpenDeviceWithVidPid(std::uint16_t vendorId, std::uint16_
 
 std::int32_t APS5_VABI sceUsbdSetInterfaceAltSetting(void* deviceHandle, int interfaceNumber, int alternateSetting) {
     if (deviceHandle == nullptr) return SCE_USBD_ERROR_INVALID_ARG;
-    auto* handle = KnownHandle(deviceHandle, __func__);
     if (interfaceNumber < 0 || interfaceNumber > 31) return SCE_USBD_ERROR_INVALID_ARG;
+    auto* handle = KnownHandle(deviceHandle, __func__);
+    if (handle == nullptr) return SCE_USBD_ERROR_NOT_FOUND;
     {
         auto& state = State();
         std::lock_guard lock(state.mutex);
@@ -1218,7 +1303,7 @@ std::int32_t APS5_VABI sceUsbdSetInterfaceAltSetting(void* deviceHandle, int int
             state.transfers.AnyOf([handle](const UsbdTransfer*, const TransferEntry& transfer) {
                 return transfer.host != nullptr && transfer.host->dev_handle == handle;
             })) {
-            throw std::runtime_error(std::string(__func__) + ": the device has transfers in flight, which FreeBSD libusb cancels first");
+            return ToGuestError(LIBUSB_ERROR_BUSY);
         }
     }
     return libusb_set_interface_alt_setting(handle, interfaceNumber, static_cast<std::uint8_t>(alternateSetting)) == 0 ? 0 : SCE_USBD_ERROR_OTHER;
@@ -1247,10 +1332,10 @@ void APS5_VABI sceUsbdUnlockEvents() {
 
 std::int32_t APS5_VABI sceUsbdWaitForEvent(UsbdTimeval* timeout) {
     UsbdTimeval copy{};
-    const UsbdTimeval* local = CopyGuestTimeout(timeout, copy, __func__);
-    if (!ValidTimeout(local)) throw std::runtime_error(std::string(__func__) + ": a negative or oversized timeout has no known result");
+    const UsbdTimeval* local = nullptr;
+    if (!CopyGuestTimeout(timeout, copy, local, __func__) || !ValidTimeout(local)) return SCE_USBD_ERROR_INVALID_ARG;
     auto& events = Events();
-    RequireEventLock(events, __func__);
+    if (!RequireEventLock(events, __func__)) return SCE_USBD_ERROR_INVALID_ARG;
     return WaitForChange(events, local);
 }
 
