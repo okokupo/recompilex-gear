@@ -18,8 +18,9 @@ inline constexpr std::array<std::string_view, 21> ControllerButtons{
 
 inline constexpr std::array<std::string_view, ControllerButtons.size()> ControllerButtonLabels{
     "A", "B", "X", "Y", "返回键", "开始键", "左肩键", "右肩键", "左摇杆按下", "右摇杆按下",
-    "方向键 上", "方向键 右", "方向键 下", "方向键 左", "Home 键", "Misc 1", "背键 1", "背键 2", "背键 3", "背键 4",
-    "触摸板",
+    "方向键 上", "方向键 右", "方向键 下", "方向键 左", "Home 键", "Misc 1（Pro 2 的 Capture 键 / Xbox 的 Share 键）",
+    "背键 1：Pro 2 左背键 GL / 四背键手柄右上", "背键 2：Pro 2 右背键 GR / 四背键手柄左上", "背键 3：四背键手柄右下（Pro 2 没有）",
+    "背键 4：四背键手柄左下（Pro 2 没有）", "触摸板",
 };
 
 inline constexpr std::string_view NoneTarget = "None";

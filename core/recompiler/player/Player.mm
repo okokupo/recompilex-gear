@@ -1319,7 +1319,9 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
 
 - (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
     if (section != 0) return nil;
-    return [NSString stringWithFormat:@"保存到 %@。运行中的游戏会在一两秒内应用更改。", self.fileDescription];
+    return [NSString stringWithFormat:@"保存到 %@。运行中的游戏会在一两秒内应用更改。\n\n背键对应哪个键：Pro 2 手柄只有两个背键，背键 1 = 左背键 GL，背键 2 = 右背键 GR，背键 3、4 不起作用；"
+                     @"四个背键的手柄（如 Xbox Elite 2）：背键 1 = 右上，背键 2 = 左上，背键 3 = 右下，背键 4 = 左下。"
+                     @"手柄没有背键时，这四行按了没反应。", self.fileDescription];
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
@@ -1338,6 +1340,7 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
     } else {
         const auto index = static_cast<std::size_t>(indexPath.row);
         content.text = ButtonLabel(index);
+        content.textProperties.numberOfLines = 0;
         content.secondaryText = TargetText(profile, shared, index);
     }
     cell.contentConfiguration = content;
