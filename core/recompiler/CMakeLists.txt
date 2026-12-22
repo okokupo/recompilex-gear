@@ -51,7 +51,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
             $<TARGET_BUNDLE_DIR:rx_player>/RecompileXLibrary.json
         VERBATIM)
     target_compile_features(rx_player PRIVATE cxx_std_20)
-    target_link_libraries(rx_player PRIVATE "-framework UIKit" "-framework CoreGraphics" "-framework Foundation" "-framework QuartzCore")
+    target_link_libraries(rx_player PRIVATE "-framework UIKit" "-framework CoreGraphics" "-framework Foundation" "-framework QuartzCore" "-framework UniformTypeIdentifiers")
     target_link_options(rx_player PRIVATE "LINKER:-rpath,@loader_path/Frameworks")
 endif()
 
