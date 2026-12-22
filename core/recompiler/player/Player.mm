@@ -3,6 +3,7 @@
 #import <objc/runtime.h>
 
 #include "DisplayMode.hpp"
+#include "GameMeta.hpp"
 #include "InputProfile.hpp"
 #include "LiveContainerTweaks.hpp"
 #include "PaddleRows.hpp"
@@ -215,6 +216,14 @@ NSString* StringValue(id value) {
     return [value isKindOfClass:[NSString class]] && [value length] > 0 ? value : nil;
 }
 
+NSString* EmbeddedTitle(NSString* library) {
+    const auto text = rx::player::LibraryMetaText(std::filesystem::path(library.fileSystemRepresentation));
+    if (!text) return nil;
+    NSData* data = [NSData dataWithBytes:text->data() length:static_cast<NSUInteger>(text->size())];
+    id object = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    return StringValue([object isKindOfClass:[NSDictionary class]] ? object[@"title"] : nil);
+}
+
 NSDictionary* GameParameters(NSString* folder) {
     return ReadJson([folder stringByAppendingPathComponent:@"sce_sys/param.json"]);
 }
@@ -405,7 +414,7 @@ BOOL AttachWindow(UIWindow* window) {
         game.file = YES;
         game.data = data[titleId];
         NSDictionary* metadata = ReadJson(game.metadata);
-        game.title = (game.data ? ParameterTitle(GameParameters(game.data)) : nil) ?: StringValue(metadata[@"title"]);
+        game.title = (game.data ? ParameterTitle(GameParameters(game.data)) : nil) ?: EmbeddedTitle(game.library) ?: StringValue(metadata[@"title"]);
         [games addObject:game];
         [titled addObject:titleId];
     }
@@ -420,7 +429,7 @@ BOOL AttachWindow(UIWindow* window) {
         game.metadata = [bundle stringByAppendingPathComponent:[NSString stringWithFormat:@"RxGame-%@.json", titleId]];
         game.data = data[titleId];
         NSDictionary* metadata = ReadJson(game.metadata);
-        game.title = (game.data ? ParameterTitle(GameParameters(game.data)) : nil) ?: StringValue(metadata[@"title"]);
+        game.title = (game.data ? ParameterTitle(GameParameters(game.data)) : nil) ?: EmbeddedTitle(game.library) ?: StringValue(metadata[@"title"]);
         [games addObject:game];
         [titled addObject:titleId];
     }
