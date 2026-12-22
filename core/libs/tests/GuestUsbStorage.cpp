@@ -53,6 +53,15 @@ bool ThrowsWith(TCall call, std::string_view message) {
     return false;
 }
 
+template <typename TResult, typename TCall>
+bool Returns(TResult expected, TCall call) {
+    try {
+        return call() == expected;
+    } catch (...) {
+        return false;
+    }
+}
+
 struct RecordedEvent {
     UsbStorageEvent event;
     void* userData;
@@ -307,18 +316,14 @@ void TestMapCallbacks() {
     Require(sceUsbStorageRegisterCallbackForMapAvailable(0, directory, Callback(), nullptr) == UsbStorage::InvalidArgument,
             "register a map-available callback with a readable directory before initialize");
     auto* const unreadable = reinterpret_cast<const char*>(0x10);
-    Require(ThrowsWith([&] { sceUsbStorageRegisterCallbackForMapAvailable(0, unreadable, Callback(), nullptr); },
-                       "sceUsbStorageRegisterCallbackForMapAvailable: an unreadable directory is not implemented"),
-            "register a map-available callback with an unreadable directory did not throw");
-    Require(ThrowsWith([&] { sceUsbStorageRegisterCallbackForMapUnavailable(0, unreadable, Callback(), nullptr); },
-                       "sceUsbStorageRegisterCallbackForMapUnavailable: an unreadable directory is not implemented"),
-            "register a map-unavailable callback with an unreadable directory did not throw");
-    Require(ThrowsWith([&] { sceUsbStorageUnregisterCallbackForMapAvailable(0, unreadable, Callback()); },
-                       "sceUsbStorageUnregisterCallbackForMapAvailable: an unreadable directory is not implemented"),
-            "unregister a map-available callback with an unreadable directory did not throw");
-    Require(ThrowsWith([&] { sceUsbStorageUnregisterCallbackForMapUnavailable(0, unreadable, Callback()); },
-                       "sceUsbStorageUnregisterCallbackForMapUnavailable: an unreadable directory is not implemented"),
-            "unregister a map-unavailable callback with an unreadable directory did not throw");
+    Require(Returns(UsbStorage::InvalidArgument, [&] { return sceUsbStorageRegisterCallbackForMapAvailable(0, unreadable, Callback(), nullptr); }),
+            "register a map-available callback with an unreadable directory before initialize returns an error without throwing");
+    Require(Returns(UsbStorage::InvalidArgument, [&] { return sceUsbStorageRegisterCallbackForMapUnavailable(0, unreadable, Callback(), nullptr); }),
+            "register a map-unavailable callback with an unreadable directory before initialize returns an error without throwing");
+    Require(Returns(UsbStorage::InvalidArgument, [&] { return sceUsbStorageUnregisterCallbackForMapAvailable(0, unreadable, Callback()); }),
+            "unregister a map-available callback with an unreadable directory before initialize returns an error without throwing");
+    Require(Returns(UsbStorage::InvalidArgument, [&] { return sceUsbStorageUnregisterCallbackForMapUnavailable(0, unreadable, Callback()); }),
+            "unregister a map-unavailable callback with an unreadable directory before initialize returns an error without throwing");
 }
 
 void TestNoDevice() {
@@ -516,6 +521,15 @@ void TestMapAvailability(const FakeHost& host) {
     Require(sceUsbStorageRegisterCallbackForMapAvailable(0, "Music", &Record, &g_mountTag) == 0, "register a map-available callback");
     Require(sceUsbStorageRegisterCallbackForMapUnavailable(0, "/mnt/usb0/Music", &Record, &g_unmountTag) == 0, "register a map-unavailable callback");
     Require(sceUsbStorageRegisterCallbackForMapAvailable(0, "Music", &Record, &g_mountTag) == UsbStorage::InvalidArgument, "register a registered map-available callback again was rejected");
+    auto* const unreadable = reinterpret_cast<const char*>(0x10);
+    Require(Returns(UsbStorage::InvalidArgument, [&] { return sceUsbStorageRegisterCallbackForMapAvailable(0, unreadable, &Record, &g_mountTag); }),
+            "register a map-available callback with an unreadable directory was rejected without throwing");
+    Require(Returns(UsbStorage::InvalidArgument, [&] { return sceUsbStorageRegisterCallbackForMapUnavailable(0, unreadable, &Record, &g_unmountTag); }),
+            "register a map-unavailable callback with an unreadable directory was rejected without throwing");
+    Require(Returns(UsbStorage::InvalidArgument, [&] { return sceUsbStorageUnregisterCallbackForMapAvailable(0, unreadable, &Record); }),
+            "unregister a map-available callback with an unreadable directory was rejected without throwing");
+    Require(Returns(UsbStorage::InvalidArgument, [&] { return sceUsbStorageUnregisterCallbackForMapUnavailable(0, unreadable, &Record); }),
+            "unregister a map-unavailable callback with an unreadable directory was rejected without throwing");
     char mountPoint[UsbStorage::MountPointSize];
     Require(sceUsbStorageRequestMap(0, "Music", 0, 0, mountPoint, nullptr) == 0, "map the directory for the callbacks");
     auto recorded = NextEvent(seen);
@@ -834,23 +848,21 @@ void TestUnreadableDirectory(const FakeHost& host) {
     Require(sceUsbStorageInit(nullptr) == 0, "initialize for unreadable directory checks");
     auto* const unreadable = reinterpret_cast<const char*>(0x10);
     std::uint8_t exists = 1;
-    Require(ThrowsWith([&] { sceUsbStorageIsExist(0, unreadable, &exists); },
-                       "sceUsbStorageIsExist: an unreadable directory is not implemented"),
-            "reject an unreadable directory in sceUsbStorageIsExist");
+    Require(Returns(false, [&] { return sceUsbStorageIsExist(0, unreadable, &exists); }), "reject an unreadable directory in sceUsbStorageIsExist without throwing");
     Require(exists == 1, "the unreadable directory wrote the existence output");
     char mountPoint[UsbStorage::MountPointSize];
-    std::uint64_t mountId = 0;
-    std::int32_t status = 0;
-    Require(ThrowsWith([&] { sceUsbStorageRequestMap(0, unreadable, 0, 0, mountPoint, &mountId); },
-                       "sceUsbStorageRequestMap: an unreadable directory is not implemented"),
-            "reject an unreadable directory in sceUsbStorageRequestMap");
-    Require(ThrowsWith([&] { sceUsbStorageRequestMapWSB(0, unreadable, 0, 0, mountPoint, &status); },
-                       "sceUsbStorageRequestMapWSB: an unreadable directory is not implemented"),
-            "reject an unreadable directory in sceUsbStorageRequestMapWSB");
+    std::uint64_t mountId = 0x5a5a5a5a5a5a5a5aull;
+    std::int32_t status = 0x5a5a5a5a;
+    Require(Returns(UsbStorage::InvalidArgument, [&] { return sceUsbStorageRequestMap(0, unreadable, 0, 0, mountPoint, &mountId); }),
+            "reject an unreadable directory in sceUsbStorageRequestMap without throwing");
+    Require(Returns(UsbStorage::InvalidArgument, [&] { return sceUsbStorageRequestMapWSB(0, unreadable, 0, 0, mountPoint, &status); }),
+            "reject an unreadable directory in sceUsbStorageRequestMapWSB without throwing");
+    Require(mountId == 0x5a5a5a5a5a5a5a5aull && status == 0x5a5a5a5a, "the rejected map requests wrote no output");
     Require(sceUsbStorageRequestMap(0, "Music", 0, 0, mountPoint, nullptr) == 0, "map a directory for the unreadable unmap check");
-    Require(ThrowsWith([&] { sceUsbStorageRequestUnmap(0, unreadable); },
-                       "sceUsbStorageRequestUnmap: an unreadable directory is not implemented"),
-            "reject an unreadable directory in sceUsbStorageRequestUnmap");
+    Require(Returns(UsbStorage::InvalidArgument, [&] { return sceUsbStorageRequestUnmap(0, unreadable); }),
+            "reject an unreadable directory in sceUsbStorageRequestUnmap without throwing");
+    Require(sceUsbStorageRequestMap(0, "Music", 0, 0, mountPoint, nullptr) == UsbStorage::InvalidArgument, "the rejected unmap kept the directory mapped");
+    Require(sceUsbStorageRequestUnmap(0, mountPoint) == 0, "unmap the directory after the rejected unmap");
     exists = 1;
     Require(sceUsbStorageIsExist(0, "Music", &exists) == true && exists == 1, "a readable directory of the device is still resolved");
     Require(sceUsbStorageIsExist(0, "Missing", &exists) == true && exists == 0, "a missing directory of the device is still refused");

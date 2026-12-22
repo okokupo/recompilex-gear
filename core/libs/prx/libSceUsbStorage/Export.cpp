@@ -244,15 +244,14 @@ std::filesystem::path HostName(std::string_view name) {
     return std::filesystem::path(std::u8string(name.begin(), name.end()));
 }
 
-std::vector<std::string> DirectoryNames(const char* directory, const char* function, bool* valid = nullptr) {
+bool CopyDirectory(const char* directory, const char* function, std::string& copied) {
+    if (CopyGuestString_nid_no_patch(directory, DirectoryLimit, copied) == 0) return true;
+    APS5_LOG_ERR("%s: rejected an unreadable directory", function);
+    return false;
+}
+
+std::vector<std::string> ParseDirectory(std::string_view text, const char* function, bool* valid) {
     std::vector<std::string> names;
-    if (valid) *valid = true;
-    if (directory == nullptr) return names;
-    std::string copied;
-    if (CopyGuestString_nid_no_patch(directory, DirectoryLimit, copied) != 0) {
-        throw std::runtime_error(std::string(function) + ": an unreadable directory is not implemented");
-    }
-    std::string_view text(copied);
     if (text.find('\\') != std::string_view::npos) {
         APS5_LOG_ERR("%s: rejected a directory with a backslash", function);
         if (valid) *valid = false;
@@ -278,15 +277,34 @@ std::vector<std::string> DirectoryNames(const char* directory, const char* funct
     return names;
 }
 
+std::vector<std::string> DirectoryNames(const char* directory, const char* function, bool* valid = nullptr) {
+    std::vector<std::string> names;
+    if (valid) *valid = true;
+    if (directory == nullptr) return names;
+    std::string copied;
+    if (!CopyDirectory(directory, function, copied)) {
+        if (valid) *valid = false;
+        return names;
+    }
+    return ParseDirectory(copied, function, valid);
+}
+
 std::filesystem::path HostDirectory(const Device& device, const std::vector<std::string>& names) {
     auto host = device.volume.root;
     for (const auto& name : names) host /= HostName(name);
     return host;
 }
 
-std::string CanonicalDirectory(const char* directory, const char* function) {
+std::string CanonicalDirectory(const char* directory, const char* function, bool* readable = nullptr) {
     std::string joined;
-    for (const auto& name : DirectoryNames(directory, function)) {
+    if (readable) *readable = true;
+    if (directory == nullptr) return joined;
+    std::string copied;
+    if (!CopyDirectory(directory, function, copied)) {
+        if (readable) *readable = false;
+        return joined;
+    }
+    for (const auto& name : ParseDirectory(copied, function, nullptr)) {
         if (!joined.empty()) joined += '/';
         joined += name;
     }
@@ -331,7 +349,9 @@ Map MapDirectory(Device& device, std::uint32_t slot, const char* directory, cons
 std::int32_t RegisterMapCallback(std::vector<MapRegistration>& registrations, std::uint32_t device, const char* directory,
                                  UsbStorageCallback callback, void* arg, const char* function) {
     if (directory == nullptr || callback == nullptr) return UsbStorage::InvalidArgument;
-    const std::string canonical = CanonicalDirectory(directory, function);
+    bool readable = true;
+    const std::string canonical = CanonicalDirectory(directory, function, &readable);
+    if (!readable) return UsbStorage::InvalidArgument;
     auto& service = State();
     std::lock_guard lock(service.mutex);
     if (!service.initialized) {
@@ -352,7 +372,9 @@ std::int32_t RegisterMapCallback(std::vector<MapRegistration>& registrations, st
 std::int32_t UnregisterMapCallback(std::vector<MapRegistration>& registrations, std::uint32_t device, const char* directory,
                                    UsbStorageCallback callback, const char* function) {
     if (directory == nullptr || callback == nullptr) return UsbStorage::InvalidArgument;
-    const std::string canonical = CanonicalDirectory(directory, function);
+    bool readable = true;
+    const std::string canonical = CanonicalDirectory(directory, function, &readable);
+    if (!readable) return UsbStorage::InvalidArgument;
     auto& service = State();
     std::lock_guard lock(service.mutex);
     const auto found = std::find_if(registrations.begin(), registrations.end(), [&](const auto& registration) {
@@ -649,8 +671,8 @@ std::int32_t APS5_VABI sceUsbStorageRequestUnmap(std::uint32_t device, const cha
         return UsbStorage::InvalidArgument;
     }
     std::string copied;
-    if (CopyGuestString_nid_no_patch(directory, DirectoryLimit, copied) != 0) {
-        throw std::runtime_error(std::string(__func__) + ": an unreadable directory is not implemented");
+    if (!CopyDirectory(directory, __func__, copied)) {
+        return UsbStorage::InvalidArgument;
     }
     auto& service = State();
     Map removedMap;
