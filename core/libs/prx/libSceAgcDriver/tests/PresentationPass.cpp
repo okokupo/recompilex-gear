@@ -908,7 +908,10 @@ void upscaleModeTests() {
     const auto fsr = SelectUpscaleMode("fsr", "1.5");
     Require(fsr.fsr && fsr.sharpness == 1.5f, "ANYPS5_UPSCALE=fsr with ANYPS5_FSR_SHARPNESS=1.5 was not selected");
     Require(SelectUpscaleMode("fsr", "0").sharpness == 0.0f && SelectUpscaleMode("fsr", "2.0").sharpness == 2.0f && SelectUpscaleMode("fsr", nullptr).sharpness == 0.2f, "the FSR sharpness range or default is wrong");
-    for (const char* value : {"FSR", "fsr1", "bilinear", " fsr", "fsr "}) {
+    const auto metalfx = SelectUpscaleMode("metalfx", "0.7");
+    Require(metalfx.metalfx && !metalfx.fsr && metalfx.sharpness == 0.7f, "ANYPS5_UPSCALE=metalfx was not selected");
+    Require(!unset.metalfx && !SelectUpscaleMode("fsr", nullptr).metalfx, "an unset or fsr ANYPS5_UPSCALE selects MetalFX");
+    for (const char* value : {"FSR", "fsr1", "bilinear", " fsr", "fsr ", "METALFX", "metal fx"}) {
         Require(refused([value] { static_cast<void>(SelectUpscaleMode(value, nullptr)); }), std::string("ANYPS5_UPSCALE accepted ") + value);
     }
     for (const char* value : {"-0.1", "2.01", "abc", "0.5x", "nan", "inf", " 1", "1 "}) {

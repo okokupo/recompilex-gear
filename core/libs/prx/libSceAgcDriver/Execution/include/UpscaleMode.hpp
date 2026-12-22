@@ -10,14 +10,17 @@ namespace AgcDriver {
 
 struct UpscaleMode {
     bool fsr = false;
+    bool metalfx = false;
     float sharpness = 0.2f;
 };
 
 inline UpscaleMode SelectUpscaleMode(const char* upscale, const char* sharpness) {
     UpscaleMode mode;
     if (upscale != nullptr && *upscale != '\0') {
-        if (std::string_view(upscale) != "fsr") throw std::runtime_error("Vulkan presentation: ANYPS5_UPSCALE must be fsr or unset");
-        mode.fsr = true;
+        const auto value = std::string_view(upscale);
+        if (value != "fsr" && value != "metalfx") throw std::runtime_error("Vulkan presentation: ANYPS5_UPSCALE must be fsr, metalfx or unset");
+        mode.fsr = value == "fsr";
+        mode.metalfx = value == "metalfx";
     }
     if (sharpness != nullptr && *sharpness != '\0') {
         float value = 0.0f;

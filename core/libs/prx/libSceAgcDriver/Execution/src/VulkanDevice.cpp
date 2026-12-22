@@ -53,6 +53,7 @@
 #include "prx/libSceAgcDriver/Execution/include/SwapchainImages.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PerformanceOverlay.hpp"
 #include "prx/libSceAgcDriver/Execution/include/KeyboardOverlay.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalFxUpscaler.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PadStatusOverlay.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PresentationPass.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PresentationScaler.hpp"
@@ -925,6 +926,7 @@ struct VulkanDevice::State {
     std::unique_ptr<PresentationPass> planePass;
     std::unique_ptr<PerformanceOverlay> overlay;
     std::unique_ptr<PresentationUpscaler> upscaler;
+    std::unique_ptr<MetalFxUpscaler> metalFx;
     std::unique_ptr<PerformanceOverlay> keyboard;
     std::unique_ptr<PerformanceOverlay> padStatus;
     VkFormat surfaceFormat = VK_FORMAT_B8G8R8A8_UNORM;
@@ -3278,9 +3280,14 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
         state->presentation = std::make_unique<PresentationPass>(graphicsContext(), state->presentSlots.size());
         if (PresentationStretches_nid_postfix()) std::fprintf(stderr, "[present] ANYPS5_ASPECT=stretch: the display buffer fills the window, without keeping its aspect ratio\n");
         const auto upscale = SelectUpscaleMode(std::getenv("ANYPS5_UPSCALE"), std::getenv("ANYPS5_FSR_SHARPNESS"));
-        if (upscale.fsr) {
+        if (upscale.metalfx) {
+            state->metalFx = std::make_unique<MetalFxUpscaler>();
+            const auto& fx = state->metalFx->Support();
+            std::fprintf(stderr, "[present] ANYPS5_UPSCALE=metalfx: %s (Metal 4 spatial scaler %d, compiler %d, queue %d, scaler %d, colour usage 0x%x, output usage 0x%x, Metal 3 spatial scaler %d); the presentation scales with FSR 1 until the MetalFX frame path is wired\n", state->metalFx->Status(), fx.metal4Scaler, fx.compiler, fx.queue, fx.scaler, static_cast<unsigned>(fx.colorTextureUsage), static_cast<unsigned>(fx.outputTextureUsage), fx.metal3Scaler);
+        }
+        if (upscale.fsr || upscale.metalfx) {
             state->upscaler = std::make_unique<PresentationUpscaler>(graphicsContext(), state->presentSlots.size(), upscale.sharpness);
-            std::fprintf(stderr, "[present] ANYPS5_UPSCALE=fsr: FSR 1 EASU and RCAS when the window is larger than the display buffer, the normal scaler otherwise; RCAS sharpness %.2f\n", static_cast<double>(upscale.sharpness));
+            if (upscale.fsr) std::fprintf(stderr, "[present] ANYPS5_UPSCALE=fsr: FSR 1 EASU and RCAS when the window is larger than the display buffer, the normal scaler otherwise; RCAS sharpness %.2f\n", static_cast<double>(upscale.sharpness));
         }
     }
     std::optional<RdnaProbeShaders> rdnaProbeShaders(std::in_place);
