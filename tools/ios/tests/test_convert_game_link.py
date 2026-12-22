@@ -36,7 +36,7 @@ Lrx_missing_1:
 """
 
 
-def link(work, libraries, needed, runtime_exports=()):
+def link(work, libraries, needed, runtime_exports=(), metadata=None):
     prx = work / "libs"
     (prx / "sub").mkdir(parents=True, exist_ok=True)
     runtime = prx / "sub" / "librx_runtime.dylib"
@@ -61,7 +61,7 @@ def link(work, libraries, needed, runtime_exports=()):
     convert_game.exports = lambda objdump, library: by_file[pathlib.Path(library).name]
     convert_game.run = run
     convert_game.log = logs.append
-    convert_game.link(work, prx, runtime, work / "app.elf")
+    convert_game.link(work, prx, runtime, work / "app.elf", metadata)
     return commands, logs
 
 
@@ -129,5 +129,21 @@ with tempfile.TemporaryDirectory(prefix="recompilex-convert-link-test-") as temp
         assert str(error) == "convert: no library exports __ZN2rx7MissingEv"
     else:
         raise AssertionError("an unexpected unprovided import was accepted")
+
+with tempfile.TemporaryDirectory(prefix="recompilex-convert-link-test-") as temporary:
+    base = pathlib.Path(temporary)
+    text = convert_game.metadata_text("PPSA00001", "Dreaming Sarah", "Game-PPSA00001.dylib")
+    assert text == '{"titleId":"PPSA00001","title":"Dreaming Sarah","library":"Game-PPSA00001.dylib"}\n'
+    assert convert_game.metadata_text("PPSA00002", "明日 \u2026", "Game-PPSA00002.dylib").startswith('{"titleId":"PPSA00002","title":"明日 \u2026","library":"Game-PPSA00002.dylib"}')
+    commands, logs = link(base / "meta", libc, SYSTEM, metadata=text)
+    work = base / "meta"
+    command = commands[0]
+    assert (work / "GameMeta.json").read_text(encoding="utf-8") == text
+    assert command[command.index("-sectcreate"):command.index("-sectcreate") + 4] == ["-sectcreate", "__TEXT", "__rx_meta", work / "GameMeta.json"]
+    assert command.index("-rpath") < command.index("-sectcreate") < command.index("-o") < command.index(work / "objects" / "Part0.o")
+    assert command[command.index("-o") + 1] == work / "Game.dylib"
+    (work / "GameMeta.json").write_text("stale")
+    commands, logs = link(work, libc, SYSTEM)
+    assert not (work / "GameMeta.json").exists() and "-sectcreate" not in commands[0]
 
 print("convert_game link: NID-shaped imports become stopping stubs, system imports stay in libSystem.tbd; provider, quoting, no-handler and unexpected cases passed")

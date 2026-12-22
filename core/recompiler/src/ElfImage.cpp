@@ -14,6 +14,7 @@ constexpr std::uint16_t MachineX8664 = 62;
 constexpr std::uint32_t ProgramLoad = 1;
 constexpr std::uint32_t ProgramExecute = 1;
 constexpr std::uint32_t ProgramEhFrameHeader = 0x6474E550;
+constexpr std::uint32_t ProgramDynamic = 2;
 constexpr std::uint8_t PointerOmit = 0xFF;
 constexpr std::uint32_t SectionSymbols = 2;
 constexpr std::uint32_t SectionDynamicSymbols = 11;
@@ -256,9 +257,11 @@ ElfImage ElfImage::Load(const std::filesystem::path& path) {
     std::uint64_t high = 0;
     std::vector<ProgramHeader> loads;
     std::optional<std::uint64_t> unwindHeader;
+    std::optional<ProgramHeader> dynamic;
     for (std::uint16_t index = 0; index < header.programHeaderCount; ++index) {
         const auto program = Read<ProgramHeader>(file, header.programHeaderOffset + std::uint64_t{index} * header.programHeaderSize);
         if (program.type == ProgramEhFrameHeader && program.fileSize != 0) unwindHeader = program.address;
+        if (program.type == ProgramDynamic && program.fileSize != 0) dynamic = program;
         if (program.type != ProgramLoad || program.memorySize == 0) continue;
         if (program.fileSize > program.memorySize || program.offset > file.size() || file.size() - program.offset < program.fileSize) {
             throw std::runtime_error("ELF segment lies outside the file");
@@ -273,6 +276,20 @@ ElfImage ElfImage::Load(const std::filesystem::path& path) {
     for (const auto& program : loads) {
         std::memcpy(image.memory_.data() + (program.address - low), file.data() + program.offset, program.fileSize);
         image.segments_.push_back({program.address, program.memorySize, (program.flags & ProgramExecute) != 0});
+    }
+    if (dynamic) {
+        std::uint64_t table = 0;
+        std::uint64_t bytes = 0;
+        std::uint64_t entrySize = 0;
+        for (std::uint64_t offset = 0; offset + 16 <= dynamic->fileSize; offset += 16) {
+            const auto tag = Read<std::int64_t>(file, dynamic->offset + offset);
+            const auto value = Read<std::uint64_t>(file, dynamic->offset + offset + 8);
+            if (tag == 0) break;
+            if (tag == 7) table = value;
+            else if (tag == 8) bytes = value;
+            else if (tag == 9) entrySize = value;
+        }
+        if (table != 0 && entrySize == 24 && bytes % 24 == 0) image.relocations_ = {table, bytes};
     }
 
     std::vector<SectionHeader> sections;

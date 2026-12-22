@@ -92,9 +92,13 @@ std::vector<std::string> GameAssembleArguments(const std::filesystem::path& sour
 }
 
 std::vector<std::string> GameLinkArguments(const std::vector<std::filesystem::path>& objects,
-                                           const std::vector<std::filesystem::path>& inputs, const std::filesystem::path& output) {
+                                           const std::vector<std::filesystem::path>& inputs, const std::filesystem::path& output,
+                                           const std::filesystem::path& metadata) {
     std::vector<std::string> arguments{"ld64.lld", "-dylib", "-arch", "arm64", "-platform_version", "ios", "18.0", "18.0",
-                                       "-install_name", "@rpath/Game.dylib", "-rpath", "@loader_path", "-rpath", "@executable_path/Frameworks", "-o", output.string()};
+                                       "-install_name", "@rpath/Game.dylib", "-rpath", "@loader_path", "-rpath", "@executable_path/Frameworks"};
+    if (!metadata.empty()) arguments.insert(arguments.end(), {"-sectcreate", "__TEXT", "__rx_meta", metadata.string()});
+    arguments.push_back("-o");
+    arguments.push_back(output.string());
     for (const auto& path : objects) arguments.push_back(path.string());
     for (const auto& path : inputs) arguments.push_back(path.string());
     return arguments;

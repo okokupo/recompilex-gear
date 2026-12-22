@@ -397,7 +397,14 @@ ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesyst
     stage("link", [&] {
         std::vector<std::filesystem::path> inputs;
         for (const auto& file : result.link.files) inputs.push_back(root / "link" / file);
-        const auto linked = RxToolchain::Link(RxToolchain::GameLinkArguments(objectFiles, inputs, result.gameLibrary));
+        const auto metadata = root / "link" / "GameMeta.json";
+        std::filesystem::create_directories(metadata.parent_path());
+        {
+            std::ofstream output(metadata, std::ios::binary | std::ios::trunc);
+            output << RxIpa::LibraryMetadata({result.titleId, result.title});
+            if (!output) throw std::runtime_error("writing the game's title information failed: " + metadata.string());
+        }
+        const auto linked = RxToolchain::Link(RxToolchain::GameLinkArguments(objectFiles, inputs, result.gameLibrary, metadata));
         if (!linked.success) throw std::runtime_error("linking failed:\n" + linked.diagnostics);
     });
 
