@@ -42,6 +42,7 @@ void UnknownTarget(GuestContext* context, std::uint64_t address, std::uint64_t t
             target - reinterpret_cast<std::uint64_t>(info.dli_fbase), info.dli_sname != nullptr ? info.dli_sname : "(none)");
     }
 #endif
+    if (address == 0) Stop(nullptr, "host call to guest code with no translation", target, target);
     Stop(context, "branch to code with no translation", address, target);
 }
 
