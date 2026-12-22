@@ -68,7 +68,7 @@ int main() {
         AudioOut2MasteringParamsHeader param{1};
         Require(sceAudioOutMasteringSetParam(&param, 0) == 0);
         Reject([] { AudioOut2MasteringParamsHeader other{5}; sceAudioOutMasteringSetParam(&other, 0); });
-        Reject([] { sceAudioOutMasteringSetParam(nullptr, 0); });
+        Require(sceAudioOutMasteringSetParam(nullptr, 0) == static_cast<int>(0x8026800C));
     }
 
     Require(sceAudioOutMasteringTerm() == 0);

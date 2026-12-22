@@ -181,14 +181,14 @@ void TestLegacyMasteringSetParam() {
     params[0] = 1u;
     Require(sceAudioOutMasteringSetParam(reinterpret_cast<const AudioOut2MasteringParamsHeader*>(params), 0) == 0, "legacy mastering parameters must be accepted");
     errno = 71;
-    Require(ThrowsException([] { sceAudioOutMasteringSetParam(reinterpret_cast<const AudioOut2MasteringParamsHeader*>(0x10), 0); }), "unreadable legacy mastering parameters must throw");
+    Require(sceAudioOutMasteringSetParam(reinterpret_cast<const AudioOut2MasteringParamsHeader*>(0x10), 0) == static_cast<int>(0x8026800C), "unreadable legacy mastering parameters must be refused with 0x8026800C");
     Require(errno == 71, "legacy mastering parameter copy must preserve errno");
     Require(ThrowsException([&] { sceAudioOutMasteringSetParam(reinterpret_cast<const AudioOut2MasteringParamsHeader*>(params), 1); }), "legacy parameters with SwapEqCompressor must throw");
     Require(params[0] == 1u && params[1] == 0xA5A5A5A5u && params[15] == 0xA5A5A5A5u, "legacy mastering parameters are not modified");
     Require(ThrowsException([&] { sceAudioOutMasteringSetParam(reinterpret_cast<const AudioOut2MasteringParamsHeader*>(params), 2); }), "legacy parameters with flags bit 1 must throw");
     Require(ThrowsException([&] { sceAudioOutMasteringSetParam(reinterpret_cast<const AudioOut2MasteringParamsHeader*>(params), 0xFFFFFFFFu); }), "legacy parameters with unknown flags must throw");
-    Require(ThrowsException([] { sceAudioOutMasteringSetParam(nullptr, 0); }), "null legacy parameters must throw");
-    Require(ThrowsException([] { sceAudioOutMasteringSetParam(nullptr, 2); }), "null legacy parameters with unknown flags must throw");
+    Require(sceAudioOutMasteringSetParam(nullptr, 0) == static_cast<int>(0x8026800C), "null legacy parameters must be refused with 0x8026800C");
+    Require(sceAudioOutMasteringSetParam(nullptr, 2) == static_cast<int>(0x8026800C), "null legacy parameters with unknown flags must be refused with 0x8026800C");
     params[0] = 0u;
     Require(ThrowsException([&] { sceAudioOutMasteringSetParam(reinterpret_cast<const AudioOut2MasteringParamsHeader*>(params), 0); }), "legacy params id 0 must throw");
     params[0] = 2u;
@@ -208,7 +208,7 @@ void TestLegacyMasteringGetState() {
     Require(std::all_of(storage + 4, storage + size, [](std::uint8_t byte) { return byte == 0xA5; }), "a refused legacy state leaves the buffer unmodified");
     Require(sceAudioOutMasteringInit(0) == 0, "legacy flags 0 must be accepted");
     errno = 71;
-    Require(ThrowsException([] { sceAudioOutMasteringGetState(reinterpret_cast<AudioOut2MasteringStatesHeader*>(0x10)); }), "unreadable legacy mastering state must throw");
+    Require(sceAudioOutMasteringGetState(reinterpret_cast<AudioOut2MasteringStatesHeader*>(0x10)) == static_cast<int>(0x8026800C), "unreadable legacy mastering state must be refused with 0x8026800C");
     Require(errno == 71, "legacy mastering state copy must preserve errno");
     Require(sceAudioOutMasteringGetState(reinterpret_cast<AudioOut2MasteringStatesHeader*>(storage)) == 0, "legacy states id 1 must be accepted");
     Require(*header == 1u, "legacy states id 1 is kept");
@@ -227,7 +227,7 @@ void TestLegacyMasteringGetState() {
         Require(sceAudioOutMasteringGetState(reinterpret_cast<AudioOut2MasteringStatesHeader*>(storage)) == static_cast<int>(0x80260204), "an unknown legacy states id is refused with 0x80260204");
         Require(*header == id && std::all_of(storage + 4, storage + size, [](std::uint8_t byte) { return byte == 0xA5; }), "a refused legacy states id leaves the buffer unmodified");
     }
-    Require(ThrowsException([] { sceAudioOutMasteringGetState(nullptr); }), "a null legacy state must throw");
+    Require(sceAudioOutMasteringGetState(nullptr) == static_cast<int>(0x8026800C), "a null legacy state must be refused with 0x8026800C");
     Require(sceAudioOutMasteringTerm() == 0, "legacy termination must be accepted");
     *header = 1u;
     Require(sceAudioOutMasteringGetState(reinterpret_cast<AudioOut2MasteringStatesHeader*>(storage)) == static_cast<int>(0x80260203), "legacy states id 1 after termination is refused");
