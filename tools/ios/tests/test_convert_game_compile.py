@@ -125,13 +125,14 @@ with tempfile.TemporaryDirectory(prefix="recompilex-convert-compile-test-") as t
 
     clang, paths, out = labeled(base / "labels", {"Two": cases(60, 5), "Edge": cases(50), "Over": cases(51), "None": cases(0), "Split": cases(30, 31)})
     assert [convert_game.largest_case_count(path) for path in paths] == [60, 50, 51, 0, 31], "the case labels of one function were not counted on their own"
-    records, journal, summary, code, _ = call(clang, paths, out, 2, label_threshold=50)
+    policy = {"flags": ("-w", "-O1", "-I", convert_game.RX_HEADERS, "-DRX_FREESTANDING")}
+    records, journal, summary, code, _ = call(clang, paths, out, 2, label_threshold=50, **policy)
     assert levels(records) == {"Two.cpp": "-O0", "Edge.cpp": "-O1", "Over.cpp": "-O0", "None.cpp": "-O1", "Split.cpp": "-O1"} and code == 0, levels(records)
     assert {record["file"]: (record["opt"], record["max_labels"]) for record in journal} == {"Two.cpp": ("-O0", 60), "Edge.cpp": ("-O1", 50), "Over.cpp": ("-O0", 51), "None.cpp": ("-O1", 0), "Split.cpp": ("-O1", 31)}, journal
     assert "case-label threshold 50" in summary and "-O0: 2" in summary and "-O1: 3" in summary, summary
-    records, journal, _, code, _ = call(clang, paths, out, 2, label_threshold=0)
+    records, journal, _, code, _ = call(clang, paths, out, 2, label_threshold=0, **policy)
     assert levels(records) == {"Two.cpp": "-O1", "Over.cpp": "-O1"} and {record["file"]: record["status"] for record in journal} == {"Two.cpp": "ok", "Over.cpp": "ok", "Edge.cpp": "cached", "None.cpp": "cached", "Split.cpp": "cached"} and code == 0, journal
-    records, journal, summary, code, _ = call(clang, paths, out, 2, label_threshold=0)
+    records, journal, summary, code, _ = call(clang, paths, out, 2, label_threshold=0, **policy)
     assert records == [] and {record["status"] for record in journal} == {"cached"} and code == 0 and {record["file"]: record["max_labels"] for record in journal} == {"Two.cpp": 60, "Edge.cpp": 50, "Over.cpp": 51, "None.cpp": 0, "Split.cpp": 31}, journal
 
     clang, paths, out = labeled(base / "both", {"Big": cases(60), "Small": cases(60), "BigPlain": cases(0), "SmallPlain": cases(0)}, padding=("Big", "BigPlain"))

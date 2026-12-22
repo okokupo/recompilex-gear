@@ -122,7 +122,7 @@ def job_limit(jobs, budget, available=UNKNOWN, cpus=None):
 
 def unit_flags(flags, size, threshold, labels, label_threshold):
     unit = [LEVELS.get(flag, flag) for flag in flags] if threshold and size > threshold else list(flags)
-    return ["-O0" if flag.startswith("-O") else flag for flag in unit] if label_threshold and labels > label_threshold else unit
+    return ["-O0" if isinstance(flag, str) and flag.startswith("-O") else flag for flag in unit] if label_threshold and labels > label_threshold else unit
 
 
 def largest_case_count(source):
