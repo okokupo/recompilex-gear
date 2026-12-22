@@ -156,11 +156,16 @@ endif()
 
 if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND UNIX AND NOT APPLE)
     find_package(Threads REQUIRED)
-    find_program(RX_OBJCOPY NAMES llvm-objcopy objcopy)
+    find_program(RX_OBJCOPY NAMES llvm-objcopy llvm-objcopy-20 llvm-objcopy-19 llvm-objcopy-18 llvm-objcopy-17 llvm-objcopy-16 llvm-objcopy-15 llvm-objcopy-14 objcopy)
     if(RX_OBJCOPY)
-        add_test(NAME rx_unwind_functions COMMAND ${CMAKE_COMMAND} -DRX=$<TARGET_FILE:rx> -DOBJCOPY=${RX_OBJCOPY}
-            -DLIBRARY=$<TARGET_FILE:rx_integer_functions> -DWORK=${CMAKE_CURRENT_BINARY_DIR}
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/UnwindFunctions.cmake)
+        execute_process(COMMAND ${RX_OBJCOPY} --strip-sections --version RESULT_VARIABLE RX_OBJCOPY_STRIP_SECTIONS OUTPUT_QUIET ERROR_QUIET)
+        if(RX_OBJCOPY_STRIP_SECTIONS)
+            message(STATUS "rx_unwind_functions is not registered: ${RX_OBJCOPY} has no --strip-sections")
+        else()
+            add_test(NAME rx_unwind_functions COMMAND ${CMAKE_COMMAND} -DRX=$<TARGET_FILE:rx> -DOBJCOPY=${RX_OBJCOPY}
+                -DLIBRARY=$<TARGET_FILE:rx_integer_functions> -DWORK=${CMAKE_CURRENT_BINARY_DIR}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/UnwindFunctions.cmake)
+        endif()
     endif()
     rx_differential_test(integer Functions.c
         OPTIONS -O2 -fno-tree-vectorize
