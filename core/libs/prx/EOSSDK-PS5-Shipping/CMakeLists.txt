@@ -1,0 +1,15 @@
+add_library(EOSSDK-PS5-Shipping SHARED EXCLUDE_FROM_ALL Export.cpp)
+target_include_directories(EOSSDK-PS5-Shipping PRIVATE ${LIBS_INCLUDE_DIR})
+configure_windows_unwind(EOSSDK-PS5-Shipping)
+
+if(BUILD_TESTING)
+    add_test_executable(eos_unavailable_tests tests/Unavailable.cpp)
+    target_include_directories(eos_unavailable_tests PRIVATE ${LIBS_INCLUDE_DIR})
+    target_link_libraries(eos_unavailable_tests PRIVATE EOSSDK-PS5-Shipping libc)
+    configure_windows_unwind(eos_unavailable_tests)
+    add_test(NAME eos_unavailable COMMAND eos_unavailable_tests)
+    if(WIN32)
+        set_tests_properties(eos_unavailable PROPERTIES ENVIRONMENT_MODIFICATION
+            "PATH=path_list_precedent:$<TARGET_FILE_DIR:EOSSDK-PS5-Shipping>")
+    endif()
+endif()
