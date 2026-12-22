@@ -459,7 +459,10 @@ int APS5_VABI sceNgs2CustomRackGetModuleInfo(uintptr_t rack_handle, uint32_t mod
     const Ngs2Lock lock;
     const auto* rack = Ngs2FindRack(rack_handle);
     if (rack == nullptr) return SCE_NGS2_ERROR_INVALID_RACK_HANDLE;
-    if (module_index >= rack->customModules.size() || info_size < sizeof(Ngs2CustomModuleInfo)) APS5_INVALID_ARG_EX;
+    if (module_index >= rack->customModules.size()) {
+        APS5_LOG_ERR("NGS2: sceNgs2CustomRackGetModuleInfo refused module %u of %zu", static_cast<unsigned>(module_index), rack->customModules.size());
+        return SCE_NGS2_ERROR_INVALID_PARAM_ID;
+    }
     if (info_size != sizeof(Ngs2CustomModuleInfo)) {
         APS5_LOG_ERR("NGS2: sceNgs2CustomRackGetModuleInfo rejected info size %zu", info_size);
         return SCE_NGS2_ERROR_INVALID_OUT_SIZE;
@@ -481,7 +484,10 @@ int APS5_VABI sceNgs2RackGetUserData(uintptr_t rack_handle, uintptr_t* user_data
     std::lock_guard lock(Ngs2Mutex());
     const auto* rack = Ngs2FindRack(rack_handle);
     if (rack == nullptr) return SCE_NGS2_ERROR_INVALID_RACK_HANDLE;
-    if (user_data == nullptr || !WriteGuest(user_data, rack->userData)) APS5_INVALID_ARG_EX;
+    if (user_data == nullptr || !WriteGuest(user_data, rack->userData)) {
+        APS5_LOG_CHARS_ERR("NGS2: sceNgs2RackGetUserData rejected the user data output");
+        return SCE_NGS2_ERROR_INVALID_OUT_ADDRESS;
+    }
     return SCE_NGS2_OK;
 }
 

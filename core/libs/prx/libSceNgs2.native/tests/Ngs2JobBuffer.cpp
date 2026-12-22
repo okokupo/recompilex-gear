@@ -318,12 +318,18 @@ struct SetupState {
     unsigned tick = 0;
 };
 
+template <typename TParam>
+static int ControlResult(uintptr_t voice, std::uint32_t id, TParam param) {
+    param.header = {static_cast<std::uint16_t>(sizeof(TParam)), 0, id};
+    return sceNgs2VoiceControl(voice, &param.header);
+}
+
 static int APS5_VABI SetupPeer(Ngs2UserFxProcessContext* context) {
     auto& state = *reinterpret_cast<SetupState*>(context->user_data0);
     if (state.tick++ == 0) {
         bool rejected = false;
         try {
-            Control(state.target, SCE_NGS2_SUBMIXER_VOICE_PARAM_SETUP, Ngs2SubmixerVoiceSetupParam{{}, 0, 0});
+            rejected = ControlResult(state.target, SCE_NGS2_SUBMIXER_VOICE_PARAM_SETUP, Ngs2SubmixerVoiceSetupParam{{}, 0, 0}) != SCE_NGS2_OK;
         } catch (const std::invalid_argument&) {
             rejected = true;
         }
@@ -862,8 +868,7 @@ static void TestBufferedEmptyMatrixLevels() {
     peer.action = [&](unsigned tick) {
         if (tick != 0) return;
         try {
-            Control(controlled, SCE_NGS2_VOICE_PARAM_MATRIX_LEVELS, Ngs2VoiceMatrixLevelsParam{{}, 0, 0, &level});
-            ++accepted;
+            if (ControlResult(controlled, SCE_NGS2_VOICE_PARAM_MATRIX_LEVELS, Ngs2VoiceMatrixLevelsParam{{}, 0, 0, &level}) == SCE_NGS2_OK) ++accepted;
         } catch (const std::invalid_argument&) {
         }
         Ngs2VoiceCommand command{};
@@ -872,8 +877,7 @@ static void TestBufferedEmptyMatrixLevels() {
         command.count = 0;
         command.value.levels = &level;
         try {
-            Require(sceNgs2VoiceRunCommands(commanded, &command, 1) == SCE_NGS2_OK);
-            ++accepted;
+            if (sceNgs2VoiceRunCommands(commanded, &command, 1) == SCE_NGS2_OK) ++accepted;
         } catch (const std::invalid_argument&) {
         }
     };

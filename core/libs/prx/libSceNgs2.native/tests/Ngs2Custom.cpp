@@ -1735,7 +1735,7 @@ static void TestCustomMasteringCreation() {
     bareOption.custom_rack_option.rack_option.size = sizeof(Ngs2CustomRackOption);
     bool bareInvalid = false;
     try {
-        MasteringCreate(system, bareOption);
+        bareInvalid = MasteringCreate(system, bareOption) != SCE_NGS2_OK;
     } catch (const std::invalid_argument&) {
         bareInvalid = true;
     }

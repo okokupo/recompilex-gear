@@ -610,8 +610,10 @@ static void TestStarvationAndTruncation(const std::vector<float>& reference) {
         Require((Flags(voice) & SCE_NGS2_VOICE_STATE_FLAG_PLAYING) != 0);
         if (truncate) {
             Control(voice, SCE_NGS2_SAMPLER_VOICE_PARAM_ADD_WAVEFORM_BLOCKS, Ngs2SamplerVoiceWaveformBlocksParam{{}, nullptr, 0, 0, nullptr});
+            std::vector<float> out(Grain);
+            const Ngs2RenderBufferInfo info{out.data(), out.size() * sizeof(float), SCE_NGS2_WAVEFORM_TYPE_PCM_F32L, 1};
             bool rejected = false;
-            try { Render(system, Grain); } catch (const std::invalid_argument&) { rejected = true; }
+            try { rejected = sceNgs2SystemRender(system, &info, 1) != SCE_NGS2_OK; } catch (const std::invalid_argument&) { rejected = true; }
             Require(rejected);
         } else {
             Queue(voice, Superframe + 13, SuperframeBytes - 13, SCE_NGS2_WAVEFORM_BLOCKS_FLAG_APPEND);
