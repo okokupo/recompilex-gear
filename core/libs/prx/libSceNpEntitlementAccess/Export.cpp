@@ -96,14 +96,23 @@ extern "C" {
 int APS5_VABI sceNpEntitlementAccessGetAddcontEntitlementInfo(uint32_t service_label, const NpUnifiedEntitlementLabel* entitlement_label, NpEntitlementAccessAddcontEntitlementInfo* info) {
     (void)service_label;
     if (!entitlement_label || !info) return SCE_NP_ENTITLEMENT_ACCESS_ERROR_PARAMETER;
-    const auto& owned = OwnedAddons();
     NpUnifiedEntitlementLabel label{};
     if (!CopyGuestInPreservingErrno_nid_no_patch(&label, entitlement_label, sizeof(label.data))) return SCE_NP_ENTITLEMENT_ACCESS_ERROR_PARAMETER;
+    const bool unlock = AnyPS5::Entitlements::UnlockAllAddons();
+    const auto& owned = OwnedAddons();
     for (const auto& addon : owned) {
         if (std::strncmp(addon.entitlement_label.data, label.data, sizeof(label.data)) == 0) {
             if (!CopyGuestOutPreservingErrno_nid_no_patch(info, &addon, sizeof(addon))) return SCE_NP_ENTITLEMENT_ACCESS_ERROR_PARAMETER;
             return 0;
         }
+    }
+    if (unlock) {
+        NpEntitlementAccessAddcontEntitlementInfo unlocked{};
+        std::memcpy(unlocked.entitlement_label.data, label.data, sizeof(label.data));
+        unlocked.package_type = 3;
+        unlocked.download_status = 4;
+        if (!CopyGuestOutPreservingErrno_nid_no_patch(info, &unlocked, sizeof(unlocked))) return SCE_NP_ENTITLEMENT_ACCESS_ERROR_PARAMETER;
+        return 0;
     }
     ReportUnlisted(std::string(label.data, strnlen(label.data, sizeof(label.data))));
     return SCE_NP_ENTITLEMENT_ACCESS_ERROR_NOT_FOUND;

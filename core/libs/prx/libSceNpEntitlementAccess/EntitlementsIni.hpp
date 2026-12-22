@@ -9,6 +9,7 @@
 #include <fstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -29,6 +30,11 @@ inline const char* ConfiguredEntitlements() { return std::getenv("ANYPS5_ENTITLE
 inline bool HasConfiguredEntitlements() {
     const auto* configured = ConfiguredEntitlements();
     return configured != nullptr && configured[0] != 0;
+}
+
+inline bool UnlockAllAddons() {
+    const auto* value = std::getenv("ANYPS5_UNLOCK_ADDONS");
+    return value != nullptr && std::string_view(value) == "1";
 }
 
 inline std::filesystem::path EntitlementsPath() {

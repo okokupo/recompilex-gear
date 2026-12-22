@@ -818,6 +818,7 @@ The code reads environment names through `getenv`, `IsEnvironmentSet`, `kibSetti
 | Name | Kind | Source | Default | Description |
 |------|------|--------|---------|-------------|
 | `ANYPS5_ENTITLEMENTS` | string | `core/libs/prx/libSceNpEntitlementAccess/EntitlementsIni.hpp` |  | path of the entitlements ini listing owned add-ons, defaulting to anyps5-entitlements.ini beside the executable |
+| `ANYPS5_UNLOCK_ADDONS` | string | `core/libs/prx/libSceNpEntitlementAccess/EntitlementsIni.hpp` |  | `1` reports every add-on a title asks about by label as owned and installed, whether or not the entitlements file lists it; unset, `0` and other values keep only the listed add-ons |
 
 ### libSceNpTrophy2
 
