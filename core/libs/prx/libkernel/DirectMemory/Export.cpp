@@ -6,6 +6,10 @@
 #include <cstdint>
 #include <cstddef>
 #include <cstring>
+#include <map>
+#include <mutex>
+#include <string>
+#include <cstdlib>
 #include "SceTypes.hpp"
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
@@ -345,14 +349,20 @@ std::size_t HostPhysicalMemory() {
 #endif
 }
 
+std::size_t DirectMemoryCapBytes() {
+    const char* cap = std::getenv("APS5_DIRECT_MEMORY_CAP");
+    if (cap == nullptr) return 0;
+    char* end = nullptr;
+    const unsigned long long mib = std::strtoull(cap, &end, 10);
+    return end != cap && mib > 0 ? static_cast<std::size_t>(mib) << 20 : 0;
+}
+
 std::size_t DirectMemoryBudget(std::size_t requested) {
-    std::size_t budget = requested;
-    if (const char* cap = std::getenv("APS5_DIRECT_MEMORY_CAP")) {
-        char* end = nullptr;
-        const unsigned long long mib = std::strtoull(cap, &end, 10);
-        if (end != cap && mib > 0) budget = std::min(budget, static_cast<std::size_t>(mib) << 20);
-    }
-    return ClampDirectMemoryBudget(budget, LargestContiguousGuestArena(), HostPhysicalMemory());
+    const auto parts = DirectMemoryBudgetLimits(requested, DirectMemoryCapBytes(), LargestContiguousGuestArena(), HostPhysicalMemory());
+    std::size_t budget = parts.capped;
+    if (parts.arenaLimit != 0) budget = std::min(budget, parts.arenaLimit);
+    if (parts.physicalLimit != 0) budget = std::min(budget, parts.physicalLimit);
+    return budget / DirectMemoryUnit * DirectMemoryUnit;
 }
 
 size_t DirectMemorySize() {
@@ -363,12 +373,34 @@ size_t DirectMemorySize() {
             if (flexible >= GAME_MEMORY_SIZE) throw std::runtime_error("param.json kernel.flexibleMemorySize leaves no direct memory");
             return GAME_MEMORY_SIZE - flexible;
         }();
-        const size_t budget = DirectMemoryBudget(requested);
-        if (budget != requested)
-            std::fprintf(stderr, "direct memory: reporting 0x%zx of the requested 0x%zx bytes\n", budget, requested);
+        const size_t arena = LargestContiguousGuestArena();
+        const size_t physical = HostPhysicalMemory();
+        const auto parts = DirectMemoryBudgetLimits(requested, DirectMemoryCapBytes(), arena, physical);
+        std::size_t budget = parts.capped;
+        if (parts.arenaLimit != 0) budget = std::min(budget, parts.arenaLimit);
+        if (parts.physicalLimit != 0) budget = std::min(budget, parts.physicalLimit);
+        budget = budget / DirectMemoryUnit * DirectMemoryUnit;
+        char line[512];
+        FormatDirectMemorySizeReport(line, sizeof(line), parts, arena, physical, budget);
+        std::fputs(line, stderr);
         return budget;
     }();
     return size;
+}
+
+std::uint64_t CountDirectMemoryCall(const char* name, std::size_t bytes) {
+    static std::mutex mutex;
+    static std::map<std::pair<std::string, unsigned>, std::uint64_t> counts;
+    std::lock_guard lock(mutex);
+    return ++counts[{name != nullptr ? name : "", DirectMemorySizeBucket(bytes)}];
+}
+
+void ReportDirectMemoryCall(const char* name, std::size_t bytes, int result) {
+    const std::uint64_t occurrence = CountDirectMemoryCall(name, bytes);
+    if (!ReportDirectMemoryOccurrence(occurrence)) return;
+    char line[256];
+    FormatDirectMemoryCallReport(line, sizeof(line), name, bytes, result, occurrence);
+    std::fputs(line, stderr);
 }
 
 int64_t DirectMemorySearchEnd(int64_t searchStart, int64_t searchEnd) {
@@ -383,16 +415,20 @@ bool DirectMemoryAllocationValid(int64_t searchStart, int64_t searchEnd, size_t 
 extern "C" {
 
 int APS5_VABI sceKernelAllocateDirectMemory(int64_t search_start, int64_t search_end, size_t len, size_t alignment, int memory_type, int64_t* phys_addr_out) try {
- if (!DirectMemoryAllocationValid(search_start, search_end, len, alignment, phys_addr_out)) return SCE_KERNEL_ERROR_EINVAL;
+ if (!DirectMemoryAllocationValid(search_start, search_end, len, alignment, phys_addr_out)) return ReportDirectMemoryCall(__func__, len, SCE_KERNEL_ERROR_EINVAL), SCE_KERNEL_ERROR_EINVAL;
  search_end = DirectMemorySearchEnd(search_start, search_end);
  int64_t physical = 0;
- const int result = DirectMemoryAlloc(search_start, std::min<int64_t>(search_end, static_cast<int64_t>(DirectMemorySize())), len, alignment, memory_type, &physical);
- if (result != 0) return result;
- if (GuestCopyOut_nid_no_patch(phys_addr_out, &physical, sizeof(physical))) return 0;
+ int result = DirectMemoryAlloc(search_start, std::min<int64_t>(search_end, static_cast<int64_t>(DirectMemorySize())), len, alignment, memory_type, &physical);
+ if (result != 0) return ReportDirectMemoryCall(__func__, len, result), result;
+ if (GuestCopyOut_nid_no_patch(phys_addr_out, &physical, sizeof(physical))) return ReportDirectMemoryCall(__func__, len, 0), 0;
  DirectMemoryFree(physical, len);
- return SCE_KERNEL_ERROR_EFAULT;
+ result = SCE_KERNEL_ERROR_EFAULT;
+ ReportDirectMemoryCall(__func__, len, result);
+ return result;
 } catch (const std::exception& error) {
-    return DirectMemoryErrorFromException(__func__, error);
+    const int result = DirectMemoryErrorFromException(__func__, error);
+    ReportDirectMemoryCall(__func__, len, result);
+    return result;
 }
 
 int APS5_VABI sceKernelAllocateMainDirectMemory(size_t len, size_t alignment, int memory_type, int64_t* phys_addr_out) try {
@@ -411,12 +447,15 @@ int APS5_VABI sceKernelAvailableDirectMemorySize(int64_t search_start, int64_t s
  int64_t start = 0;
  size_t size = 0;
  const int result = DirectMemoryLargestFree(search_start, std::min<int64_t>(search_end, static_cast<int64_t>(DirectMemorySize())), alignment, &start, &size);
- if (result != 0) return result;
- if (phys_addr_out && !GuestCopyOut_nid_no_patch(phys_addr_out, &start, sizeof(start))) return SCE_KERNEL_ERROR_EFAULT;
- if (size_out && !GuestCopyOut_nid_no_patch(size_out, &size, sizeof(size))) return SCE_KERNEL_ERROR_EFAULT;
+ if (result != 0) return ReportDirectMemoryCall(__func__, 0, result), result;
+ if (phys_addr_out && !GuestCopyOut_nid_no_patch(phys_addr_out, &start, sizeof(start))) return ReportDirectMemoryCall(__func__, size, SCE_KERNEL_ERROR_EFAULT), SCE_KERNEL_ERROR_EFAULT;
+ if (size_out && !GuestCopyOut_nid_no_patch(size_out, &size, sizeof(size))) return ReportDirectMemoryCall(__func__, size, SCE_KERNEL_ERROR_EFAULT), SCE_KERNEL_ERROR_EFAULT;
+ ReportDirectMemoryCall(__func__, size, 0);
  return 0;
 } catch (const std::exception& error) {
-    return DirectMemoryErrorFromException(__func__, error);
+    const int result = DirectMemoryErrorFromException(__func__, error);
+    ReportDirectMemoryCall(__func__, 0, result);
+    return result;
 }
 
 int APS5_VABI sceKernelDirectMemoryQuery(int64_t offset, int flags, void* info, size_t info_size) try {
@@ -584,15 +623,18 @@ int APS5_VABI sceKernelReleaseFlexibleMemory(void* addr, size_t len) {
 }
 
 int APS5_VABI sceKernelReleaseDirectMemory(int64_t start, size_t len) try {
- if (start < 0 || len == 0) return SCE_KERNEL_ERROR_EINVAL;
+ if (start < 0 || len == 0) return ReportDirectMemoryCall(__func__, len, SCE_KERNEL_ERROR_EINVAL), SCE_KERNEL_ERROR_EINVAL;
  if ((static_cast<std::uint64_t>(start) & (PS5_PAGE_SIZE - 1)) != 0 || (len & (PS5_PAGE_SIZE - 1)) != 0 ||
      len > DIRECT_MEMORY_SIZE || static_cast<std::uint64_t>(start) > DIRECT_MEMORY_SIZE - len)
-     return SCE_KERNEL_ERROR_EINVAL;
- if (!AmmClaimRelease_nid_no_patch(start, len, false)) return 0;
+     return ReportDirectMemoryCall(__func__, len, SCE_KERNEL_ERROR_EINVAL), SCE_KERNEL_ERROR_EINVAL;
+ if (!AmmClaimRelease_nid_no_patch(start, len, false)) return ReportDirectMemoryCall(__func__, len, 0), 0;
  ReleaseClaimedDirectMemory(start, len);
+ ReportDirectMemoryCall(__func__, len, 0);
  return 0;
 } catch (const std::exception& error) {
-    return DirectMemoryErrorFromException(__func__, error);
+    const int result = DirectMemoryErrorFromException(__func__, error);
+    ReportDirectMemoryCall(__func__, len, result);
+    return result;
 }
 
 int APS5_VABI sceKernelReserveVirtualRange(void** addr, size_t len, int flags, size_t alignment) {
