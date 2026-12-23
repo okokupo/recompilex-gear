@@ -256,7 +256,7 @@ std::unique_ptr<MetalFxUpscaler> MetalFxUpscaler::Create(VkDevice device, VkInst
                 }
             }
         }
-        if (state.mode != Mode::Metal4) {
+        if (state.mode == Mode::Classic) {
             if (!upscaler->support.metal3Scaler) std::snprintf(state.classicWhy, sizeof(state.classicWhy), "this GPU has no Metal 3 spatial scaler");
             else if (state.classicQueue == nil) std::snprintf(state.classicWhy, sizeof(state.classicWhy), "MoltenVK exported no presentation MTLCommandQueue to encode into");
             else {
@@ -272,19 +272,19 @@ std::unique_ptr<MetalFxUpscaler> MetalFxUpscaler::Create(VkDevice device, VkInst
             }
         }
         const bool any = state.metal4Open || state.classicOpen;
-        const char* why = state.mode == Mode::Metal4 ? state.metal4Why : state.mode == Mode::Classic ? state.classicWhy : "the device offers no usable spatial scaler";
+        const char* why = state.mode == Mode::Classic ? state.classicWhy : state.metal4Why;
         if (!any) {
             upscaler->status = why;
             upscaler->reason = why;
         } else {
             upscaler->status = "ready";
         }
-        std::fprintf(stderr, "[present] MetalFX plan: mode %s (%s): Metal 4 path %s%s; Metal 3 path %s%s\n", state.modeName, state.modeLine, state.metal4Open ? "open" : "closed",
-            state.metal4Open ? "" : state.metal4Why, state.classicOpen ? "open" : "closed", state.classicOpen ? "" : state.classicWhy);
+        std::fprintf(stderr, "[present] MetalFX plan: mode %s (%s): Metal 4 path %s%s; Metal 3 path %s%s\n", state.modeName, state.modeLine, state.metal4Open ? "open" : "closed: ",
+            state.metal4Open ? "" : state.metal4Why, state.classicOpen ? "open" : "closed: ", state.classicOpen ? "" : state.classicWhy);
         if (!exported || !any) return upscaler;
         upscaler->available = true;
-        if (state.metal4Open && state.classicOpen) upscaler->reason = "mode auto: the Metal 4 spatial scaler on a private Metal 4 queue, completion taken from its commit feedback; if it fails once, the Metal 3 spatial scaler encoded into MoltenVK's presentation queue";
-        else if (state.metal4Open) upscaler->reason = "mode metal4: the Metal 4 spatial scaler on a private Metal 4 queue, completion taken from its commit feedback and from the shared event the queue signals";
+        if (state.metal4Open && state.mode == Mode::Metal4) upscaler->reason = "mode metal4: the Metal 4 spatial scaler on a private Metal 4 queue, completion taken from its commit feedback and from the shared event the queue signals";
+        else if (state.metal4Open) upscaler->reason = "mode auto: the Metal 4 spatial scaler on a private Metal 4 queue, completion taken from its commit feedback, and a path that fails is not used again in this run";
         else upscaler->reason = "mode classic: the Metal 3 spatial scaler encoded into MoltenVK's presentation queue, which runs it after the presentation submit and before the present";
     }
     return upscaler;
