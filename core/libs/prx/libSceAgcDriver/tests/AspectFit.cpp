@@ -1,4 +1,5 @@
 #include "prx/libSceAgcDriver/Execution/include/AspectFit.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalFxArea.hpp"
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -22,6 +23,13 @@ static void expectSizeEq(AgcDriver::AspectFitSize actual, AgcDriver::AspectFitSi
 static void expectUintEq(std::uint32_t actual, std::uint32_t expected, const char* message) {
     if (actual != expected) {
         std::printf("FAIL: %s (expected %u, got %u)\n", message, expected, actual);
+        std::exit(1);
+    }
+}
+
+static void expectRectEq(AgcDriver::AspectFitRect actual, AgcDriver::AspectFitRect expected, const char* message) {
+    if (actual.x != expected.x || actual.y != expected.y || actual.width != expected.width || actual.height != expected.height) {
+        std::printf("FAIL: %s (expected %d,%d %ux%u, got %d,%d %ux%u)\n", message, expected.x, expected.y, expected.width, expected.height, actual.x, actual.y, actual.width, actual.height);
         std::exit(1);
     }
 }
@@ -91,6 +99,33 @@ int main() {
     expectUintEq(AgcDriver::ComputeHeightForWidth_nid_postfix(100, 100, 1), 1, "ComputeHeightForWidth: 100x100 at width 1");
     expectUintEq(AgcDriver::ComputeHeightForWidth_nid_postfix(10000, 1, 1), 1, "ComputeHeightForWidth extreme: 10000x1 at width 1 -> min 1");
     expectUintEq(AgcDriver::ComputeHeightForWidth_nid_postfix(10000, 1, 10), 1, "ComputeHeightForWidth extreme: 10000x1 at width 10 -> min 1");
+
+    {
+        const auto area = AgcDriver::MetalFxPresentationArea(AgcDriver::PresentationAspect::Keep, 1920, 1080, 2752, 2064);
+        expectUintEq(area.scaled.width, 2752, "MetalFX area keep: a 1920x1080 display buffer scales to the width of a 2752x2064 drawable");
+        expectUintEq(area.scaled.height, 1548, "MetalFX area keep: a 1920x1080 display buffer scales to the letterboxed band of a 2752x2064 drawable, not to the whole drawable");
+        expectRectEq(area.area, {0, 258, 2752, 1548}, "MetalFX area keep: the scaled output sits in the centred band of a 2752x2064 drawable");
+    }
+    {
+        const auto area = AgcDriver::MetalFxPresentationArea(AgcDriver::PresentationAspect::Keep, 1920, 1080, 2340, 1080);
+        expectRectEq(area.area, {210, 0, 1920, 1080}, "MetalFX area keep: a 1920x1080 display buffer in a wider 2340x1080 drawable keeps its size between the pillarboxes");
+        expectSizeEq(area.scaled, {area.area.width, area.area.height}, "MetalFX area keep: the scaled output is exactly as large as its place in the drawable");
+    }
+    {
+        const auto area = AgcDriver::MetalFxPresentationArea(AgcDriver::PresentationAspect::Keep, 1440, 1080, 2752, 2064);
+        expectRectEq(area.area, {0, 0, 2752, 2064}, "MetalFX area keep: a 4:3 display buffer fills a 4:3 drawable without a band");
+        expectRectEq(area.area, AgcDriver::ComputeContainRect_nid_postfix(1440, 1080, 2752, 2064), "MetalFX area keep: equals the contain rect the letterbox bands are cut around");
+    }
+    {
+        const auto area = AgcDriver::MetalFxPresentationArea(AgcDriver::PresentationAspect::Stretch, 1920, 1080, 2752, 2064);
+        expectSizeEq(area.scaled, {2752, 2064}, "MetalFX area stretch: the display buffer scales to the whole drawable");
+        expectRectEq(area.area, {0, 0, 2752, 2064}, "MetalFX area stretch: the scaled output covers the whole drawable");
+    }
+    {
+        const auto area = AgcDriver::MetalFxPresentationArea(1920, 1080, 2752, 2064);
+        expectRectEq(area.area, AgcDriver::ComputePresentationRect_nid_postfix(1920, 1080, 2752, 2064), "MetalFX area: the configured aspect gives the presentation rect of the FSR path");
+        expectSizeEq(area.scaled, {area.area.width, area.area.height}, "MetalFX area: the scaled output is exactly as large as its place in the drawable");
+    }
 
     std::printf("All tests passed\n");
     return 0;
