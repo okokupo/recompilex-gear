@@ -85,6 +85,8 @@ bool Supported(const std::string& feature) {
     if (feature == "f16c") return __builtin_cpu_supports("f16c");
     if (feature == "bmi2") return __builtin_cpu_supports("bmi2");
     if (feature == "sse4.2") return __builtin_cpu_supports("sse4.2");
+    if (feature == "sha") return __builtin_cpu_supports("sha");
+    if (feature == "aes") return __builtin_cpu_supports("aes");
     return false;
 }
 

@@ -198,6 +198,9 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR MATCHES
     rx_differential_test(sse4a Sse4a.c
         OPTIONS -O2
         CASES rx_sse4a=rx_sse4a_reference)
+    rx_differential_test(sha_aes ShaAes.c
+        OPTIONS -O2 -msha -maes -mavx2 -msse4.1
+        CASES --require=sha,aes,avx2,sse4.2 rx_sha1_blocks:bytes=rx_sha1_scalar rx_sha1_ops:bytes rx_aes:bytes)
     rx_differential_test(jump Jumps.c
         OPTIONS -O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
         CASES rx_jump_basic rx_jump_zero rx_jump_saved rx_jump_signal)

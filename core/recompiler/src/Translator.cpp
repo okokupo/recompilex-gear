@@ -1074,6 +1074,7 @@ private:
         case ZYDIS_MNEMONIC_UD2:
         case ZYDIS_MNEMONIC_INT3:
         case ZYDIS_MNEMONIC_HLT:
+        case ZYDIS_MNEMONIC_INT:
             ++report_.traps;
             Line(std::format("{}rx::Trap(ctx, {});", SyncOut(), Address(decoded)));
             return;
@@ -1476,6 +1477,7 @@ private:
         const auto& op0 = decoded.Op(0);
         if (!IsVector(op0)) return EmitVectorToScalar(decoded, mnemonic);
         const int d = VectorIndex(op0.reg.value);
+        if (EmitCrypto(decoded)) return true;
         if (mnemonic == ZYDIS_MNEMONIC_INSERTQ || mnemonic == ZYDIS_MNEMONIC_EXTRQ) return EmitBitField(decoded, mnemonic, d);
         if (IsFlagCompare(mnemonic)) {
             EmitFlagCompare(decoded, mnemonic);
@@ -1573,11 +1575,56 @@ private:
         return true;
     }
 
+    bool EmitCrypto(const Decoded& decoded) {
+        const auto mnemonic = decoded.instruction.mnemonic;
+        const auto& op0 = decoded.Op(0);
+        if (!IsVector(op0)) return false;
+        std::string_view helper;
+        unsigned shape = 0;
+        switch (mnemonic) {
+        case ZYDIS_MNEMONIC_SHA1RNDS4: helper = "Sha1Rnds4"; shape = 3; break;
+        case ZYDIS_MNEMONIC_SHA1NEXTE: helper = "Sha1NextE"; shape = 1; break;
+        case ZYDIS_MNEMONIC_SHA1MSG1: helper = "Sha1Msg1"; shape = 1; break;
+        case ZYDIS_MNEMONIC_SHA1MSG2: helper = "Sha1Msg2"; shape = 1; break;
+        case ZYDIS_MNEMONIC_AESENC: case ZYDIS_MNEMONIC_VAESENC: helper = "AesEncryptRound"; shape = 1; break;
+        case ZYDIS_MNEMONIC_AESENCLAST: case ZYDIS_MNEMONIC_VAESENCLAST: helper = "AesEncryptLast"; shape = 1; break;
+        case ZYDIS_MNEMONIC_AESDEC: case ZYDIS_MNEMONIC_VAESDEC: helper = "AesDecryptRound"; shape = 1; break;
+        case ZYDIS_MNEMONIC_AESDECLAST: case ZYDIS_MNEMONIC_VAESDECLAST: helper = "AesDecryptLast"; shape = 1; break;
+        case ZYDIS_MNEMONIC_AESIMC: case ZYDIS_MNEMONIC_VAESIMC: helper = "AesInverseMixColumns"; shape = 2; break;
+        case ZYDIS_MNEMONIC_AESKEYGENASSIST: case ZYDIS_MNEMONIC_VAESKEYGENASSIST: helper = "AesKeyGenerate"; shape = 2; break;
+        default: return false;
+        }
+        const bool vex = decoded.instruction.encoding == ZYDIS_INSTRUCTION_ENCODING_VEX;
+        const auto& last = decoded.Op(decoded.Visible() - 1);
+        const bool immediate = last.type == ZYDIS_OPERAND_TYPE_IMMEDIATE;
+        if (immediate != (shape == 3 || helper == "AesKeyGenerate")) return false;
+        std::vector<unsigned> operands;
+        for (unsigned index = 0; index < decoded.Visible(); ++index) {
+            if (decoded.Op(index).type != ZYDIS_OPERAND_TYPE_IMMEDIATE) operands.push_back(index);
+        }
+        if (operands.size() != (shape == 1 && vex ? 3u : 2u)) return false;
+        const bool unary = shape == 2;
+        const unsigned state = vex && operands.size() == 3 ? operands[1] : operands[0];
+        const unsigned other = operands.back();
+        const int d = VectorIndex(op0.reg.value);
+        const bool wide = op0.size == 256;
+        if (wide && !helper.starts_with("Aes")) return false;
+        const auto line = [&](unsigned part) {
+            const std::string suffix = immediate ? std::format(", {}", ImmediateOf(last)) : std::string();
+            if (unary) return std::format("rx::{}({}{})", helper, Half(decoded.Op(other), part), suffix);
+            return std::format("rx::{}({}, {}{})", helper, Half(decoded.Op(state), part), Half(decoded.Op(other), part), suffix);
+        };
+        Line(std::format("v{} = {};", d, line(0)));
+        if (wide) Line(std::format("h{} = {};", d, line(1)));
+        return true;
+    }
+
     bool EmitAvxVector(const Decoded& decoded) {
         const auto mnemonic = decoded.instruction.mnemonic;
         const auto& op0 = decoded.Op(0);
         const int d = VectorIndex(op0.reg.value);
         const bool wide = op0.size == 256;
+        if (EmitCrypto(decoded)) return true;
         std::vector<unsigned> registers;
         unsigned imm = 0;
         for (unsigned index = 0; index < decoded.Visible(); ++index) {
