@@ -423,6 +423,8 @@ def seed_options(args):
         options.append("--seed-pointers")
     if args.seed_prologues:
         options.append("--seed-prologues")
+    if args.seed_entries:
+        options.append("--seed-entries")
     return options
 
 
@@ -435,6 +437,7 @@ def build_parser():
     parser.add_argument("--parts", type=int, default=0, help="translation parts (default: four per job, at least 32)")
     parser.add_argument("--seed-pointers", action="store_true", help="also translate the functions that only relocation entries and data pointers (callback and virtual tables) refer to; the translation takes longer and the library grows (default: off)")
     parser.add_argument("--seed-prologues", action="store_true", help="also translate the functions that only a function prologue after padding or at a 16-byte boundary reveals (default: off)")
+    parser.add_argument("--seed-entries", action="store_true", help="also translate the entries that a call target's range swallowed (initializer arrays, callback slots, addresses taken in code); call targets are bounded like the other seeds and relocated trap stubs and tail-merged entries pass validation (default: off)")
     parser.add_argument("--player", type=pathlib.Path, help="a RecompileX player IPA you made before, to add this game to its library (default: the artifact's RxPlayer-unsigned.ipa)")
     parser.add_argument("--compile-o0-above", type=int, default=0, metavar="BYTES", help="compile translation units larger than BYTES one optimization level lower (-O1 becomes -O0) (default: 0, every file keeps its level)")
     parser.add_argument("--compile-o0-labels-above", type=int, default=DEFAULT_LABELS, metavar="CASES", help=f"compile translation units holding a function with more than CASES case labels at -O0 (default: {DEFAULT_LABELS}, off; pass a threshold such as 1679 for a game whose largest functions do not finish at their level)")

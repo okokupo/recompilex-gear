@@ -636,6 +636,172 @@ template <typename T>
     return result;
 }
 
+[[gnu::always_inline]] inline std::uint32_t RotateLeft(std::uint32_t value, unsigned count) {
+    const unsigned shift = count % 32;
+    return shift == 0 ? value : (value << shift) | (value >> (32 - shift));
+}
+
+[[gnu::always_inline]] inline V128 Sha1Rnds4(V128 state, V128 sums, unsigned immediate) {
+    const unsigned round = immediate & 3;
+    std::uint32_t a = Lane<std::uint32_t>(state, 3);
+    std::uint32_t b = Lane<std::uint32_t>(state, 2);
+    std::uint32_t c = Lane<std::uint32_t>(state, 1);
+    std::uint32_t d = Lane<std::uint32_t>(state, 0);
+    std::uint32_t e = 0;
+    const std::uint32_t w[4] = {Lane<std::uint32_t>(sums, 3), Lane<std::uint32_t>(sums, 2), Lane<std::uint32_t>(sums, 1), Lane<std::uint32_t>(sums, 0)};
+    constexpr std::uint32_t k[4] = {0x5A827999u, 0x6ED9EBA1u, 0x8F1BBCDCu, 0xCA62C1D6u};
+    for (unsigned index = 0; index < 4; ++index) {
+        const std::uint32_t f = round == 0 ? (b & c) | (~b & d) : round == 2 ? (b & c) | (b & d) | (c & d) : b ^ c ^ d;
+        const std::uint32_t next = f + RotateLeft(a, 5) + w[index] + k[round] + (index == 0 ? 0u : e);
+        e = d;
+        d = c;
+        c = RotateLeft(b, 30);
+        b = a;
+        a = next;
+    }
+    V128 result;
+    SetLane<std::uint32_t>(result, 3, a);
+    SetLane<std::uint32_t>(result, 2, b);
+    SetLane<std::uint32_t>(result, 1, c);
+    SetLane<std::uint32_t>(result, 0, d);
+    return result;
+}
+
+[[gnu::always_inline]] inline V128 Sha1NextE(V128 state, V128 schedule) {
+    return WithLane<std::uint32_t>(schedule, 3, Lane<std::uint32_t>(schedule, 3) + RotateLeft(Lane<std::uint32_t>(state, 3), 30));
+}
+
+[[gnu::always_inline]] inline V128 Sha1Msg1(V128 left, V128 right) {
+    V128 result;
+    SetLane<std::uint32_t>(result, 3, Lane<std::uint32_t>(left, 3) ^ Lane<std::uint32_t>(left, 1));
+    SetLane<std::uint32_t>(result, 2, Lane<std::uint32_t>(left, 2) ^ Lane<std::uint32_t>(left, 0));
+    SetLane<std::uint32_t>(result, 1, Lane<std::uint32_t>(right, 3) ^ Lane<std::uint32_t>(left, 1));
+    SetLane<std::uint32_t>(result, 0, Lane<std::uint32_t>(right, 2) ^ Lane<std::uint32_t>(left, 0));
+    return result;
+}
+
+[[gnu::always_inline]] inline V128 Sha1Msg2(V128 left, V128 right) {
+    const std::uint32_t w16 = RotateLeft(Lane<std::uint32_t>(left, 3) ^ Lane<std::uint32_t>(right, 2), 1);
+    const std::uint32_t w17 = RotateLeft(Lane<std::uint32_t>(left, 2) ^ Lane<std::uint32_t>(right, 1), 1);
+    const std::uint32_t w18 = RotateLeft(Lane<std::uint32_t>(left, 1) ^ Lane<std::uint32_t>(right, 0), 1);
+    const std::uint32_t w19 = RotateLeft(Lane<std::uint32_t>(left, 0) ^ w16, 1);
+    V128 result;
+    SetLane<std::uint32_t>(result, 3, w16);
+    SetLane<std::uint32_t>(result, 2, w17);
+    SetLane<std::uint32_t>(result, 1, w18);
+    SetLane<std::uint32_t>(result, 0, w19);
+    return result;
+}
+
+constexpr std::uint8_t AesMultiply(std::uint8_t left, std::uint8_t right) {
+    std::uint8_t product = 0;
+    for (unsigned bit = 0; bit < 8; ++bit) {
+        if (right & 1) product ^= left;
+        const bool high = (left & 0x80) != 0;
+        left = static_cast<std::uint8_t>(left << 1);
+        if (high) left ^= 0x1B;
+        right >>= 1;
+    }
+    return product;
+}
+
+consteval std::array<std::uint8_t, 256> AesForwardTable() {
+    std::array<std::uint8_t, 256> table{};
+    for (unsigned value = 0; value < 256; ++value) {
+        unsigned inverse = 0;
+        for (unsigned candidate = 1; candidate < 256; ++candidate) {
+            if (AesMultiply(static_cast<std::uint8_t>(value), static_cast<std::uint8_t>(candidate)) == 1) {
+                inverse = candidate;
+                break;
+            }
+        }
+        unsigned substituted = inverse;
+        for (unsigned shift = 1; shift <= 4; ++shift) substituted ^= ((inverse << shift) | (inverse >> (8 - shift))) & 0xFF;
+        table[value] = static_cast<std::uint8_t>(substituted ^ 0x63);
+    }
+    return table;
+}
+
+consteval std::array<std::uint8_t, 256> AesInverseTable() {
+    const auto forward = AesForwardTable();
+    std::array<std::uint8_t, 256> table{};
+    for (unsigned value = 0; value < 256; ++value) table[forward[value]] = static_cast<std::uint8_t>(value);
+    return table;
+}
+
+inline constexpr auto AesSbox = AesForwardTable();
+inline constexpr auto AesInverseSbox = AesInverseTable();
+
+[[gnu::always_inline]] inline V128 AesSubstitute(V128 state, const std::uint8_t* table) {
+    V128 result;
+    for (int index = 0; index < 16; ++index) SetLane<std::uint8_t>(result, index, table[Lane<std::uint8_t>(state, index)]);
+    return result;
+}
+
+[[gnu::always_inline]] inline V128 AesShiftRows(V128 state, bool inverse) {
+    V128 result;
+    for (int column = 0; column < 4; ++column) {
+        for (int row = 0; row < 4; ++row) {
+            const int source = 4 * ((column + (inverse ? 4 - row : row)) % 4) + row;
+            SetLane<std::uint8_t>(result, 4 * column + row, Lane<std::uint8_t>(state, source));
+        }
+    }
+    return result;
+}
+
+[[gnu::always_inline]] inline V128 AesMixColumns(V128 state, bool inverse) {
+    static constexpr std::uint8_t Forward[4][4] = {{2, 3, 1, 1}, {1, 2, 3, 1}, {1, 1, 2, 3}, {3, 1, 1, 2}};
+    static constexpr std::uint8_t Back[4][4] = {{14, 11, 13, 9}, {9, 14, 11, 13}, {13, 9, 14, 11}, {11, 13, 9, 14}};
+    const auto& coefficients = inverse ? Back : Forward;
+    V128 result;
+    for (int column = 0; column < 4; ++column) {
+        for (int row = 0; row < 4; ++row) {
+            std::uint8_t value = 0;
+            for (int term = 0; term < 4; ++term) value ^= AesMultiply(coefficients[row][term], Lane<std::uint8_t>(state, 4 * column + term));
+            SetLane<std::uint8_t>(result, 4 * column + row, value);
+        }
+    }
+    return result;
+}
+
+[[gnu::always_inline]] inline V128 AesEncryptRound(V128 state, V128 key) {
+    return Xor(AesMixColumns(AesSubstitute(AesShiftRows(state, false), AesSbox.data()), false), key);
+}
+
+[[gnu::always_inline]] inline V128 AesEncryptLast(V128 state, V128 key) {
+    return Xor(AesSubstitute(AesShiftRows(state, false), AesSbox.data()), key);
+}
+
+[[gnu::always_inline]] inline V128 AesDecryptRound(V128 state, V128 key) {
+    return Xor(AesMixColumns(AesSubstitute(AesShiftRows(state, true), AesInverseSbox.data()), true), key);
+}
+
+[[gnu::always_inline]] inline V128 AesDecryptLast(V128 state, V128 key) {
+    return Xor(AesSubstitute(AesShiftRows(state, true), AesInverseSbox.data()), key);
+}
+
+[[gnu::always_inline]] inline V128 AesInverseMixColumns(V128 key) {
+    return AesMixColumns(key, true);
+}
+
+[[gnu::always_inline]] inline std::uint32_t AesSubWord(std::uint32_t word) {
+    std::uint32_t result = 0;
+    for (unsigned index = 0; index < 4; ++index) result |= static_cast<std::uint32_t>(AesSbox[(word >> (8 * index)) & 0xFF]) << (8 * index);
+    return result;
+}
+
+[[gnu::always_inline]] inline V128 AesKeyGenerate(V128 source, unsigned constant) {
+    const std::uint32_t first = AesSubWord(Lane<std::uint32_t>(source, 1));
+    const std::uint32_t third = AesSubWord(Lane<std::uint32_t>(source, 3));
+    const std::uint32_t rcon = constant & 0xFF;
+    V128 result;
+    SetLane<std::uint32_t>(result, 0, first);
+    SetLane<std::uint32_t>(result, 1, ((first >> 8) | (first << 24)) ^ rcon);
+    SetLane<std::uint32_t>(result, 2, third);
+    SetLane<std::uint32_t>(result, 3, ((third >> 8) | (third << 24)) ^ rcon);
+    return result;
+}
+
 }
 
 #endif
