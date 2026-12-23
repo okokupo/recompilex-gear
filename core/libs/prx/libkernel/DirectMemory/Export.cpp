@@ -368,8 +368,16 @@ const char* LegacyDirectMemoryTitle() {
     }
 }
 
+std::size_t DirectMemoryArenaSpan(std::size_t* freeContiguous, std::size_t* reservedSpan) {
+    const std::size_t freeBytes = LargestContiguousGuestArena();
+    const std::size_t reservedBytes = LargestReservationSpan();
+    if (freeContiguous != nullptr) *freeContiguous = freeBytes;
+    if (reservedSpan != nullptr) *reservedSpan = reservedBytes;
+    return DirectMemoryArenaCapacity(freeBytes, reservedBytes);
+}
+
 std::size_t DirectMemoryBudget(std::size_t requested) {
-    return ReportedDirectMemoryBudget(DirectMemoryBudgetLimits(requested, DirectMemoryCapBytes(), LargestContiguousGuestArena(), HostPhysicalMemory()), LegacyDirectMemoryTitle() != nullptr);
+    return ReportedDirectMemoryBudget(DirectMemoryBudgetLimits(requested, DirectMemoryCapBytes(), DirectMemoryArenaSpan(nullptr, nullptr), HostPhysicalMemory()), LegacyDirectMemoryTitle() != nullptr);
 }
 
 size_t DirectMemorySize() {
@@ -380,13 +388,15 @@ size_t DirectMemorySize() {
             if (flexible >= GAME_MEMORY_SIZE) throw std::runtime_error("param.json kernel.flexibleMemorySize leaves no direct memory");
             return GAME_MEMORY_SIZE - flexible;
         }();
-        const size_t arena = LargestContiguousGuestArena();
+        size_t freeArena = 0;
+        size_t reservedArena = 0;
+        const size_t arena = DirectMemoryArenaSpan(&freeArena, &reservedArena);
         const size_t physical = HostPhysicalMemory();
         const auto parts = DirectMemoryBudgetLimits(requested, DirectMemoryCapBytes(), arena, physical);
         const char* legacy = LegacyDirectMemoryTitle();
         const std::size_t budget = ReportedDirectMemoryBudget(parts, legacy != nullptr);
         char line[512];
-        FormatDirectMemorySizeReport(line, sizeof(line), parts, arena, physical, budget, legacy);
+        FormatDirectMemorySizeReport(line, sizeof(line), parts, arena, physical, budget, legacy, freeArena, reservedArena);
         std::fputs(line, stderr);
         return budget;
     }();
