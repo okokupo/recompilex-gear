@@ -1368,7 +1368,7 @@ static std::uint64_t ReservationMappingSerial([[maybe_unused]] const GuestAlloca
 }
 
 std::size_t LargestReservationSpan() {
-    std::vector<std::pair<std::uintptr_t, std::uintptr_t>> ranges;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> ranges;
     {
         std::lock_guard lock(g_reservationLock);
         ranges.reserve(g_reservations.size());
