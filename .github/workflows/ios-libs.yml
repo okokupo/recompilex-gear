@@ -31,7 +31,7 @@ permissions:
 
 jobs:
   ios-libs:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/diag/arena-va-probe'
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 360
     defaults:
