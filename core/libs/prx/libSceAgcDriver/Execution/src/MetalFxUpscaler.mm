@@ -51,7 +51,6 @@ struct Outcome {
 
 constexpr ScalerKey kProbeKey{1920, 1080, 2560, 1440};
 constexpr std::chrono::milliseconds kCompletionBudget{3000};
-constexpr std::chrono::milliseconds kFirstMetal4Budget{1000};
 constexpr std::chrono::microseconds kCompletionPoll{250};
 constexpr std::uint64_t kDetailedFrames = 3;
 constexpr std::uint64_t kSteadyFrames = 300;
@@ -421,7 +420,7 @@ bool MetalFxUpscaler::Submit(std::uint64_t readyValue, std::uint64_t doneValue) 
                 id<MTL4CommandBuffer> buffers[] = {commandBuffer};
                 [queue commit:buffers count:1 options:options];
                 if (queueSignal) [queue signalEvent:state.sharedEvent value:doneValue];
-                budget = state.mode == Mode::Auto && state.byMetal4 == 0 ? kFirstMetal4Budget : kCompletionBudget;
+                budget = kCompletionBudget;
                 const bool arrived = Await(completion, budget);
                 state.allocatorDone = arrived && completion->error == nil;
                 if (arrived) Collect(completion, outcome);
@@ -511,9 +510,14 @@ bool MetalFxUpscaler::Submit(std::uint64_t readyValue, std::uint64_t doneValue) 
                     state.lastMs = static_cast<double>(total) / 1000.0;
                     if (state.sharedEvent.signaledValue < doneValue) state.sharedEvent.signaledValue = doneValue;
                     if (detailed) {
-                        std::fprintf(stderr, "[present] MetalFX frame %llu: path %s, ready %s, done %ld us after the submit, status completed, error nil, %ld us in total%s\n", static_cast<unsigned long long>(frame), path,
-                            outcome.ready ? "observed on the CPU after the submit" : "implied by the order of MoltenVK's presentation queue", total, total,
-                            metal4 && queueSignal && !outcome.queueRaised ? "; the Metal 4 queue's signalEvent did not raise MoltenVK's shared event (B1a confirmed), the CPU raised it" : "");
+                        if (metal4) {
+                            std::fprintf(stderr, "[present] MetalFX frame %llu: path Metal 4, ready reached on the CPU after %ld us, done %ld us later, status completed, error nil, %ld us in total%s\n",
+                                static_cast<unsigned long long>(frame), outcome.readyMicros, total - outcome.readyMicros, total,
+                                queueSignal && !outcome.queueRaised ? "; the Metal 4 queue's signalEvent did not raise MoltenVK's shared event (B1a confirmed), the CPU raised it" : "");
+                        } else {
+                            std::fprintf(stderr, "[present] MetalFX frame %llu: path Metal 3, ready implied by the order of MoltenVK's presentation queue, done %ld us into the frame, status completed, error nil, %ld us in total\n",
+                                static_cast<unsigned long long>(frame), total, total);
+                        }
                     } else if (state.scaled % kSteadyFrames == 0) {
                         std::fprintf(stderr, "[present] MetalFX still scaling: frame %llu, %llu frames scaled (Metal 4 %llu, Metal 3 %llu), %llu frames handed to FSR by the per-frame checks, %llu attempts failed, last MetalFX submit %.2f ms, path %s\n",
                             static_cast<unsigned long long>(frame), static_cast<unsigned long long>(state.scaled), static_cast<unsigned long long>(state.byMetal4), static_cast<unsigned long long>(state.byClassic),
