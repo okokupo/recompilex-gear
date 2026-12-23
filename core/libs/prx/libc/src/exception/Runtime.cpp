@@ -200,12 +200,6 @@ const char* Kind(const std::type_info* type) {
     return kind->name();
 }
 
-struct Search {
-    const std::type_info* wanted;
-    void* found {};
-    unsigned count {};
-};
-
 struct BaseLocation {
     void* object;
     std::uintptr_t identity;

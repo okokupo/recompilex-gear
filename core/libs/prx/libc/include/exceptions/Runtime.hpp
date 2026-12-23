@@ -51,6 +51,12 @@ inline Header* Primary(Header* header) {
 }
 const char* Kind(const std::type_info*);
 bool Match(const std::type_info* caught, const std::type_info* thrown, void*& object);
+struct Search {
+    const std::type_info* wanted;
+    void* found {};
+    unsigned count {};
+};
+void Bases(const std::type_info* type, void* object, Search& search);
 bool APS5_VABI UpcastTypeInfo(const std::type_info* self, const __cxxabiv1::__class_type_info* destination,
                               void** object);
 bool APS5_VABI UpcastTypeInfoResult(const __cxxabiv1::__class_type_info* self,
