@@ -8,10 +8,47 @@
 #include <string_view>
 #if !defined(_WIN32)
 #include <dlfcn.h>
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#endif
 #endif
 
 namespace rx {
 namespace {
+
+#if !defined(_WIN32)
+bool PageIsExecutable(std::uint64_t address) noexcept {
+#if defined(__APPLE__)
+    mach_vm_address_t region = address;
+    mach_vm_size_t size = 0;
+    vm_region_basic_info_data_64_t info{};
+    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t object = MACH_PORT_NULL;
+    if (mach_vm_region(mach_task_self(), &region, &size, VM_REGION_BASIC_INFO_64, reinterpret_cast<vm_region_info_t>(&info), &count, &object) != KERN_SUCCESS) return false;
+    if (object != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), object);
+    return region <= address && address - region < size && (info.protection & VM_PROT_EXECUTE) != 0;
+#else
+    std::FILE* maps = std::fopen("/proc/self/maps", "r");
+    if (maps == nullptr) return true;
+    char line[512];
+    bool executable = false;
+    while (std::fgets(line, sizeof(line), maps) != nullptr) {
+        unsigned long long begin = 0;
+        unsigned long long end = 0;
+        char permissions[8] = {};
+        if (std::sscanf(line, "%llx-%llx %7s", &begin, &end, permissions) != 3) continue;
+        if (begin > address) break;
+        if (begin <= address && address < end) {
+            executable = permissions[2] == 'x';
+            break;
+        }
+    }
+    std::fclose(maps);
+    return executable;
+#endif
+}
+#endif
 
 [[noreturn]] void Stop(GuestContext* context, const char* what, std::uint64_t address, std::uint64_t value) {
     std::fprintf(stderr, "rx: %s at guest 0x%" PRIx64 " (module offset 0x%" PRIx64 ") value 0x%" PRIx64 "\n", what, address, address - ModuleBaseOf(address), value);
@@ -41,10 +78,13 @@ void UnknownTarget(GuestContext* context, std::uint64_t address, std::uint64_t t
 #if !defined(_WIN32)
     Dl_info info{};
     if (dladdr(reinterpret_cast<const void*>(target), &info) != 0 && info.dli_fname != nullptr) {
-        std::fprintf(stderr, "rx: the target is host code in %s at offset 0x%" PRIx64 ", symbol %s, with no bridge\n", info.dli_fname,
+        const char* const kind = PageIsExecutable(target) ? "the target is host code in" : "the target is non-executable data in";
+        std::fprintf(stderr, "rx: %s %s at offset 0x%" PRIx64 ", symbol %s, with no bridge\n", kind, info.dli_fname,
             target - reinterpret_cast<std::uint64_t>(info.dli_fbase), info.dli_sname != nullptr ? info.dli_sname : "(none)");
     }
 #endif
+    if (const std::uint64_t base = ModuleBaseOf(target); base != 0)
+        std::fprintf(stderr, "rx: the target lies inside the registered guest image, target module offset 0x%" PRIx64 "\n", target - base);
     if (address == 0) Stop(nullptr, "host call to guest code with no translation", target, target);
     Stop(context, "branch to code with no translation", address, target);
 }
@@ -98,6 +138,7 @@ void RememberHostCode(std::uint64_t address) noexcept {
 }
 #endif
 
+
 bool IsHostCode(std::uint64_t address) noexcept {
 #if defined(_WIN32)
     static_cast<void>(address);
@@ -106,6 +147,7 @@ bool IsHostCode(std::uint64_t address) noexcept {
     if (KnownHostCode(address)) return true;
     Dl_info info{};
     if (dladdr(reinterpret_cast<const void*>(address), &info) == 0) return false;
+    if (!PageIsExecutable(address)) return false;
     RememberHostCode(address);
     return true;
 #endif
