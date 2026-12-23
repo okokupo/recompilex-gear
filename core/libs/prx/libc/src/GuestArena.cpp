@@ -78,6 +78,230 @@ bool Within(std::uintptr_t base, std::uintptr_t end, const void* pointer, std::s
 
 thread_local unsigned mapperAccessDepth = 0;
 
+#ifdef __APPLE__
+// r16-diag (2026-12-24, branch diag/arena-va-probe): read-only address-space probe for the 64-448 GiB question
+// (state/r16diag). It only prints: the arena state is passed by const reference and every tentative mach_vm_map is
+// released with mach_vm_deallocate as soon as it succeeds. The caller wraps the whole run in try/catch, so a failure
+// inside the probe cannot affect startup. Nothing else calls into this block.
+
+using ProbeWord = unsigned long long;
+
+constexpr std::size_t ProbeOneGiB = std::size_t{1} << 30;
+constexpr std::uintptr_t ProbeLowStart = 0x0000001000000000ull;
+constexpr std::uintptr_t ProbeHighEnd = 0x0000007000000000ull;
+
+const char* ProbeKernName(kern_return_t result) {
+    switch (result) {
+    case KERN_SUCCESS: return "KERN_SUCCESS";
+    case KERN_INVALID_ADDRESS: return "KERN_INVALID_ADDRESS";
+    case KERN_PROTECTION_FAILURE: return "KERN_PROTECTION_FAILURE";
+    case KERN_NO_SPACE: return "KERN_NO_SPACE";
+    case KERN_INVALID_ARGUMENT: return "KERN_INVALID_ARGUMENT";
+    case KERN_FAILURE: return "KERN_FAILURE";
+    case KERN_RESOURCE_SHORTAGE: return "KERN_RESOURCE_SHORTAGE";
+    case KERN_NO_ACCESS: return "KERN_NO_ACCESS";
+    case KERN_NOT_SUPPORTED: return "KERN_NOT_SUPPORTED";
+    case KERN_MEMORY_FAILURE: return "KERN_MEMORY_FAILURE";
+    case KERN_MEMORY_ERROR: return "KERN_MEMORY_ERROR";
+    default: return "KERN_OTHER";
+    }
+}
+
+// D2/D3/D4: one tentative PROT_NONE reservation, released immediately when it succeeds.
+bool ProbeTryMap(const char* step, int flags, std::uintptr_t address, std::size_t bytes) {
+    mach_vm_address_t placed = address;
+    const kern_return_t mapped = mach_vm_map(mach_task_self(), &placed, bytes, 0, flags, MEMORY_OBJECT_NULL, 0, FALSE, VM_PROT_NONE, VM_PROT_ALL, VM_INHERIT_DEFAULT);
+    std::fprintf(stderr, "arena-probe: %s map kind=%s address=0x%llx bytes=0x%llx gib=%llu kr=%d %s placed=0x%llx\n",
+        step, flags == VM_FLAGS_FIXED ? "fixed" : "anywhere", static_cast<ProbeWord>(address), static_cast<ProbeWord>(bytes),
+        static_cast<ProbeWord>(bytes >> 30), static_cast<int>(mapped), ProbeKernName(mapped), static_cast<ProbeWord>(placed));
+    if (mapped != KERN_SUCCESS) return false;
+    const kern_return_t released = mach_vm_deallocate(mach_task_self(), placed, bytes);
+    std::fprintf(stderr, "arena-probe: %s release address=0x%llx bytes=0x%llx kr=%d %s\n",
+        step, static_cast<ProbeWord>(placed), static_cast<ProbeWord>(bytes), static_cast<int>(released), ProbeKernName(released));
+    return true;
+}
+
+// D1: the region at or above `wanted` from the basic / extended / submap flavors; when it is a submap, up to 20 entries one level down.
+void ProbeDescribeRegion(const char* step, std::uintptr_t wanted) {
+    mach_vm_address_t address = wanted;
+    mach_vm_size_t size = 0;
+    mach_port_t object = MACH_PORT_NULL;
+    vm_region_basic_info_data_64_t basic{};
+    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+    kern_return_t result = mach_vm_region(mach_task_self(), &address, &size, VM_REGION_BASIC_INFO_64, reinterpret_cast<vm_region_info_t>(&basic), &count, &object);
+    std::fprintf(stderr, "arena-probe: %s basic wanted=0x%llx start=0x%llx end=0x%llx size=0x%llx gib=%llu kr=%d %s prot=0x%x maxprot=0x%x inherit=%d shared=%d reserved=%d offset=0x%llx behavior=%d\n",
+        step, static_cast<ProbeWord>(wanted), static_cast<ProbeWord>(address), static_cast<ProbeWord>(address + size), static_cast<ProbeWord>(size),
+        static_cast<ProbeWord>(size >> 30), static_cast<int>(result), ProbeKernName(result), static_cast<unsigned>(basic.protection),
+        static_cast<unsigned>(basic.max_protection), static_cast<int>(basic.inheritance), static_cast<unsigned>(basic.shared),
+        static_cast<unsigned>(basic.reserved), static_cast<ProbeWord>(basic.offset), static_cast<int>(basic.behavior));
+    if (result != KERN_SUCCESS) return;
+    const std::uintptr_t outerEnd = static_cast<std::uintptr_t>(address + size);
+
+    vm_region_extended_info_data_t extended{};
+    address = wanted;
+    count = VM_REGION_EXTENDED_INFO_COUNT;
+    result = mach_vm_region(mach_task_self(), &address, &size, VM_REGION_EXTENDED_INFO, reinterpret_cast<vm_region_info_t>(&extended), &count, &object);
+    std::fprintf(stderr, "arena-probe: %s extended kr=%d %s user_tag=%u share_mode=%u pages_resident=%u pages_dirtied=%u pages_swapped_out=%u pages_shared_now_private=%u pages_reusable=%u ref_count=%u shadow_depth=%u external_pager=%u\n",
+        step, static_cast<int>(result), ProbeKernName(result), static_cast<unsigned>(extended.user_tag), static_cast<unsigned>(extended.share_mode),
+        static_cast<unsigned>(extended.pages_resident), static_cast<unsigned>(extended.pages_dirtied), static_cast<unsigned>(extended.pages_swapped_out),
+        static_cast<unsigned>(extended.pages_shared_now_private), static_cast<unsigned>(extended.pages_reusable), static_cast<unsigned>(extended.ref_count),
+        static_cast<unsigned>(extended.shadow_depth), static_cast<unsigned>(extended.external_pager));
+
+    vm_region_submap_info_data_64_t submap{};
+    natural_t depth = 0;
+    address = wanted;
+    count = VM_REGION_SUBMAP_INFO_COUNT_64;
+    result = mach_vm_region_recurse(mach_task_self(), &address, &size, &depth, reinterpret_cast<vm_region_recurse_info_t>(&submap), &count);
+    std::fprintf(stderr, "arena-probe: %s recurse kr=%d %s start=0x%llx size=0x%llx depth=%u is_submap=%u user_tag=%u share_mode=%u pages_resident=%u pages_dirtied=%u pages_reusable=%u object_id=0x%llx object_id_full=0x%llx\n",
+        step, static_cast<int>(result), ProbeKernName(result), static_cast<ProbeWord>(address), static_cast<ProbeWord>(size), static_cast<unsigned>(depth),
+        static_cast<unsigned>(submap.is_submap), static_cast<unsigned>(submap.user_tag), static_cast<unsigned>(submap.share_mode),
+        static_cast<unsigned>(submap.pages_resident), static_cast<unsigned>(submap.pages_dirtied), static_cast<unsigned>(submap.pages_reusable),
+        static_cast<ProbeWord>(submap.object_id), static_cast<ProbeWord>(submap.object_id_full));
+    if (result != KERN_SUCCESS || submap.is_submap == 0) return;
+
+    std::uintptr_t cursor = wanted;
+    for (unsigned shown = 0; shown < 20 && cursor < outerEnd; ++shown) {
+        vm_region_submap_info_data_64_t inner{};
+        mach_vm_address_t innerAddress = cursor;
+        mach_vm_size_t innerSize = 0;
+        natural_t innerDepth = 1;
+        mach_msg_type_number_t innerCount = VM_REGION_SUBMAP_INFO_COUNT_64;
+        const kern_return_t innerResult = mach_vm_region_recurse(mach_task_self(), &innerAddress, &innerSize, &innerDepth, reinterpret_cast<vm_region_recurse_info_t>(&inner), &innerCount);
+        const std::uintptr_t innerEnd = static_cast<std::uintptr_t>(innerAddress + innerSize);
+        std::fprintf(stderr, "arena-probe: %s sub[%u] start=0x%llx end=0x%llx size=0x%llx kr=%d %s depth=%u is_submap=%u prot=0x%x maxprot=0x%x user_tag=%u share_mode=%u pages_resident=%u pages_dirtied=%u pages_reusable=%u object_id=0x%llx offset=0x%llx\n",
+            step, shown, static_cast<ProbeWord>(innerAddress), static_cast<ProbeWord>(innerEnd), static_cast<ProbeWord>(innerSize), static_cast<int>(innerResult),
+            ProbeKernName(innerResult), static_cast<unsigned>(innerDepth), static_cast<unsigned>(inner.is_submap), static_cast<unsigned>(inner.protection),
+            static_cast<unsigned>(inner.max_protection), static_cast<unsigned>(inner.user_tag), static_cast<unsigned>(inner.share_mode),
+            static_cast<unsigned>(inner.pages_resident), static_cast<unsigned>(inner.pages_dirtied), static_cast<unsigned>(inner.pages_reusable),
+            static_cast<ProbeWord>(inner.object_id), static_cast<ProbeWord>(inner.offset));
+        if (innerResult != KERN_SUCCESS || innerAddress >= outerEnd || innerEnd <= cursor) break;
+        cursor = innerEnd;
+    }
+}
+
+struct ProbeRegion {
+    std::uintptr_t start;
+    std::uintptr_t end;
+    unsigned protection;
+    unsigned maxProtection;
+};
+
+// D1b/D1c: one bounded walk of the whole map with the basic flavor (the walk is read-only).
+std::vector<ProbeRegion> ProbeWalkMap(bool& complete) {
+    std::vector<ProbeRegion> regions;
+    mach_vm_address_t address = 0;
+    for (unsigned iteration = 0; iteration < 20000; ++iteration) {
+        mach_vm_size_t size = 0;
+        mach_port_t object = MACH_PORT_NULL;
+        vm_region_basic_info_data_64_t basic{};
+        mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+        if (mach_vm_region(mach_task_self(), &address, &size, VM_REGION_BASIC_INFO_64, reinterpret_cast<vm_region_info_t>(&basic), &count, &object) != KERN_SUCCESS) break;
+        const std::uintptr_t start = static_cast<std::uintptr_t>(address);
+        const std::uintptr_t end = start + static_cast<std::size_t>(size);
+        regions.push_back({start, end, static_cast<unsigned>(basic.protection), static_cast<unsigned>(basic.max_protection)});
+        if (end <= start) break;
+        address = end;
+        complete = iteration + 1 < 20000;
+    }
+    return regions;
+}
+
+void ProbeAddressSpace(const std::vector<std::pair<std::uintptr_t, std::uintptr_t>>& hostRegions, std::uintptr_t base, std::uintptr_t end,
+                       const std::vector<std::pair<std::uintptr_t, std::uintptr_t>>& reservedChunks) {
+    const auto snapshot = [&](const char* step) {
+        std::size_t total = 0;
+        for (const auto& [begin, stop] : reservedChunks) total += stop - begin;
+        std::fprintf(stderr, "arena-probe: %s state base=0x%llx end=0x%llx keep=0x%llx reservedChunks_total=0x%llx reservedChunks_count=%zu hostRegions=%zu\n",
+            step, static_cast<ProbeWord>(base), static_cast<ProbeWord>(end), static_cast<ProbeWord>(end), static_cast<ProbeWord>(total), reservedChunks.size(), hostRegions.size());
+    };
+    snapshot("D5 before");
+
+    // D1: every host region of at least 1 GiB collected by the startup scan, then the two ends of the 64-448 GiB stretch.
+    unsigned described = 0;
+    for (const auto& [begin, stop] : hostRegions) {
+        if (stop - begin < ProbeOneGiB || described == 16) continue;
+        char step[48];
+        std::snprintf(step, sizeof(step), "D1 host[%u]", described);
+        ProbeDescribeRegion(step, begin);
+        ++described;
+    }
+    ProbeDescribeRegion("D1 64GiB", ProbeLowStart);
+    ProbeDescribeRegion("D1 448GiB", ProbeHighEnd);
+
+    bool complete = false;
+    const std::vector<ProbeRegion> regions = ProbeWalkMap(complete);
+    std::size_t gaps = 0;
+    std::size_t gapsShown = 0;
+    std::uintptr_t cursor = 0;
+    std::uintptr_t gapTotal = 0;
+    std::uintptr_t largestGap = 0;
+    std::uintptr_t largestAt = 0;
+    for (const auto& region : regions) {
+        if (region.start > cursor && region.start - cursor >= ProbeOneGiB) {
+            ++gaps;
+            gapTotal += region.start - cursor;
+            if (region.start - cursor > largestGap) {
+                largestGap = region.start - cursor;
+                largestAt = cursor;
+            }
+            if (gapsShown < 40) {
+                std::fprintf(stderr, "arena-probe: D1b gap start=0x%llx end=0x%llx size=0x%llx gib=%llu next_prot=0x%x\n",
+                    static_cast<ProbeWord>(cursor), static_cast<ProbeWord>(region.start), static_cast<ProbeWord>(region.start - cursor),
+                    static_cast<ProbeWord>((region.start - cursor) >> 30), region.protection);
+                ++gapsShown;
+            }
+        }
+        cursor = std::max(cursor, region.end);
+    }
+    std::fprintf(stderr, "arena-probe: D1b regions=%zu gaps_ge_1GiB=%zu shown=%zu total=0x%llx largest=0x%llx at=0x%llx walk_complete=%d\n",
+        regions.size(), gaps, gapsShown, static_cast<ProbeWord>(gapTotal), static_cast<ProbeWord>(largestGap), static_cast<ProbeWord>(largestAt), complete ? 1 : 0);
+
+    std::size_t big = 0;
+    std::size_t bigShown = 0;
+    for (const auto& region : regions) {
+        if (region.end - region.start < (std::size_t{64} << 20)) continue;
+        ++big;
+        if (bigShown == 48) continue;
+        ++bigShown;
+        vm_region_extended_info_data_t extended{};
+        mach_vm_address_t address = region.start;
+        mach_vm_size_t size = 0;
+        mach_port_t object = MACH_PORT_NULL;
+        mach_msg_type_number_t count = VM_REGION_EXTENDED_INFO_COUNT;
+        const kern_return_t result = mach_vm_region(mach_task_self(), &address, &size, VM_REGION_EXTENDED_INFO, reinterpret_cast<vm_region_info_t>(&extended), &count, &object);
+        std::fprintf(stderr, "arena-probe: D1c big start=0x%llx end=0x%llx size=0x%llx mib=%llu prot=0x%x maxprot=0x%x kr=%d %s user_tag=%u share_mode=%u pages_resident=%u pages_dirtied=%u\n",
+            static_cast<ProbeWord>(region.start), static_cast<ProbeWord>(region.end), static_cast<ProbeWord>(region.end - region.start),
+            static_cast<ProbeWord>((region.end - region.start) >> 20), region.protection, region.maxProtection, static_cast<int>(result), ProbeKernName(result),
+            static_cast<unsigned>(extended.user_tag), static_cast<unsigned>(extended.share_mode), static_cast<unsigned>(extended.pages_resident), static_cast<unsigned>(extended.pages_dirtied));
+    }
+    std::fprintf(stderr, "arena-probe: D1c regions_ge_64MiB=%zu shown=%zu\n", big, bigShown);
+
+    // D2: fixed addresses inside 64-448 GiB, 1 GiB then 128 GiB each (0x5000000000 + 128 GiB ends exactly at 0x7000000000;
+    // 0x6800000000 + 128 GiB would end at 0x8800000000, i.e. 96 GiB past the scan stop).
+    for (const std::uintptr_t address : {0x1000000000ull, 0x1800000000ull, 0x2000000000ull, 0x3000000000ull, 0x4000000000ull, 0x5000000000ull, 0x6800000000ull}) {
+        ProbeTryMap("D2", VM_FLAGS_FIXED, address, ProbeOneGiB);
+        ProbeTryMap("D2", VM_FLAGS_FIXED, address, std::size_t{128} << 30);
+    }
+    // D2x (extra): 1 GiB inside the 32-64 GiB band the arena never tries, and at the 448 GiB scan stop.
+    ProbeTryMap("D2x", VM_FLAGS_FIXED, 0x800000000ull, ProbeOneGiB);
+    ProbeTryMap("D2x", VM_FLAGS_FIXED, 0xc00000000ull, ProbeOneGiB);
+    ProbeTryMap("D2x", VM_FLAGS_FIXED, ProbeHighEnd, ProbeOneGiB);
+
+    // D3: anywhere, 128 GiB. D4: only when that fails, the next sizes down.
+    if (!ProbeTryMap("D3", VM_FLAGS_ANYWHERE, 0, std::size_t{128} << 30)) {
+        ProbeTryMap("D4", VM_FLAGS_ANYWHERE, 0, std::size_t{64} << 30);
+        ProbeTryMap("D4", VM_FLAGS_ANYWHERE, 0, std::size_t{32} << 30);
+        ProbeTryMap("D4", VM_FLAGS_ANYWHERE, 0, std::size_t{16} << 30);
+    }
+
+    // D5: the stretch again and the arena state, to show that nothing above moved it.
+    ProbeDescribeRegion("D5 64GiB", ProbeLowStart);
+    ProbeDescribeRegion("D5 448GiB", ProbeHighEnd);
+    snapshot("D5 after");
+}
+
+#endif
+
 class Arena {
 public:
     static Arena& Get() {
@@ -353,6 +577,13 @@ private:
         std::fprintf(stderr, "guest arena: largestHostStart=0x%zx largestHostEnd=0x%zx bytes=0x%zx\n",
             static_cast<std::size_t>(largestHostStart), static_cast<std::size_t>(largestHostEnd),
             static_cast<std::size_t>(largestHostEnd - largestHostStart));
+        try {
+            ProbeAddressSpace(_hostRegions, _base, _end, _reservedChunks);
+        } catch (const std::exception& error) {
+            std::fprintf(stderr, "arena-probe: error exception: %s\n", error.what());
+        } catch (...) {
+            std::fprintf(stderr, "arena-probe: error unknown exception\n");
+        }
         _reservedChunks.clear();
 #endif
         const int mapperError = ReserveNoReplace(MapperWindowStart, MapperWindowBytes);
