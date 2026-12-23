@@ -1,7 +1,10 @@
 #include "prx/libkernel/DirectMemory/DirectMemory.hpp"
 #include <cstdio>
 #include <cstdlib>
+#include <algorithm>
 #include <cstring>
+#include <iterator>
+#include <utility>
 static int fails = 0;
 static void Check(bool ok, const char* what) { if (!ok) { std::printf("FAIL %s\n", what); ++fails; } }
 int main() {
@@ -47,6 +50,37 @@ int main() {
         Check(std::strstr(line, "reporting 13824 MiB") && std::strstr(line, "limiting legacy-report-PPSA09141"), "legacy title is labelled in the size report");
         FormatDirectMemorySizeReport(line, sizeof(line), capped, 0x26353c000ull, 8 * GiB, ReportedDirectMemoryBudget(capped, true), "PPSA09141");
         Check(std::strstr(line, "reporting 512 MiB") && std::strstr(line, "limiting legacy-report-PPSA09141"), "legacy label wins over the cap in the report");
+    }
+    {   const std::pair<std::uint64_t, std::uint64_t> none[] = {};
+        const std::pair<std::uint64_t, std::uint64_t> whole[] = {{0x200000000ull, 0x400000000ull}};
+        const std::pair<std::uint64_t, std::uint64_t> touching[] = {{0x200000000ull, 0x280000000ull}, {0x280000000ull, 0x400000000ull}, {0x500000000ull, 0x500100000ull}};
+        const std::pair<std::uint64_t, std::uint64_t> apart[] = {{0x200000000ull, 0x280000000ull}, {0x300000000ull, 0x380000000ull}};
+        const std::pair<std::uint64_t, std::uint64_t> contained[] = {{0x200000000ull, 0x300000000ull}, {0x380000000ull, 0x400000000ull}};
+        const std::pair<std::uint64_t, std::uint64_t> reversed[] = {{0x200000000ull, 0x100000000ull}};
+        Check(LargestMergedSpan(none, 0) == 0 && LargestMergedSpan(nullptr, 0) == 0, "no reservation spans nothing");
+        Check(LargestMergedSpan(whole, 1) == 8 * GiB, "one 8 GiB reservation");
+        Check(LargestMergedSpan(touching, 3) == 8 * GiB, "touching reservations merge into one span");
+        Check(LargestMergedSpan(apart, 2) == 2 * GiB, "separate reservations do not merge");
+        Check(LargestMergedSpan(contained, 2) == 4 * GiB, "the largest span wins");
+        Check(LargestMergedSpan(reversed, 1) == 0, "an empty or inverted range counts for nothing");
+        Check(DirectMemoryArenaCapacity(1319 * MiB, 8 * GiB) == 8 * GiB && DirectMemoryArenaCapacity(10 * GiB, 0) == 10 * GiB && DirectMemoryArenaCapacity(0, 0) == 0, "the arena capacity is the larger of free and reserved");
+    }
+    {   const std::size_t freeAfterReserve = 0x26353c000ull - 8 * GiB;
+        const std::size_t physical = 11441 * MiB;
+        const auto before = DirectMemoryBudgetLimits(13824 * MiB, 0, freeAfterReserve, physical);
+        const auto after = DirectMemoryBudgetLimits(13824 * MiB, 0, DirectMemoryArenaCapacity(freeAfterReserve, 8 * GiB), physical);
+        const std::size_t beforeMiB = ReportedDirectMemoryBudget(before, false) / MiB, afterMiB = ReportedDirectMemoryBudget(after, false) / MiB;
+        std::printf("free %zu MiB, reserved 8192 MiB, physical %zu MiB: budget %zu MiB -> %zu MiB\n", freeAfterReserve / MiB, physical / MiB, beforeMiB, afterMiB);
+        Check(beforeMiB == 1191 && afterMiB == 5720, "a title that reserved 8 GiB first gets the physical half, not three quarters of what is left");
+        Check(after.physicalLimit == physical / 2 && after.arenaLimit == 6 * GiB && after.arenaLimit > after.physicalLimit, "the reservation lifts the arena limit above the physical limit");
+        const auto untouched = DirectMemoryBudgetLimits(13824 * MiB, 0, DirectMemoryArenaCapacity(10240 * MiB, 0), physical);
+        Check(ReportedDirectMemoryBudget(untouched, false) == physical / 2 / 65536 * 65536 && untouched.arenaLimit == 7680 * MiB && ReportedDirectMemoryBudget(untouched, false) / MiB == 5720, "a title without a reservation reports what it did before");
+        char line[512];
+        const std::size_t used = FormatDirectMemorySizeReport(line, sizeof(line), after, DirectMemoryArenaCapacity(freeAfterReserve, 8 * GiB), physical, ReportedDirectMemoryBudget(after, false), nullptr, freeAfterReserve, 8 * GiB);
+        std::puts(line);
+        Check(used == std::strlen(line) && line[used - 1] == '\n' && std::count(line, line + used, '\n') == 1, "the size report stays one line");
+        Check(std::strstr(line, "reporting 5720 MiB") && std::strstr(line, "arena contiguous 8192 MiB, x 3/4 = 6144 MiB") && std::strstr(line, "arena free 1589 MiB, guest reservation 8192 MiB"), "the size report names the free and reserved arena");
+        Check(FormatDirectMemorySizeReport(line, sizeof(line), after, 8 * GiB, physical, 5720 * MiB, nullptr) == std::strlen(line) && !std::strstr(line, "guest reservation"), "no reservation field without a reservation");
     }
     std::printf(fails ? "direct-memory report harness: %d FAILED\n" : "direct-memory report harness: all checks passed\n", fails);
     return fails != 0;

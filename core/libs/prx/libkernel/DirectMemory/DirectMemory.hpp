@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <exception>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 #include "prx/libkernel/KernelErrors.hpp"
@@ -128,6 +129,25 @@ constexpr std::size_t ClampDirectMemoryBudget(std::size_t requested, std::size_t
     return ReportedDirectMemoryBudget(DirectMemoryBudgetLimits(requested, 0, arenaContiguous, physical), false);
 }
 
+constexpr std::size_t LargestMergedSpan(const std::pair<std::uint64_t, std::uint64_t>* ranges, std::size_t count) {
+    std::size_t largest = 0;
+    for (std::size_t index = 0; index < count;) {
+        const std::uint64_t start = ranges[index].first;
+        std::uint64_t end = ranges[index].second;
+        while (index + 1 < count && ranges[index + 1].first <= end) {
+            ++index;
+            end = std::max(end, ranges[index].second);
+        }
+        if (end > start) largest = std::max(largest, static_cast<std::size_t>(end - start));
+        ++index;
+    }
+    return largest;
+}
+
+constexpr std::size_t DirectMemoryArenaCapacity(std::size_t freeContiguous, std::size_t reservedSpan) {
+    return std::max(freeContiguous, reservedSpan);
+}
+
 constexpr bool ReportDirectMemoryOccurrence(std::uint64_t occurrence) {
     return occurrence != 0 && (occurrence == 1 || occurrence == 10 || occurrence == 100 || occurrence == 1000 || occurrence % 10000 == 0);
 }
@@ -142,7 +162,7 @@ constexpr std::size_t DirectMemoryReportMiB(std::size_t bytes) {
     return bytes >> 20;
 }
 
-inline std::size_t FormatDirectMemorySizeReport(char* out, std::size_t capacity, const DirectMemoryBudgetParts& parts, std::size_t arenaContiguous, std::size_t physical, std::size_t reported, const char* legacyTitleId) {
+inline std::size_t FormatDirectMemorySizeReport(char* out, std::size_t capacity, const DirectMemoryBudgetParts& parts, std::size_t arenaContiguous, std::size_t physical, std::size_t reported, const char* legacyTitleId, std::size_t freeContiguous = 0, std::size_t reservedSpan = 0) {
     char legacy[48] = "legacy-report-";
     if (legacyTitleId != nullptr) {
         constexpr std::size_t prefix = sizeof("legacy-report-") - 1;
@@ -161,6 +181,11 @@ inline std::size_t FormatDirectMemorySizeReport(char* out, std::size_t capacity,
         "rx: direct memory: reporting %zu MiB; requested %zu MiB; limiting %s; APS5_DIRECT_MEMORY_CAP %zu MiB; arena contiguous %zu MiB, x 3/4 = %zu MiB; physical memory %zu MiB, / 2 = %zu MiB\n",
         DirectMemoryReportMiB(reported), DirectMemoryReportMiB(parts.requested), limiting, DirectMemoryReportMiB(parts.capped == parts.requested ? 0 : parts.capped),
         DirectMemoryReportMiB(arenaContiguous), DirectMemoryReportMiB(parts.arenaLimit), DirectMemoryReportMiB(physical), DirectMemoryReportMiB(parts.physicalLimit));
+    if (reservedSpan != 0 && written > 0 && static_cast<std::size_t>(written) < capacity) {
+        const std::size_t kept = static_cast<std::size_t>(written) - 1;
+        const int added = std::snprintf(out + kept, capacity - kept, "; arena free %zu MiB, guest reservation %zu MiB\n", DirectMemoryReportMiB(freeContiguous), DirectMemoryReportMiB(reservedSpan));
+        if (added > 0) return kept + static_cast<std::size_t>(added) < capacity ? kept + static_cast<std::size_t>(added) : capacity - 1;
+    }
     return written < 0 ? 0 : static_cast<std::size_t>(written) < capacity ? static_cast<std::size_t>(written) : capacity - 1;
 }
 
@@ -171,6 +196,7 @@ inline std::size_t FormatDirectMemoryCallReport(char* out, std::size_t capacity,
 }
 
 std::size_t LargestContiguousGuestArena();
+std::size_t LargestReservationSpan();
 std::size_t HostPhysicalMemory();
 std::size_t DirectMemoryBudget(std::size_t requested);
 int DirectMemoryErrorFromException(const char* site, const std::exception& error) noexcept;
