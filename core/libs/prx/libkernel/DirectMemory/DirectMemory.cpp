@@ -1367,16 +1367,6 @@ static std::uint64_t ReservationMappingSerial([[maybe_unused]] const GuestAlloca
 #endif
 }
 
-std::size_t LargestReservationSpan() {
-    std::vector<std::pair<std::uint64_t, std::uint64_t>> ranges;
-    {
-        std::lock_guard lock(g_reservationLock);
-        ranges.reserve(g_reservations.size());
-        for (const auto& [start, range] : g_reservations) ranges.emplace_back(start, range.end);
-    }
-    return LargestMergedSpan(ranges.data(), ranges.size());
-}
-
 void RecordReservation(const void* addr, size_t len, std::uint64_t mappingSerial) {
     const auto start = reinterpret_cast<std::uintptr_t>(addr);
     const auto end = start + len;
@@ -1432,6 +1422,16 @@ void ValidateOutput(void** addr) {
     }
 }
 
+}
+
+std::size_t LargestReservationSpan() {
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> ranges;
+    {
+        std::lock_guard lock(g_reservationLock);
+        ranges.reserve(g_reservations.size());
+        for (const auto& [start, range] : g_reservations) ranges.emplace_back(start, range.end);
+    }
+    return LargestMergedSpan(ranges.data(), ranges.size());
 }
 
 bool Reserved(const void* addr, size_t len) {
