@@ -92,6 +92,7 @@ void PresentationUpscaler::release() noexcept {
         Release(i);
         releaseSurface(slots[i].stage);
         releaseSurface(slots[i].upscaled);
+        releaseSurface(slots[i].scaled);
     }
     for (const auto& [key, entry] : targets) {
         if (entry.pipeline) context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline")(context.device, entry.pipeline, nullptr);
@@ -139,13 +140,17 @@ void PresentationUpscaler::releaseSurface(Surface& surface) noexcept {
     surface = Surface{};
 }
 
-void PresentationUpscaler::ensureSurface(Surface& surface, VkFormat format, VkExtent2D extent, VkImageUsageFlags usage) {
-    if (surface.image != VK_NULL_HANDLE && surface.format == format && surface.extent.width == extent.width && surface.extent.height == extent.height) return;
+void PresentationUpscaler::ensureSurface(Surface& surface, VkFormat format, VkExtent2D extent, VkImageUsageFlags usage, bool* created) {
+    if (surface.image != VK_NULL_HANDLE && surface.format == format && surface.extent.width == extent.width && surface.extent.height == extent.height && surface.usage == usage) {
+        if (created != nullptr) *created = false;
+        return;
+    }
     releaseSurface(surface);
     VkFormatProperties properties{};
     context.formatProperties(context.physical, format, &properties);
     VkFormatFeatureFlags needed = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
     if ((usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) != 0) needed |= VK_FORMAT_FEATURE_BLIT_DST_BIT;
+    if ((usage & VK_IMAGE_USAGE_STORAGE_BIT) != 0) needed |= VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;
     Graphics::Require((properties.optimalTilingFeatures & needed) == needed, "presentation upscaler format cannot be rendered, sampled and blitted to");
     try {
         VkImageCreateInfo imageInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -170,6 +175,8 @@ void PresentationUpscaler::ensureSurface(Surface& surface, VkFormat format, VkEx
         surface.sampled = createView(surface.image, format, VK_IMAGE_USAGE_SAMPLED_BIT);
         surface.format = format;
         surface.extent = extent;
+        surface.usage = usage;
+        if (created != nullptr) *created = true;
     } catch (...) {
         releaseSurface(surface);
         throw;
@@ -189,6 +196,16 @@ VkImageView PresentationUpscaler::createView(VkImage image, VkFormat format, VkI
     VkImageView view = VK_NULL_HANDLE;
     Graphics::Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &viewInfo, nullptr, &view), "vkCreateImageView presentation upscaler");
     return view;
+}
+
+VkImage PresentationUpscaler::ScaledTarget(std::size_t index, VkFormat format, VkExtent2D extent, bool* created) {
+    Graphics::Require(index < slots.size(), "presentation upscaler slot is out of range");
+    VkFormatProperties properties{};
+    context.formatProperties(context.physical, format, &properties);
+    VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    if ((properties.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0) usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+    ensureSurface(slots[index].scaled, format, extent, usage, created);
+    return slots[index].scaled.image;
 }
 
 VkImage PresentationUpscaler::Stage(std::size_t index, VkFormat format, VkExtent2D extent) {

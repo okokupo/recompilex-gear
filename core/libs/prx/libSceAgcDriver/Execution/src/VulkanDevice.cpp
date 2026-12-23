@@ -54,6 +54,7 @@
 #include "prx/libSceAgcDriver/Execution/include/PerformanceOverlay.hpp"
 #include "prx/libSceAgcDriver/Execution/include/KeyboardOverlay.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalFxUpscaler.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalFxArea.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PresentSignals.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PadStatusOverlay.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PresentationPass.hpp"
@@ -931,6 +932,10 @@ struct VulkanDevice::State {
     VkSemaphore metalFxTimeline = VK_NULL_HANDLE;
     VkExtent2D metalFxStageExtent{};
     std::uint64_t metalFxTimelineValue = 0;
+    MetalFxArea metalFxLoggedArea{};
+    std::uint32_t metalFxLoggedSource[2]{};
+    std::uint32_t metalFxLoggedDrawable[2]{};
+    std::uint64_t metalFxIdleKey = 0;
     bool metalFxObjects = false;
     std::unique_ptr<PerformanceOverlay> keyboard;
     std::unique_ptr<PerformanceOverlay> padStatus;
@@ -954,6 +959,8 @@ struct VulkanDevice::State {
     struct PresentSlot {
         VkFence fence = VK_NULL_HANDLE;
         VkCommandBuffer commands = VK_NULL_HANDLE;
+        VkCommandBuffer composeCommands = VK_NULL_HANDLE;
+        VkFence composeFence = VK_NULL_HANDLE;
         std::shared_ptr<void> kept;
         std::shared_ptr<void> keptPlane;
         std::unique_ptr<Graphics::Buffer> dumpBuffer;
@@ -1330,6 +1337,62 @@ struct VulkanDevice::State {
         slot.dumpFallback.clear();
     }
 
+    void ComposeMetalFxFrame(const Graphics::Context& context, std::size_t slotIndex, std::uint32_t width, std::uint32_t height, VkImage destination) {
+        const auto area = MetalFxPresentationArea(width, height, extent.width, extent.height);
+        const VkExtent2D scaled{area.scaled.width, area.scaled.height};
+        const auto source = upscaler->ScaledTarget(slotIndex, surfaceFormat, scaled);
+        const auto& logged = metalFxLoggedArea;
+        const bool changed = logged.scaled.width != area.scaled.width || logged.scaled.height != area.scaled.height || logged.area.x != area.area.x || logged.area.y != area.area.y
+            || logged.area.width != area.area.width || logged.area.height != area.area.height || metalFxLoggedSource[0] != width || metalFxLoggedSource[1] != height
+            || metalFxLoggedDrawable[0] != extent.width || metalFxLoggedDrawable[1] != extent.height;
+        if (changed) {
+            metalFxLoggedArea = area;
+            metalFxLoggedSource[0] = width;
+            metalFxLoggedSource[1] = height;
+            metalFxLoggedDrawable[0] = extent.width;
+            metalFxLoggedDrawable[1] = extent.height;
+            std::fprintf(stderr, "[present] MetalFX area: source %ux%u, scaled to %ux%u, drawable %ux%u, placed at %d,%d %ux%u, aspect %s\n",
+                width, height, scaled.width, scaled.height, extent.width, extent.height, area.area.x, area.area.y, area.area.width, area.area.height, PresentationStretches_nid_postfix() ? "stretch" : "keep");
+        }
+        auto& slot = presentSlots[slotIndex];
+        const auto commands = slot.composeCommands;
+        check(DeviceFunction<PFN_vkResetFences>("vkResetFences")(device, 1, &slot.composeFence), "vkResetFences metalfx compose");
+        check(DeviceFunction<PFN_vkResetCommandBuffer>("vkResetCommandBuffer")(commands, 0), "vkResetCommandBuffer metalfx compose");
+        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        check(DeviceFunction<PFN_vkBeginCommandBuffer>("vkBeginCommandBuffer")(commands, &begin), "vkBeginCommandBuffer metalfx compose");
+        const auto pipelineBarrier = DeviceFunction<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier");
+        VkImageMemoryBarrier image{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        image.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        image.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        image.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        image.image = source;
+        image.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        image.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        image.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        pipelineBarrier(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &image);
+        Graphics::Recorder::CountBarriers(Graphics::Recorder::CommandClass::PresentBlit);
+        image.image = destination;
+        image.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        image.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        image.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        pipelineBarrier(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &image);
+        Graphics::Recorder::CountBarriers(Graphics::Recorder::CommandClass::PresentBlit);
+        scaler->RecordLetterbox(commands, width, height, destination, extent.width, extent.height);
+        PresentationScaler::RecordStretchFrom(context, commands, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, scaled.width, scaled.height, VK_FILTER_NEAREST, destination, area.area, 0);
+        image.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        image.dstAccessMask = 0;
+        image.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        image.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        pipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &image);
+        Graphics::Recorder::CountBarriers(Graphics::Recorder::CommandClass::PresentBlit);
+        check(DeviceFunction<PFN_vkEndCommandBuffer>("vkEndCommandBuffer")(commands), "vkEndCommandBuffer metalfx compose");
+        VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        submit.commandBufferCount = 1;
+        submit.pCommandBuffers = &commands;
+        check(DeviceFunction<PFN_vkQueueSubmit>("vkQueueSubmit")(queue, 1, &submit, slot.composeFence), "vkQueueSubmit metalfx compose");
+    }
+
     // Blocks on the fence, or polls it every 50 us with APS5_PRESENT_POLL_FENCE=1 (the difference
     // in the wait is the presenter's wake-up latency).
     void WaitPresentFence(VkFence fence) {
@@ -1461,6 +1524,7 @@ struct VulkanDevice::State {
             const auto destroyQueryPool = reinterpret_cast<PFN_vkDestroyQueryPool>(deviceProc(device, "vkDestroyQueryPool"));
             for (const auto& slot : presentSlots) {
                 if (slot.fence) destroyFence(device, slot.fence, nullptr);
+                if (slot.composeFence) destroyFence(device, slot.composeFence, nullptr);
                 if (slot.queries) destroyQueryPool(device, slot.queries, nullptr);
             }
             const auto destroySemaphore = reinterpret_cast<PFN_vkDestroySemaphore>(deviceProc(device, "vkDestroySemaphore"));
@@ -3289,6 +3353,10 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
         for (auto& slot : state->presentSlots) {
             check(createFence(state->device, &fence, nullptr, &slot.fence), "vkCreateFence present");
             check(state->DeviceFunction<PFN_vkAllocateCommandBuffers>("vkAllocateCommandBuffers")(state->device, &allocation, &slot.commands), "vkAllocateCommandBuffers");
+            check(state->DeviceFunction<PFN_vkAllocateCommandBuffers>("vkAllocateCommandBuffers")(state->device, &allocation, &slot.composeCommands), "vkAllocateCommandBuffers");
+            VkFenceCreateInfo composeFenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+            composeFenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+            check(createFence(state->device, &composeFenceInfo, nullptr, &slot.composeFence), "vkCreateFence metalfx compose");
         }
         state->scaler = std::make_unique<PresentationScaler>(graphicsContext(), VK_FORMAT_B8G8R8A8_UNORM, state->surfaceFormat);
         state->presentation = std::make_unique<PresentationPass>(graphicsContext(), state->presentSlots.size());
@@ -5048,6 +5116,14 @@ bool VulkanDevice::present(std::uint32_t width, std::uint32_t height, bool opaqu
     // (PresentWaitsForSlots); this is the fallback.
     const bool shared = !clearOnly && !direct && !drawn;
     const bool upscaled = state->upscaler != nullptr && !clearOnly && PresentationUpscaler::Upscales(width, height, state->extent);
+    if (!upscaled && !clearOnly && state->metalFx != nullptr && state->metalFx->Available()) {
+        const std::uint64_t key = (static_cast<std::uint64_t>(width) << 32) | height;
+        if (state->metalFxIdleKey != key) {
+            state->metalFxIdleKey = key;
+            std::fprintf(stderr, "[present] MetalFX idle: the display buffer %ux%u already covers its presentation area in the %ux%u drawable, so frames present without upscaling\n",
+                width, height, state->extent.width, state->extent.height);
+        }
+    }
     bool metalfxFrame = false;
     if (shared && state->SharedSlotInFlight()) RetirePresents(0);
     // The next slot is the oldest; a caller that did not retire it first (PresentPixels) waits here.
@@ -5203,8 +5279,28 @@ bool VulkanDevice::present(std::uint32_t width, std::uint32_t height, bool opaqu
                 else scaler->RecordStretch(commands, stage, whole);
                 state->upscaler->RecordStageWritten(commands, slotIndex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
             }
-            metalfxFrame = !drawsOver && !PresentsOnOwnQueue() && state->metalFx != nullptr && state->metalFx->Available()
-                && state->metalFx->Select(stage, width, height, barrier.image, state->extent.width, state->extent.height);
+            if (!drawsOver && !PresentsOnOwnQueue() && state->metalFx != nullptr && state->metalFx->Available()) {
+                const MetalFxArea metalFxArea = MetalFxPresentationArea(width, height, state->extent.width, state->extent.height);
+                const VkExtent2D targetExtent{metalFxArea.scaled.width, metalFxArea.scaled.height};
+                if (state->presentSlots[slotIndex].composeFence != VK_NULL_HANDLE) state->WaitPresentFence(state->presentSlots[slotIndex].composeFence);
+                bool created = false;
+                const VkImage target = state->upscaler->ScaledTarget(slotIndex, state->surfaceFormat, targetExtent, &created);
+                if (created) {
+                    state->metalFx->Invalidate();
+                    VkImageMemoryBarrier fresh{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+                    fresh.srcAccessMask = 0;
+                    fresh.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+                    fresh.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+                    fresh.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+                    fresh.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    fresh.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    fresh.image = target;
+                    fresh.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                    pipelineBarrier(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &fresh);
+                    Graphics::Recorder::CountBarriers(CommandClass::PresentBlit);
+                }
+                metalfxFrame = state->metalFx->Select(stage, width, height, target, targetExtent.width, targetExtent.height);
+            }
             if (metalfxFrame) {
                 VkImageMemoryBarrier present = barrier;
                 present.srcAccessMask = 0;
@@ -5321,7 +5417,7 @@ bool VulkanDevice::present(std::uint32_t width, std::uint32_t height, bool opaqu
         if (!state->metalFx->Submit(metalfxReady, metalfxDone)) {
             static std::once_flag reported;
             std::call_once(reported, [] { std::fprintf(stderr, "[present] MetalFX could not submit a frame it had selected; that frame shows the swapchain image as it was\n"); });
-        }
+        } else state->ComposeMetalFxFrame(graphicsContext(), planeSlot, width, height, barrier.image);
     }
     const auto submittedAt = std::chrono::steady_clock::now();
     timing.Mark("queue_submit");

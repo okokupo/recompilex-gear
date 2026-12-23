@@ -26,6 +26,7 @@ public:
     void RecordStageWritten(VkCommandBuffer commands, std::size_t slot, VkImageLayout layout, VkPipelineStageFlags stage, VkAccessFlags access);
     void RecordUpscale(VkCommandBuffer commands, std::size_t slot, VkImage destination, VkExtent2D extent, VkImageLayout finalLayout);
     void RecordPresent(VkCommandBuffer commands, std::size_t slot, std::uint32_t width, std::uint32_t height, VkImage destination, VkExtent2D extent, VkImageLayout finalLayout);
+    VkImage ScaledTarget(std::size_t slot, VkFormat format, VkExtent2D extent, bool* created = nullptr);
     void Release(std::size_t slot) noexcept;
     float Sharpness() const { return sharpness; }
 
@@ -41,17 +42,19 @@ private:
         VkImageView sampled = VK_NULL_HANDLE;
         VkFormat format = VK_FORMAT_UNDEFINED;
         VkExtent2D extent{};
+        VkImageUsageFlags usage = 0;
     };
     struct Slot {
         Surface stage;
         Surface upscaled;
+        Surface scaled;
         VkDescriptorSet easuSet = VK_NULL_HANDLE;
         VkDescriptorSet rcasSet = VK_NULL_HANDLE;
         std::vector<std::pair<VkImageView, VkFramebuffer>> transient;
     };
 
     const Target& target(VkFormat format, VkImageLayout finalLayout, Filter filter);
-    void ensureSurface(Surface& surface, VkFormat format, VkExtent2D extent, VkImageUsageFlags usage);
+    void ensureSurface(Surface& surface, VkFormat format, VkExtent2D extent, VkImageUsageFlags usage, bool* created = nullptr);
     void releaseSurface(Surface& surface) noexcept;
     VkImageView createView(VkImage image, VkFormat format, VkImageUsageFlags usage) const;
     VkFramebuffer transientFramebuffer(Slot& slot, VkRenderPass renderPass, VkImage image, VkFormat format, VkExtent2D extent, VkImageLayout finalLayout);
