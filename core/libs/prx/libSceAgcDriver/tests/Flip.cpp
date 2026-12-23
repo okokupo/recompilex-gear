@@ -1,5 +1,6 @@
 #include "prx/libSceAgcDriver/Execution/include/Driver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PresentMode.hpp"
+#include "prx/libSceAgcDriver/Execution/include/PresentSignals.hpp"
 #include "prx/libSceAgcDriver/Execution/include/SwapchainImages.hpp"
 #include "prx/libc/include/Shutdown.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VideoOutput.hpp"
@@ -576,6 +577,16 @@ void testPresentMode() {
     check(SelectPresentQueue(16, 1) == 1u, "the presentation queue does not follow the main queue alone");
     check(!SelectPresentQueue(2, 2).has_value(), "a presentation queue was taken from a family without a free queue");
     check(!SelectPresentQueue(1, 1).has_value(), "a presentation queue was taken from a family with one queue");
+    using AgcDriver::PresentSignals;
+    using AgcDriver::PresentSignalValues;
+    const auto signaled = [](const PresentSignals& signals, std::uint32_t semaphore) { return semaphore < signals.count ? signals.values[semaphore] : 0; };
+    const auto plain = PresentSignalValues(false, 0);
+    check(plain.count == 1 && signaled(plain, 0) == 0, "a frame without MetalFX signals a semaphore other than the rendered one");
+    const auto metalfx = PresentSignalValues(true, 11);
+    check(metalfx.count == 2, "a MetalFX frame does not signal the rendered and the timeline semaphores with as many values");
+    check(signaled(metalfx, 1) == 11, "the MetalFX timeline semaphore is not signaled with its ready value");
+    const PresentSignals shortArray{{11, 0}, 1};
+    check(signaled(shortArray, 1) == 0, "the model no longer reads zero for a timeline semaphore behind a shorter value array");
 }
 
 void testCpuFlipBehindReadyingFlip() {

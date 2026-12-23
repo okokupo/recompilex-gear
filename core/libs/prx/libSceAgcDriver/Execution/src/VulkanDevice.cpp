@@ -54,6 +54,7 @@
 #include "prx/libSceAgcDriver/Execution/include/PerformanceOverlay.hpp"
 #include "prx/libSceAgcDriver/Execution/include/KeyboardOverlay.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalFxUpscaler.hpp"
+#include "prx/libSceAgcDriver/Execution/include/PresentSignals.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PadStatusOverlay.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PresentationPass.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PresentationScaler.hpp"
@@ -5301,13 +5302,14 @@ bool VulkanDevice::present(std::uint32_t width, std::uint32_t height, bool opaqu
     submit.pSignalSemaphores = &rendered;
     std::uint64_t metalfxReady = 0;
     std::uint64_t metalfxDone = 0;
+    const auto metalfxSignals = AgcDriver::PresentSignalValues(metalfxFrame, state->metalFxTimelineValue + 1);
     if (metalfxFrame) {
-        metalfxReady = state->metalFxTimelineValue + 1;
+        metalfxReady = metalfxSignals.values[1];
         metalfxDone = metalfxReady + 1;
-        metalfxSignal.signalSemaphoreValueCount = 1;
-        metalfxSignal.pSignalSemaphoreValues = &metalfxReady;
+        metalfxSignal.signalSemaphoreValueCount = metalfxSignals.count;
+        metalfxSignal.pSignalSemaphoreValues = metalfxSignals.values;
         submit.pNext = &metalfxSignal;
-        submit.signalSemaphoreCount = 2;
+        submit.signalSemaphoreCount = metalfxSignals.count;
         submit.pSignalSemaphores = signalSemaphores;
     }
     timing.Mark("command_record_scale");
