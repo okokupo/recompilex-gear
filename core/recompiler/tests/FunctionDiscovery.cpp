@@ -342,7 +342,14 @@ Image MakeSeedImage(std::vector<std::uint64_t>& table, bool extended = false) {
     const std::uint64_t symbolTable = file.size();
     file.resize(file.size() + 4 * 24, 0);
     const std::uint64_t symbols[3][2] = {{Code, EntryBytes}, {direct, 0x20}, {tail, 0x40}};
-    const std::uint64_t relocations[3][3] = {{Base + 0x2008, 8, relocated}, {Base + 0x2010, 8, image.end}, {Base + 0x2018, 8, image.thunk}};
+    const std::uint64_t relocations[7][3] = {{Base + 0x2000, 8, image.worker},
+                                             {Base + 0x2008, 8, relocated},
+                                             {Base + 0x2010, 8, image.end},
+                                             {Base + 0x2018, 8, image.thunk},
+                                             {Base + 0x2020, 8, image.island},
+                                             {Base + 0x2028, 8, image.stray},
+                                             {Base + 0x2030, 8, image.tablejump}};
+    const std::size_t relocationCount = extended ? 7 : 3;
     const std::uint64_t symbolNames[3] = {1, 10, 20};
     for (std::size_t index = 0; index < 3; ++index) {
         Store(file, symbolTable + 24 * (index + 1), symbolNames[index], 4);
@@ -390,13 +397,13 @@ Image MakeSeedImage(std::vector<std::uint64_t>& table, bool extended = false) {
     Store(file, 64 + 56 + 32, table.size() * 8, 8);
     Store(file, 64 + 56 + 40, table.size() * 8, 8);
     Store(file, 64 + 56 + 48, 0x1000, 8);
-    file.resize(0x3150, 0);
-    const std::uint64_t dynamic[4][2] = {{7, Base + 0x3100}, {8, (extended ? 3 : 2) * 24}, {9, 24}, {0, 0}};
+    file.resize(0x31B0, 0);
+    const std::uint64_t dynamic[4][2] = {{7, Base + 0x3100}, {8, relocationCount * 24}, {9, 24}, {0, 0}};
     for (std::size_t index = 0; index < 4; ++index) {
         Store(file, 0x3000 + 16 * index, dynamic[index][0], 8);
         Store(file, 0x3000 + 16 * index + 8, dynamic[index][1], 8);
     }
-    for (std::size_t index = 0; index < (extended ? 3 : 2); ++index) {
+    for (std::size_t index = 0; index < relocationCount; ++index) {
         Store(file, 0x3100 + 24 * index, relocations[index][0], 8);
         Store(file, 0x3100 + 24 * index + 8, relocations[index][1], 8);
         Store(file, 0x3100 + 24 * index + 16, relocations[index][2], 8);
@@ -407,8 +414,8 @@ Image MakeSeedImage(std::vector<std::uint64_t>& table, bool extended = false) {
     Store(file, 64 + 2 * 56 + 8, 0x3000, 8);
     Store(file, 64 + 2 * 56 + 16, Base + 0x3000, 8);
     Store(file, 64 + 2 * 56 + 24, Base + 0x3000, 8);
-    Store(file, 64 + 2 * 56 + 32, 0x130, 8);
-    Store(file, 64 + 2 * 56 + 40, 0x130, 8);
+    Store(file, 64 + 2 * 56 + 32, 0x1B0, 8);
+    Store(file, 64 + 2 * 56 + 40, 0x1B0, 8);
     Store(file, 64 + 2 * 56 + 48, 0x1000, 8);
     Store(file, 64 + 3 * 56, 2, 4);
     Store(file, 64 + 3 * 56 + 8, 0x3000, 8);
