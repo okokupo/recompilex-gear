@@ -85,7 +85,8 @@ Report Generate(const Analysis::X64Image& image, const Options& options) {
     if (!coverage) return Reject("trampoline", "the constructor entry does not decode");
     for (const auto& branch : image.DirectBranches())
         if (branch.Target > entry && branch.Target < entry + *coverage) return Reject("trampoline", "a branch enters the constructor prologue at " + Analysis::HexAddress(branch.Target));
-    if (chain.Chain->Vtable > 0xffffffffull) return Reject("trampoline", "the vtable address does not fit the trampoline");
+    if (chain.Chain->Vtable > 0xffffffffull || options.ImageSlide > 0xffffffffull - chain.Chain->Vtable) return Reject("trampoline", "the vtable address does not fit the trampoline");
+    const std::uint64_t vtable = chain.Chain->Vtable + options.ImageSlide;
     if (options.InstallAddress == 0) return Reject("trampoline", "no host install address");
 
     Report report;
@@ -94,10 +95,10 @@ Report Generate(const Analysis::X64Image& image, const Options& options) {
     install.VirtualAddress = entry;
     install.Expected = BytesAt(image, entry, *coverage);
     if (install.Expected.size() != *coverage) return Reject("trampoline", "the constructor entry is not in the file");
-    install.Value = Trampoline(static_cast<std::uint32_t>(chain.Chain->Vtable), *layout, options.InstallAddress);
+    install.Value = Trampoline(static_cast<std::uint32_t>(vtable), *layout, options.InstallAddress);
     if (install.Value.size() != kTrampolineLength || *coverage < kTrampolineLength) return Reject("trampoline", "the trampoline does not fit the constructor prologue");
     install.Value.resize(static_cast<std::size_t>(*coverage), 0x90);
-    install.Description = "Unreal Engine allocator: constructor entry jumps to the host install (vtable " + Analysis::HexAddress(chain.Chain->Vtable) + ", layout " + std::to_string(*layout) + ")";
+    install.Description = "Unreal Engine allocator: constructor entry jumps to the host install (vtable " + Analysis::HexAddress(vtable) + ", layout " + std::to_string(*layout) + ")";
     report.Entries.push_back(std::move(install));
 
     if (plan->Length != reservation.Found->Length) {

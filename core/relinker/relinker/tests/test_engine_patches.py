@@ -10,6 +10,7 @@ import ue_fixture as fixture
 
 GIB = 1 << 30
 INSTALL = 0x0000700000000000
+SLIDE = 0x400000
 PROLOGUE = bytes.fromhex("55 48 89 e5 41 57 41 56 41 55 41 54 53 48 81 ec 98 02 00 00 48 8b 05")
 
 
@@ -82,16 +83,24 @@ def main():
         plain.write_bytes(fixture.build(name="Ansi"))
         assert dump(tool, plain, hex(INSTALL))[0] == "entries 0 step= reason="
         assert dump(tool, plain, hex(INSTALL), "0")[0] == "entries 0 step= reason="
+        zero_page = work / "zero-page.elf"
+        zero_page.write_bytes(fixture.build(zero_page=True, versioned_imports=True))
+        zero = dump(tool, zero_page, hex(INSTALL))
+        assert zero[0] == "entries 5 step= reason=" and [line.split(" description=")[0] for line in zero[1:7]] == expected, zero
+        placed = trampoline(fixture.VTABLE + SLIDE)
 
         _, output, result = convert(relinker, work, "chain", image, "--engine-patches-only")
         assert "Engine patches: 5 (Unreal Engine allocator)" in result.stdout and "Patch: chain.elf [ue_allocator_trampoline]" in result.stdout, result.stdout
         assert manifest_of(output).exists() and output.exists()
-        assert trampoline(fixture.VTABLE) in output.read_bytes(), "the converted output lacks the trampoline"
+        assert placed in output.read_bytes() and trampoline(fixture.VTABLE) not in output.read_bytes(), "the converted output lacks the placed trampoline"
         assert len(entries(manifest_of(output))) == 5
         assert verify(relinker, manifest_of(output), output, "--verify-output").strip().endswith("Verified 5 patches: 5 ok, 0 not-checked, 0 mismatch")
         assert verify(relinker, manifest_of(output), elf, "--skip-sce-module").strip().endswith("Verified 5 patches: 5 ok, 0 not-checked, 0 mismatch")
         _, default, default_result = convert(relinker, work, "default", image)
-        assert not manifest_of(default).exists() and trampoline(fixture.VTABLE) not in default.read_bytes() and "Engine patches" not in default_result.stdout and "ue_" not in default_result.stdout
+        assert not manifest_of(default).exists() and placed not in default.read_bytes() and "Engine patches" not in default_result.stdout and "ue_" not in default_result.stdout
+        _, based, _ = convert(relinker, work, "based", image, "--engine-patches-only", "--linux-fixed-base", "0x10000000")
+        assert trampoline(fixture.VTABLE + 0x10000000) in based.read_bytes() and placed not in based.read_bytes()
+        assert verify(relinker, manifest_of(based), based, "--verify-output").strip().endswith("Verified 5 patches: 5 ok, 0 not-checked, 0 mismatch")
         _, dry, result = convert(relinker, work, "dry", image, "--engine-patches-only", "--dry-run")
         assert not dry.exists() and not manifest_of(dry).exists() and "Would write: " + str(manifest_of(dry)) in result.stdout, result.stdout
 
@@ -101,7 +110,7 @@ def main():
         assert verify(relinker, manifest_of(cap), cap, "--verify-output").strip().endswith("Verified 5 patches: 5 ok, 0 not-checked, 0 mismatch")
 
         _, untouched, _ = convert(relinker, work, "off", image, "--no-engine-patches")
-        assert not manifest_of(untouched).exists() and trampoline(fixture.VTABLE) not in untouched.read_bytes()
+        assert not manifest_of(untouched).exists() and placed not in untouched.read_bytes()
         plain_image = fixture.build(name="Ansi")
         _, plain_on, _ = convert(relinker, work, "plain-on", plain_image, "--engine-patches")
         _, plain_off, _ = convert(relinker, work, "plain-off", plain_image)
@@ -128,7 +137,7 @@ def main():
         for options in (("--ue-reserve-cap-gib", "0"), ("--ue-reserve-cap-gib",), ("--ue-reserve-cap-gib", "x"), ("--ue-reserve-cap-gib", "70000"),
                         ("--engine-patches-only", "--patches", str(user)), ("--engine-patches-only", "--no-engine-patches"),
                         ("--engine-patches", "--engine-patches"), ("--verify-patches", str(user), "--engine-patches"), ("--verify-patches", str(user), "--engine-patches-only"),
-                        ("--ue-reserve-cap-gib", "4")):
+                        ("--ue-reserve-cap-gib", "4"), ("--engine-patches-only", "--windows"), ("--engine-patches-only", "--macos")):
             convert(relinker, work, "error", image, *options, code=1)
         assert "no-engine-patches" in subprocess.run([str(relinker), "--help"], capture_output=True, text=True).stdout
     print("Engine patch tests passed")

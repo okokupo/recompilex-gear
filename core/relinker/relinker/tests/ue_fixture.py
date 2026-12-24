@@ -131,7 +131,7 @@ def rel32(image, position, target):
 
 def build(reserve_call=True, tail_call=False, constructor_pointer=False, duplicate_name=False, getter_in_table=True,
           unrelated_constant=True, reservation=RESERVATION, window=WINDOW, name="Binned3", wide_name=True, second_getter=False,
-          duplicate_slot=False, inline_constructor=False, register_length=False, late_getter=False, short_vtable=False):
+          duplicate_slot=False, inline_constructor=False, register_length=False, late_getter=False, short_vtable=False, zero_page=False, versioned_imports=False):
     image = bytearray(0x1C00)
     image[:16] = b"\x7fELF\x02\x01\x01" + bytes(9)
     struct.pack_into("<HHIQQQIHHHHHH", image, 16, 3, 62, 1, START, PHDR, 0, 0, 64, 56, 5, 0, 0, 0)
@@ -142,6 +142,9 @@ def build(reserve_call=True, tail_call=False, constructor_pointer=False, duplica
         (2, 6, RODATA_FILE + 0x700, DYNAMIC, DYNAMIC, 0x100, 0x100, 8),
         (4, 4, 0, 0, 0, 0, 0, 4),
     ]
+    if zero_page:
+        headers.append((1, 5, 0, 0, 0, 0x400, 0x400, 0x100))
+        struct.pack_into("<H", image, 56, len(headers))
     for index, header in enumerate(headers):
         struct.pack_into("<IIQQQQQQ", image, PHDR + index * 56, *header)
 
@@ -256,9 +259,13 @@ def build(reserve_call=True, tail_call=False, constructor_pointer=False, duplica
         struct.pack_into("<QQ", image, to_file(UNRELATED_CONSTANT), window, PAGE)
 
     strings = b"\0" + nid(RESERVE).encode() + b"\0" + nid(DIRECT_SIZE).encode() + b"\0"
+    second = 13
+    if versioned_imports:
+        strings = b"\0" + nid(RESERVE).encode() + b"#3#1\0" + nid(DIRECT_SIZE).encode() + b"#3#1\0"
+        second = 17
     image[to_file(STRINGS):to_file(STRINGS) + len(strings)] = strings
     for index in (1, 2):
-        struct.pack_into("<IBBHQQ", image, to_file(SYMBOLS + 24 * index), 1 if index == 1 else 13, 0x12, 0, 0, 0, 0)
+        struct.pack_into("<IBBHQQ", image, to_file(SYMBOLS + 24 * index), 1 if index == 1 else second, 0x12, 0, 0, 0, 0)
     struct.pack_into("<IIII", image, to_file(HASH), 1, 3, 0, 0)
     struct.pack_into("<II", image, to_file(HASH + 16), 0, 0)
 

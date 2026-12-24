@@ -42,6 +42,9 @@ def main():
         assert accepted(found) == sorted([fixture.CALLER + 34, fixture.CONSTANT_USER + 9, fixture.CONSTANTS]), found
         assert rejected(found) == sorted([fixture.UNRELATED_USER + 2, fixture.UNRELATED_CONSTANT]), found
         assert found[-1].endswith("not referenced by the platform memory functions"), found[-1]
+        assert scan(tool, work, "zero-page", fixture.build(zero_page=True)) == found
+        assert scan(tool, work, "versioned-imports", fixture.build(versioned_imports=True)) == found
+        assert scan(tool, work, "title-executable", fixture.build(zero_page=True, versioned_imports=True)) == found
 
         for cap, length, window in ((8 * GIB, 8 * GIB, 7 * GIB), (4 * GIB, 4 * GIB, 3 * GIB), (512 * GIB, fixture.RESERVATION, fixture.WINDOW), (1024 * GIB, fixture.RESERVATION, fixture.WINDOW)):
             plan = run(tool, work / "found.elf", "reservation", "Binned3", hex(cap))

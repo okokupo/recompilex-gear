@@ -35,6 +35,7 @@ def main():
         narrow = scan(tool, work, "narrow", fixture.build(wide_name=False))
         assert narrow[1] == "name 0x%x wide=0" % fixture.NAME and narrow[2:] == found[2:], narrow
         assert scan(tool, work, "short-vtable", fixture.build(short_vtable=True))[3] == "vtable 0x%x slots=24 nameslot=22 nextheader=1 layout=999" % fixture.VTABLE
+        assert scan(tool, work, "zero-page", fixture.build(zero_page=True)) == found
 
         missing = scan(tool, work, "missing", fixture.build(name="Ansi"))
         assert missing == ["status notfound step=name reason=no allocator name string"], missing

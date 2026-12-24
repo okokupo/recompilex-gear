@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare the engine patches the relinker generates for an Unreal Engine executable with a reference table.
 
-usage: verify_ue_patches.py <relinker> <executable.elf> <expected.toml|expected.json> [--report <file>]
+usage: verify_ue_patches.py <relinker> <executable.elf> <expected.toml|expected.json> [--reference-slide <address>] [--report <file>]
 
 The relinker converts the executable with --engine-patches-only into a temporary directory, the
 entries of the written patch manifest are compared with the reference table entry by entry, and the
@@ -9,6 +9,10 @@ patches are applied to a copy of the input in Python to confirm that they change
 bytes. The exit code is 0 when everything matches and 1 otherwise. The executable must be one the
 relinker converts (ET_DYN or an SCE type): an ET_EXEC image, such as the output of an earlier
 conversion, is refused before any patch is written.
+
+Every address of a manifest entry lies in the input executable, while a reference table written
+against a converted image carries the base the ELF output places the executable at (0x400000 unless
+--linux-fixed-base or --lazy-binding was given): --reference-slide subtracts it from each reference address.
 """
 import argparse
 import json
@@ -24,11 +28,11 @@ def entries_from_toml(text):
     return [{"va": entry["va"], "expected": entry["expected"], "value": entry["value"], "name": entry.get("name", "")} for entry in tomllib.loads(text)["patch"]]
 
 
-def load_reference(path):
+def load_reference(path, slide):
     if path.suffix == ".json":
         document = json.loads(path.read_text())
-        return [{"va": entry["vaddr"], "expected": entry["old"], "value": entry["new"], "name": entry.get("kind", "")} for entry in document["patches"]]
-    return entries_from_toml(path.read_text())
+        return [{"va": entry["vaddr"] - slide, "expected": entry["old"], "value": entry["new"], "name": entry.get("kind", "")} for entry in document["patches"]]
+    return [{"va": entry["va"] - slide, "expected": entry["expected"], "value": entry["value"], "name": entry.get("name", "")} for entry in tomllib.loads(path.read_text())["patch"]]
 
 
 def load_segments(image):
@@ -65,9 +69,10 @@ def main():
     parser.add_argument("relinker", type=pathlib.Path)
     parser.add_argument("executable", type=pathlib.Path)
     parser.add_argument("reference", type=pathlib.Path)
+    parser.add_argument("--reference-slide", type=lambda value: int(value, 0), default=0, help="subtract this amount from every reference address (a table written against the converted image: the base the ELF output places the executable at)")
     parser.add_argument("--report", type=pathlib.Path)
     arguments = parser.parse_args()
-    reference = load_reference(arguments.reference)
+    reference = load_reference(arguments.reference, arguments.reference_slide)
     image = arguments.executable.read_bytes()
     with tempfile.TemporaryDirectory(prefix="verify-ue-patches-") as directory:
         work = pathlib.Path(directory)
@@ -82,7 +87,7 @@ def main():
         generated = entries_from_toml(manifest.read_text())
         verified = subprocess.run([str(arguments.relinker), "--verify-patches", str(manifest), "--verify-output", str(work / "app.elf")],
                                   capture_output=True, text=True, timeout=600)
-    findings = {"generated": generated, "reference": reference, "verify_output": verified.stdout.strip().splitlines()[-1] if verified.stdout else "", "problems": []}
+    findings = {"generated": generated, "reference": reference, "reference_slide": arguments.reference_slide, "verify_output": verified.stdout.strip().splitlines()[-1] if verified.stdout else "", "problems": []}
     problems = findings["problems"]
     by_address = {entry["va"]: entry for entry in generated}
     if len(generated) != len(reference):

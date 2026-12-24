@@ -21,8 +21,9 @@ struct ReserveTargets {
 ReserveTargets FindReserveTargets(const X64Image& image) {
     ReserveTargets targets;
     for (const auto& stub : image.PltStubs()) {
+        const std::string_view nid = std::string_view(stub.Name).substr(0, stub.Name.find('#'));
         for (const auto name : kReserveImports) {
-            if (stub.Name != Nid::ComputeNid(std::string(name), "")) continue;
+            if (nid != Nid::ComputeNid(std::string(name), "")) continue;
             targets.Stubs[stub.Address] = std::string(name);
             targets.Slots[stub.GotSlot] = std::string(name);
         }

@@ -108,6 +108,10 @@ bool StoresVtablePointer(const X64Image& image, const std::uint64_t site, const 
     return false;
 }
 
+bool HoldsFunction(const X64Image& image, const std::optional<std::uint64_t>& value) {
+    return value && *value != 0 && image.IsExecutableAddress(*value);
+}
+
 }
 
 ChainResult FindAllocatorChain(const X64Image& image, const std::string_view name) {
@@ -155,8 +159,7 @@ ChainResult FindAllocatorChain(const X64Image& image, const std::string_view nam
 
     std::uint64_t begin = slot;
     while (begin >= 16) {
-        const auto previous = image.Value(begin - 8);
-        if (!previous || !image.IsExecutableAddress(*previous)) break;
+        if (!HoldsFunction(image, image.Value(begin - 8))) break;
         begin -= 8;
     }
     const auto offsetToTop = image.Value(begin - 16);
@@ -170,8 +173,7 @@ ChainResult FindAllocatorChain(const X64Image& image, const std::string_view nam
     }
     std::uint64_t end = slot + 8;
     while (true) {
-        const auto next = image.Value(end);
-        if (!next || !image.IsExecutableAddress(*next)) break;
+        if (!HoldsFunction(image, image.Value(end))) break;
         end += 8;
     }
     const std::uint64_t slotCount = (end - begin) / 8;

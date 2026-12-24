@@ -51,6 +51,7 @@ const char* Usage() {
            "  --verify-patches <file>        Check a patch file against <path> without writing anything.\n"
            "  --verify-output                With --verify-patches, treat <path> as converted output.\n"
            "  --engine-patches               Replace the Unreal Engine allocator and shrink its virtual reservation (off by default).\n"
+           "                                ELF output only; conflicts with --windows and --macos.\n"
            "  --no-engine-patches            Leave the engine allocator and its reservation as they are.\n"
            "  --ue-reserve-cap-gib <gib>     Virtual reservation the engine allocator may keep, in GiB (default: 8).\n"
            "                                Requires --engine-patches.\n"
@@ -279,6 +280,7 @@ Args ParseArgs(int argc, char* argv[]) {
     if (args.noPatches && args.enginePatchesOnly) throw std::runtime_error("--no-patches conflicts with --engine-patches-only");
     if (!args.enginePatches && args.enginePatchesOnly) throw std::runtime_error("--engine-patches-only conflicts with --no-engine-patches");
     if (!args.enginePatches && capGiven) throw std::runtime_error("--ue-reserve-cap-gib requires --engine-patches");
+    if (args.enginePatches && (args.toWindows || args.toMacos)) throw std::runtime_error("--engine-patches conflicts with --windows and --macos: the trampoline is written for the ELF executable");
     if (verifying) {
         for (const auto& option : givenOptions) {
             if (IsOneOf(option, kVerifyRejectedOptions))

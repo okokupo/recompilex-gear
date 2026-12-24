@@ -207,7 +207,7 @@ All switches are disabled by default. `unused-filter` defaults to `0`; `--rpath`
 | `--no-patches`                | Do not apply patches, and do not load `relinker-patches.toml` from the input directory. |
 | `--verify-patches <file>`     | Check a patch file against `<path>` without writing anything, see [game patches](#game-patches). Takes one path and no output path. |
 | `--verify-output`             | With `--verify-patches`, treat `<path>` as a converted Linux or Windows output instead of an input executable. |
-| `--engine-patches`            | Replace the Unreal Engine allocator and shrink its virtual reservation during conversion (off by default; the iOS conversion passes it), see [engine patches](#engine-patches). Conflicts with `--no-engine-patches` and `--engine-patches-only`. |
+| `--engine-patches`            | Replace the Unreal Engine allocator and shrink its virtual reservation during conversion (off by default; the iOS conversion passes it), see [engine patches](#engine-patches). ELF output only: conflicts with `--no-engine-patches`, `--engine-patches-only`, `--windows` and `--macos`. |
 | `--no-engine-patches`         | Leave an Unreal Engine allocator and its reservation as the title ships them. |
 | `--ue-reserve-cap-gib <gib>`  | Virtual reservation the Unreal Engine allocator may keep, in GiB from 1 through 65536 (default: 8). Requires `--engine-patches`. |
 | `--engine-patches-only`       | Apply only the engine patches; neither `relinker-patches.toml` nor `--patches` is read. Conflicts with `--patches`, `--no-patches` and `--no-engine-patches`. |
@@ -362,7 +362,7 @@ An Unreal Engine 4 or 5 title reserves most of the console's address space for i
 
 When every step succeeds and the slot layout is one the host allocator knows (`UeSlotLayouts.hpp` under `libkernel`), three kinds of byte patch are added to the patch list and reported like any other patch:
 
-- The constructor entry becomes a 22-byte trampoline (`this` stays in `rdi`) that jumps to the host's install address with the vtable offset and the layout key in `esi` and `edx`, padded with `nop` to the next instruction boundary. The constructor's own body, which commits the pools, no longer runs; the caller still publishes the object.
+- The constructor entry becomes a 22-byte trampoline (`this` stays in `rdi`) that jumps to the host's install address with the vtable offset (the address point at its address in the relinked executable, which the fixed base moves away from the input address) and the layout key in `esi` and `edx`, padded with `nop` to the next instruction boundary. The constructor's own body, which commits the pools, no longer runs; the caller still publishes the object.
 - The reservation length becomes `min(length, --ue-reserve-cap-gib)`.
 - Every constant equal to the memory window that a platform memory function loads as a 64-bit immediate or takes from constant data becomes the new length minus the gap between the old length and the old window, so the frame buffer area above the window keeps its size.
 
@@ -370,7 +370,7 @@ The entries land in `<output-stem>.patches.toml` with the names `ue_allocator_tr
 
 When a step does not give exactly one answer, or the layout is unknown, the conversion prints `[RED] UE allocator: <step>: <reason>` and adds nothing, so the title converts as it does with `--no-engine-patches`. An executable without the name string prints nothing.
 
-The trampoline is a jump to an address at which the host library of the same build installs its allocator. `tools/ios/convert_game.py` passes `--engine-patches` because its output always runs on that host; a natively relinked output has no host there, so the relinker leaves the allocator alone unless the option is given. The getter must load the name within its first 64 bytes and the vtable must have at most 32 slots, which are the limits the host checks when it installs; a trampoline the host would refuse is never written.
+The trampoline is a jump to an address at which the host library of the same build installs its allocator. `tools/ios/convert_game.py` passes `--engine-patches` because its output always runs on that host; a natively relinked output has no host there, so the relinker leaves the allocator alone unless the option is given. The getter must load the name within its first 64 bytes and the vtable must have at most 32 slots, which are the limits the host checks when it installs; a trampoline the host would refuse is never written. The option is written for the ELF executable only: `--windows` and `--macos` conflict with it.
 
 `--verify-patches <file> <path>` writes nothing and exits `0` when no entry is a mismatch. Without `--verify-output`, `<path>` is the input executable of any type, modules are found as in a conversion (module options and `--executable` apply), and each entry is `applicable` (the input holds `expected`) or `mismatch`. A target that matches nothing is an error that suggests `--verify-output`.
 

@@ -16,6 +16,7 @@ inline constexpr std::uint64_t kUeInstallAddress = 0x0000700000000000;
 struct Options {
     std::uint64_t ReserveCap = kDefaultReserveCap;
     std::uint64_t InstallAddress = 0;
+    std::uint64_t ImageSlide = 0;
 };
 
 struct Report {

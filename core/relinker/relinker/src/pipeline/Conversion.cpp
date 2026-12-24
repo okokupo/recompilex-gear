@@ -61,6 +61,7 @@ ConversionOutput Conversion::Convert(ConversionInput input, const ConversionOpti
     if (options.MacosFixedBase && options.Target != TargetSystem::MacOs) throw Domain::RelinkerException("A fixed macOS base requires the macOS target");
     const bool windows = options.Target == TargetSystem::Windows;
     const bool macos = options.Target == TargetSystem::MacOs;
+    if (options.EnginePatches && (windows || macos)) throw Domain::RelinkerException("--engine-patches requires the ELF output: the trampoline names the vtable at its address in the ELF executable");
     for (const auto& [copy, kept, match] : RemoveBackupCopies(input.Modules, options.FunctionSymbolRoots))
         inputProgress.Message("Skipping backup copy: " + copy.lexically_relative(input.ModuleRoot).generic_string() + " (" + match + " as "
                               + kept.lexically_relative(input.ModuleRoot).generic_string() + ")\n");
@@ -69,7 +70,8 @@ ConversionOutput Conversion::Convert(ConversionInput input, const ConversionOpti
     std::vector<GamePatch::PatchEntry> patches = options.Patches;
     if (options.EnginePatches) {
         const Analysis::X64Image image(sourceBytes);
-        const auto engine = EnginePatch::Generate(image, {options.UeReserveCap, options.UeInstallAddress});
+        const auto imageSlide = options.LinuxFixedBase || options.LazyBinding ? options.LinuxFixedBase.value_or(0) : Elfpatcher::Linux::DefaultFixedBase;
+        const auto engine = EnginePatch::Generate(image, {options.UeReserveCap, options.UeInstallAddress, imageSlide});
         if (engine.Entries.empty() && !engine.Step.empty()) inputProgress.Message("[RED] UE allocator: " + engine.Step + ": " + engine.Reason + "\n");
         for (auto entry : engine.Entries) {
             const bool overlaps = std::any_of(patches.begin(), patches.end(), [&](const GamePatch::PatchEntry& existing) {
