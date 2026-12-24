@@ -23,6 +23,7 @@
 // SOFTWARE.
 
 #include "prx/libkernel/UeAllocator/UeAllocator.hpp"
+#include "prx/libkernel/UeAllocator/Diagnostics.hpp"
 #include "prx/libkernel/UeAllocator/include/UeAllocator.hpp"
 #include "prx/libc/include/General.hpp"
 #if defined(APS5_RX_GUEST)
@@ -344,6 +345,7 @@ InstallError Install(void* self, std::uint64_t imageBase, std::uint32_t vtableIm
     }
     void* const pointer = host->slots;
     if (!GuestCopyOut_nid_no_patch(self, &pointer, sizeof(pointer))) return InstallError::UnwritableObject;
+    UeReportInstalled(UeSlotLayoutName(layout), layout.nameSlot, layout.nslot, self, vtable);
     return InstallError::None;
 }
 

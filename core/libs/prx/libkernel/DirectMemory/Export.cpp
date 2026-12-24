@@ -17,6 +17,7 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "prx/libkernel/Apr/include/AprCommandBuffer.hpp"
 #include "prx/libkernel/DirectMemory/DirectMemory.hpp"
+#include "prx/libkernel/UeAllocator/Diagnostics.hpp"
 #include "prx/libkernel/AppMetadata/include/ParamJsonParser.hpp"
 #include "prx/libkernel/AppMetadata/include/AppMetadata.hpp"
 #include "prx/libkernel/Pthread/include/Pthread.hpp"
@@ -434,6 +435,7 @@ int APS5_VABI sceKernelAllocateDirectMemory(int64_t search_start, int64_t search
  search_end = DirectMemorySearchEnd(search_start, search_end);
  int64_t physical = 0;
  int result = DirectMemoryAlloc(search_start, std::min<int64_t>(search_end, static_cast<int64_t>(DirectMemorySize())), len, alignment, memory_type, &physical);
+ UeReportDirectMemory(__func__, static_cast<std::uint64_t>(physical), len, result);
  if (result != 0) return ReportDirectMemoryCall(__func__, len, result), result;
  if (GuestCopyOut_nid_no_patch(phys_addr_out, &physical, sizeof(physical))) return ReportDirectMemoryCall(__func__, len, 0), 0;
  DirectMemoryFree(physical, len);
@@ -534,6 +536,7 @@ int APS5_VABI sceKernelMapDirectMemory(void** addr, size_t len, int prot, int fl
  void* hint = nullptr;
  if (const int error = ReadMapSlot(addr, hint)) return error;
  const int result = DoMapDirect(addr ? &hint : nullptr, len, prot, flags, direct_memory_start, alignment);
+ UeReportDirectMemory(__func__, reinterpret_cast<std::uint64_t>(hint), len, result);
  if (result != 0) return result;
  _releaseFlexible(reinterpret_cast<uintptr_t>(hint), len);
  return WriteMapSlot(addr, hint);
@@ -546,6 +549,7 @@ int APS5_VABI sceKernelMapDirectMemory2(void** addr, size_t len, int type, int p
  void* hint = nullptr;
  if (const int error = ReadMapSlot(addr, hint)) return error;
  const int result = DoMapDirect(addr ? &hint : nullptr, len, prot, flags, direct_memory_start, alignment);
+ UeReportDirectMemory(__func__, reinterpret_cast<std::uint64_t>(hint), len, result);
  if (result != 0) return result;
  _releaseFlexible(reinterpret_cast<uintptr_t>(hint), len);
  return WriteMapSlot(addr, hint);

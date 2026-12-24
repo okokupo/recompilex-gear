@@ -1,4 +1,5 @@
 #include "prx/libkernel/UeAllocator/UeAllocator.hpp"
+#include "prx/libkernel/UeAllocator/Diagnostics.hpp"
 #include "prx/libkernel/UeAllocator/include/UeAllocator.hpp"
 #if defined(APS5_RX_GUEST)
 #include "rx/Bridge.hpp"
@@ -348,9 +349,9 @@ void TestInstall() {
 
 #if !defined(_WIN32)
 
-bool ChildAborts(const char* expected, void (*body)()) {
+int RunChild(void (*body)(), std::string& text) {
     int descriptors[2];
-    if (pipe(descriptors) != 0) return false;
+    if (pipe(descriptors) != 0) return -1;
     std::fflush(stderr);
     const pid_t child = fork();
     if (child == 0) {
@@ -358,22 +359,71 @@ bool ChildAborts(const char* expected, void (*body)()) {
         dup2(descriptors[1], 2);
         close(descriptors[1]);
         body();
+        std::fflush(stderr);
         _exit(0);
     }
     close(descriptors[1]);
-    std::string text;
     char buffer[512];
     ssize_t got = 0;
     while ((got = read(descriptors[0], buffer, sizeof buffer)) > 0) text.append(buffer, static_cast<std::size_t>(got));
     close(descriptors[0]);
     int status = 0;
     waitpid(child, &status, 0);
+    return status;
+}
+
+bool ChildAborts(const char* expected, void (*body)()) {
+    std::string text;
+    const int status = RunChild(body, text);
     return WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT && text.find(expected) != std::string::npos;
+}
+
+unsigned LineCount(const std::string& text) {
+    return static_cast<unsigned>(std::count(text.begin(), text.end(), '\n'));
+}
+
+void CallReportTwenty() {
+    for (unsigned record = 0; record < 20; ++record) UeReportDirectMemory("sceKernelAllocateDirectMemory", 0x1000, 4096, 0);
+}
+
+void CallReportTwentyWanted() {
+    setenv("APS5_DIRECT_MEMORY_MAP_LOG", "1", 1);
+    CallReportTwenty();
+}
+
+void CallInstallForLine() {
+    Image image;
+    const UeSlotLayout* const layout = UeFindSlotLayout(LayoutKey(22));
+    if (layout == nullptr) return;
+    image.Build(*layout);
+    static_cast<void>(ue::Install(image.Object(), image.Base(), Image::Vtable, 22u));
+}
+
+void TestDiagnostics() {
+    std::string text;
+    Check(RunChild(CallReportTwenty, text) == 0 && text.empty(), "direct memory addresses are not recorded unless APS5_DIRECT_MEMORY_MAP_LOG is set");
+    text.clear();
+    Check(RunChild(CallReportTwentyWanted, text) == 0 && LineCount(text) == 16, "the first 16 direct memory records are logged once APS5_DIRECT_MEMORY_MAP_LOG is set");
+    Check(text.find("rx: direct memory: sceKernelAllocateDirectMemory address 0x1000 bytes 4096 result 0 (record 1 of 16)\n") == 0 &&
+        text.find("(record 16 of 16)\n") != std::string::npos && text.find("record 17") == std::string::npos, "each record names the call, the address, the size, the result and its number");
+    text.clear();
+    Check(RunChild(CallInstallForLine, text) == 0 && LineCount(text) == 1, "installing prints one line");
+    unsigned getter = 0;
+    unsigned slots = 0;
+    void* object = nullptr;
+    void* vtable = nullptr;
+    const int parsed = std::sscanf(text.c_str(), "rx: ue allocator: installed layout=\"Unreal Engine 5\" getter=%u slots=%u object=%p vtable=%p", &getter, &slots, &object, &vtable);
+    Check(parsed == 4 && getter == 22 && slots == 26 && object != nullptr && vtable != nullptr && static_cast<char*>(object) - static_cast<char*>(vtable) == 0x30000,
+        "the install line names the layout, the getter slot, the slot count, the object and the vtable");
 }
 
 void CallMallocHuge() {
     static_cast<void>(UeMalloc_nid_no_patch(nullptr, SIZE_MAX / 2, 0));
 }
+
+#else
+
+void TestDiagnostics() {}
 
 #endif
 
@@ -533,6 +583,7 @@ int main() {
     TestThreads();
     TestInstall();
     TestRefusalsAbort();
+    TestDiagnostics();
 #if defined(APS5_RX_GUEST)
     TestBridges();
 #endif
