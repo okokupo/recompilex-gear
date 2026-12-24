@@ -13,3 +13,4 @@
 #include "prx/libkernel/Semaphore/include/Semaphore.hpp"
 #include "prx/libkernel/Socket/include/SocketOptions.hpp"
 #include "prx/libkernel/Time/include/Time.hpp"
+#include "prx/libkernel/UeAllocator/include/UeAllocator.hpp"

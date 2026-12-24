@@ -33,6 +33,8 @@ add_library(libkernel SHARED EXCLUDE_FROM_ALL
         ${CMAKE_CURRENT_SOURCE_DIR}/DirectMemory/PosixMemory.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/DirectMemory/MemoryPool.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/DirectMemory/MemoryPoolExport.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/UeAllocator/UeAllocator.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/UeAllocator/Diagnostics.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Pthread/src/Mutex.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Pthread/src/LibcxxMutexForwards.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Pthread/src/LibcxxThreadForwards.cpp
@@ -105,6 +107,11 @@ add_library(libkernel SHARED EXCLUDE_FROM_ALL
 )
 if(BUILD_TESTING)
     target_compile_definitions(libkernel PRIVATE APS5_MQUEUE_TESTING APS5_SLEEP_HOLD_TESTING)
+endif()
+if(APPLE)
+    target_sources(libkernel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/UeAllocator/UeAllocatorBackend.Apple.cpp)
+else()
+    target_sources(libkernel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/UeAllocator/UeAllocatorBackend.Posix.cpp)
 endif()
 if(APPLE)
     target_link_libraries(libkernel PRIVATE "-framework CoreFoundation")
