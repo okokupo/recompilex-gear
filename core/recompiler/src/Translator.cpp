@@ -1977,7 +1977,7 @@ char statisticsTables[2][StatisticsTableBytes];
 volatile std::sig_atomic_t statisticsLengths[2] = {0, 0};
 volatile std::sig_atomic_t statisticsCurrent = 0;
 
-enum class FunctionSource { Table, Call, Pointer, Prologue, Entry, Piece };
+enum class FunctionSource { Table, Call, Pointer, Prologue, Entry, Piece, Tail };
 
 const char* SourceName(FunctionSource source) {
     switch (source) {
@@ -1986,6 +1986,7 @@ const char* SourceName(FunctionSource source) {
     case FunctionSource::Pointer: return "data-pointer";
     case FunctionSource::Prologue: return "prologue";
     case FunctionSource::Entry: return "code-address";
+    case FunctionSource::Tail: return "tail";
     default: return "piece";
     }
 }
@@ -2877,6 +2878,219 @@ EntryCuts CutSwallowedEntries(const ElfImage& image, std::vector<ImageSymbol>& f
     return cuts;
 }
 
+
+bool IsTailTerminator(const ZydisDecodedInstruction& instruction) {
+    const auto mnemonic = instruction.mnemonic;
+    return mnemonic == ZYDIS_MNEMONIC_RET || mnemonic == ZYDIS_MNEMONIC_JMP || mnemonic == ZYDIS_MNEMONIC_UD2 || mnemonic == ZYDIS_MNEMONIC_HLT ||
+           mnemonic == ZYDIS_MNEMONIC_INT3;
+}
+
+std::uint64_t ExecutableSegmentEnd(const ElfImage& image, std::uint64_t address) {
+    for (const auto& segment : image.Segments()) {
+        if (segment.executable && address >= segment.address && address - segment.address < segment.size) return segment.address + segment.size;
+    }
+    return std::uint64_t{0};
+}
+
+bool TailTransfer(const ElfImage& image, ZydisDecoder& decoder, const ImageSymbol& function, std::uint64_t& end) {
+    const auto bytes = image.Bytes(function.address, function.size);
+    ZydisDecodedInstruction instruction;
+    ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
+    std::uint64_t offset = 0;
+    end = function.address;
+    while (offset < bytes.size()) {
+        if (ZYAN_FAILED(ZydisDecoderDecodeFull(&decoder, bytes.data() + offset, static_cast<ZyanUSize>(bytes.size() - offset), &instruction, operands))) return false;
+        offset += instruction.length;
+        end = function.address + offset;
+    }
+    return offset != 0 && !IsTailTerminator(instruction);
+}
+
+enum class TailKind { None, Function, Padding, Undecodable, SegmentEnd, Conflict, Hole };
+
+bool IsSeedKind(FunctionSource source) {
+    return source == FunctionSource::Pointer || source == FunctionSource::Prologue || source == FunctionSource::Entry || source == FunctionSource::Tail;
+}
+
+TailKind ClassifyTail(const ElfImage& image, ZydisDecoder& decoder, const std::vector<ImageSymbol>& functions, const std::map<std::uint64_t, FunctionSource>& sources,
+                      const ImageSymbol& function, std::uint64_t& end) {
+    if (!TailTransfer(image, decoder, function, end)) return TailKind::None;
+    const auto next = std::lower_bound(functions.begin(), functions.end(), end, [](const ImageSymbol& symbol, std::uint64_t value) { return symbol.address < value; });
+    if (next != functions.end() && next->address == end && next->size != 0) return TailKind::Function;
+    const std::uint64_t limit = ExecutableSegmentEnd(image, end);
+    if (limit == 0) return TailKind::SegmentEnd;
+    const std::uint64_t stop = next == functions.end() ? limit : std::min(limit, next->address);
+    const auto gap = image.Bytes(end, stop - end);
+    if (!gap.empty() && gap.size() == stop - end && std::all_of(gap.begin(), gap.end(), IsPadding)) return TailKind::Padding;
+    ZydisDecodedInstruction instruction;
+    ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
+    const auto bytes = image.Bytes(end, ZYDIS_MAX_INSTRUCTION_LENGTH);
+    if (bytes.empty() || ZYAN_FAILED(ZydisDecoderDecodeFull(&decoder, bytes.data(), static_cast<ZyanUSize>(bytes.size()), &instruction, operands))) return TailKind::Undecodable;
+    const auto inside = std::upper_bound(functions.begin(), functions.end(), end, [](std::uint64_t value, const ImageSymbol& symbol) { return value < symbol.address; });
+    if (inside != functions.end() && inside->address < end + instruction.length) {
+        const auto source = sources.find(inside->address);
+        if (source == sources.end() || !IsSeedKind(source->second)) return TailKind::Conflict;
+    }
+    return TailKind::Hole;
+}
+
+struct TailRepair {
+    std::size_t removed = 0;
+    std::size_t restored = 0;
+    std::size_t tails = 0;
+    std::size_t targets = 0;
+    std::size_t cuts = 0;
+    std::size_t steps = 0;
+};
+
+TailRepair RepairFunctionTails(const ElfImage& image, std::vector<ImageSymbol>& functions, std::map<std::uint64_t, FunctionSource>& sources, ZydisDecoder& decoder, bool stats) {
+    TailRepair result;
+    const auto byAddress = [](const ImageSymbol& symbol, std::uint64_t value) { return symbol.address < value; };
+    const auto byValue = [](std::uint64_t value, const ImageSymbol& symbol) { return value < symbol.address; };
+    const auto locate = [&](std::uint64_t address) { return std::lower_bound(functions.begin(), functions.end(), address, byAddress); };
+    const auto startsAt = [&](std::uint64_t address) {
+        const auto found = locate(address);
+        return found != functions.end() && found->address == address;
+    };
+    const auto reclaim = [&](std::uint64_t start) {
+        std::uint64_t address = start;
+        const std::uint64_t limit = ExecutableSegmentEnd(image, start);
+        ZydisDecodedInstruction instruction;
+        ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
+        while (address < limit) {
+            const auto bytes = image.Bytes(address, std::min<std::uint64_t>(ZYDIS_MAX_INSTRUCTION_LENGTH, limit - address));
+            if (bytes.empty() || ZYAN_FAILED(ZydisDecoderDecodeFull(&decoder, bytes.data(), static_cast<ZyanUSize>(bytes.size()), &instruction, operands))) break;
+            const std::uint64_t next = address + instruction.length;
+            for (auto inside = std::upper_bound(functions.begin(), functions.end(), address, byValue); inside != functions.end() && inside->address < next;) {
+                const auto source = sources.find(inside->address);
+                if (source == sources.end() || !IsSeedKind(source->second)) return address;
+                sources.erase(inside->address);
+                inside = functions.erase(inside);
+                ++result.removed;
+            }
+            if (startsAt(next)) return next;
+            address = next;
+        }
+        return address;
+    };
+    const auto extend = [&](std::uint64_t start) {
+        const std::uint64_t stop = reclaim(start);
+        if (stop <= start) return false;
+        char name[32];
+        std::snprintf(name, sizeof(name), "sub_%llx", static_cast<unsigned long long>(start));
+        ImageSymbol body{name, start, stop - start};
+        body.size = std::clamp<std::uint64_t>(SeededFunctionEnd(image, decoder, body) - start, 1, body.size);
+        const auto function = locate(start);
+        if (function != functions.end() && function->address == start) function->size = body.size;
+        else functions.insert(function, body);
+        return true;
+    };
+    std::vector<std::uint64_t> queue;
+    std::set<std::uint64_t> mine;
+    std::set<std::uint64_t> unseen;
+    for (const auto& function : functions) queue.push_back(function.address);
+    const std::size_t budget = functions.size() + (std::size_t{1} << 20);
+    for (; !queue.empty() && result.steps < budget; ++result.steps) {
+        const std::uint64_t address = queue.back();
+        queue.pop_back();
+        auto function = locate(address);
+        if (function == functions.end() || function->address != address) continue;
+        std::uint64_t size = function->size;
+        std::uint64_t end = 0;
+        TailKind kind = TailKind::None;
+        if (size == 0) {
+            if (extend(address)) {
+                ++result.restored;
+                mine.insert(address);
+                unseen.insert(address);
+                queue.push_back(address);
+            }
+            continue;
+        }
+        if (unseen.erase(address) != 0) {
+            std::map<std::uint64_t, std::set<std::uint64_t>> cut;
+            const auto bytes = image.Bytes(address, size);
+            ZydisDecodedInstruction instruction;
+            ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
+            for (std::uint64_t offset = 0; offset < bytes.size();) {
+                if (ZYAN_FAILED(ZydisDecoderDecodeFull(&decoder, bytes.data() + offset, static_cast<ZyanUSize>(bytes.size() - offset), &instruction, operands))) break;
+                const std::uint64_t where = address + offset;
+                offset += instruction.length;
+                const auto category = instruction.meta.category;
+                if ((category != ZYDIS_CATEGORY_CALL && category != ZYDIS_CATEGORY_UNCOND_BR && category != ZYDIS_CATEGORY_COND_BR) ||
+                    operands[0].type != ZYDIS_OPERAND_TYPE_IMMEDIATE) continue;
+                std::uint64_t target = 0;
+                if (ZYAN_FAILED(ZydisCalcAbsoluteAddress(&instruction, &operands[0], where, &target)) || ExecutableSegmentEnd(image, target) == 0) continue;
+                const auto* owner = Covering(functions, target);
+                if (owner != nullptr) {
+                    if (category == ZYDIS_CATEGORY_CALL && target != owner->address && mine.contains(owner->address)) cut[owner->address].insert(target);
+                    continue;
+                }
+                if (IsStub(decoder, image.Bytes(target, ZYDIS_MAX_INSTRUCTION_LENGTH))) continue;
+                if (!extend(target)) continue;
+                sources[target] = FunctionSource::Call;
+                mine.insert(target);
+                unseen.insert(target);
+                queue.push_back(target);
+                ++result.targets;
+                if (stats) StatisticsLine(std::format("rx-stats: tail-target address={:#x} bytes={}\n", target, locate(target)->size));
+            }
+            for (const auto& [owner, entries] : cut) {
+                const auto function = locate(owner);
+                if (function == functions.end() || function->address != owner) continue;
+                const std::uint64_t limit = function->address + function->size;
+                function->size = *entries.begin() - owner;
+                for (auto entry = entries.begin(); entry != entries.end(); ++entry) {
+                    char name[32];
+                    std::snprintf(name, sizeof(name), "sub_%llx", static_cast<unsigned long long>(*entry));
+                    const auto above = std::next(entry);
+                    const ImageSymbol piece{name, *entry, (above == entries.end() ? limit : *above) - *entry};
+                    functions.insert(locate(*entry), piece);
+                    sources[*entry] = FunctionSource::Call;
+                    mine.insert(*entry);
+                    unseen.insert(*entry);
+                    queue.push_back(*entry);
+                    ++result.cuts;
+                }
+            }
+            function = locate(address);
+            if (function == functions.end() || function->address != address) continue;
+            size = function->size;
+        }
+        kind = ClassifyTail(image, decoder, functions, sources, *function, end);
+        if (kind != TailKind::Hole || Covering(functions, end) != nullptr) continue;
+        if (!extend(end)) continue;
+        sources[end] = FunctionSource::Tail;
+        mine.insert(end);
+        unseen.insert(end);
+        queue.push_back(end);
+        ++result.tails;
+        if (stats) StatisticsLine(std::format("rx-stats: tail after={:#x} address={:#x} bytes={}\n", address, end, locate(end)->size));
+    }
+    return result;
+}
+
+void CheckTailInvariants(const ElfImage& image, const std::vector<ImageSymbol>& functions, const std::map<std::uint64_t, FunctionSource>& sources, ZydisDecoder& decoder) {
+    std::vector<std::string> examples;
+    std::size_t holes = 0;
+    std::size_t empty = 0;
+    for (const auto& function : functions) {
+        if (function.size == 0) {
+            ++empty;
+            if (examples.size() < 8) examples.push_back(std::format("empty function {} at {:#x}", function.name, function.address));
+            continue;
+        }
+        std::uint64_t end = 0;
+        if (ClassifyTail(image, decoder, functions, sources, function, end) != TailKind::Hole) continue;
+        ++holes;
+        if (examples.size() < 8) examples.push_back(std::format("{} [{:#x}, {:#x}) transfers to {:#x}", function.name, function.address, function.address + function.size, end));
+    }
+    if (holes == 0 && empty == 0) return;
+    std::string text;
+    for (const auto& example : examples) text += "; " + example;
+    throw std::runtime_error(std::format("rx: {} function(s) transfer to code no translated function starts at, {} empty function(s){}", holes, empty, text));
+}
+
 std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<ImageSymbol> functions) {
     const auto started = StatisticsClock();
     const bool stats = StatisticsEnabled();
@@ -3023,7 +3237,10 @@ std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<Im
         functions = std::move(split);
         pending = functions;
     }
+    const auto repair = std::getenv("RX_NO_TAIL_REPAIR") == nullptr ? RepairFunctionTails(image, functions, sources, decoder, stats) : TailRepair{};
     if (stats) {
+        StatisticsLine(std::format("rx-stats: tail-repair removed={} restored={} tails={} call_targets={} cuts={} steps={} elapsed_ms={}\n", repair.removed, repair.restored,
+                                    repair.tails, repair.targets, repair.cuts, repair.steps, StatisticsClock() - started));
         std::map<std::string, std::size_t> bySource;
         for (const auto& function : functions) {
             const auto source = sources.find(function.address);
@@ -3041,6 +3258,7 @@ std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<Im
                                        source == sources.end() ? "piece" : SourceName(source->second)));
         }
     }
+    CheckTailInvariants(image, functions, sources, decoder);
     return functions;
 }
 
