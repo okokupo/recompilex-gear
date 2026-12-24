@@ -3000,7 +3000,7 @@ std::optional<JumpTable> ResolveJumpTable(const std::vector<ScannedInstruction>&
         const auto& instruction = decoded.instruction;
         const auto& operands = decoded.operands;
         const auto category = instruction.meta.category;
-        const bool transfer = category == ZYDIS_CATEGORY_CALL || category == ZYDIS_CATEGORY_COND_BR || category == ZYDIS_CATEGORY_UNCOND_BR || instruction.mnemonic == ZYDIS_MNEMONIC_RET ||
+        const bool transfer = category == ZYDIS_CATEGORY_CALL || category == ZYDIS_CATEGORY_UNCOND_BR || instruction.mnemonic == ZYDIS_MNEMONIC_RET ||
                                instruction.mnemonic == ZYDIS_MNEMONIC_UD2 || instruction.mnemonic == ZYDIS_MNEMONIC_HLT ||
                               instruction.mnemonic == ZYDIS_MNEMONIC_INT3 || instruction.mnemonic == ZYDIS_MNEMONIC_PUSH || instruction.mnemonic == ZYDIS_MNEMONIC_POP;
         if (instruction.operand_count == 0 || operands[0].type != ZYDIS_OPERAND_TYPE_REGISTER || operands[0].reg.value != reg) {
