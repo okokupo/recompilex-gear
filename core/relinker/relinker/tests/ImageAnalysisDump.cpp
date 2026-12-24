@@ -1,3 +1,5 @@
+#include <relinker/analysis/UeBinned3Finder.hpp>
+#include <relinker/analysis/UeReservation.hpp>
 #include <relinker/analysis/X64ImageAnalysis.hpp>
 #include <algorithm>
 #include <charconv>
@@ -155,6 +157,74 @@ int main(int argc, char* argv[]) {
         }
         const int executable = argc > 4 ? (argv[4][0] == 'x' ? 1 : 0) : -1;
         for (const auto offset : image.FindBytes(pattern, executable)) { Hex(offset); std::cout << "\n"; }
+    } else if (command == "binned3") {
+        const auto result = Relinker::Analysis::FindAllocatorChain(image, argc > 3 ? argv[3] : "Binned3");
+        const char* status = result.Status == Relinker::Analysis::ChainStatus::Found ? "found" : result.Status == Relinker::Analysis::ChainStatus::Rejected ? "rejected" : "notfound";
+        std::cout << "status " << status << " step=" << result.Step << " reason=" << result.Reason << "\n";
+        if (!result.Chain) return 0;
+        const auto& chain = *result.Chain;
+        std::cout << "name ";
+        Hex(chain.Name);
+        std::cout << " wide=" << chain.WideName << "\n";
+        std::cout << "getter ";
+        Hex(chain.Getter);
+        std::cout << "\nvtable ";
+        Hex(chain.Vtable);
+        std::cout << " slots=" << chain.SlotCount << " nameslot=" << chain.NameSlot << " nextheader=" << chain.NextTableHeaderZero << " layout=" << Relinker::Analysis::LayoutKey(chain).value_or(999) << "\n";
+        std::cout << "constructor ";
+        Hex(chain.Constructor);
+        std::cout << "\n";
+        for (const auto& call : chain.Calls) {
+            std::cout << "call ";
+            Hex(call.Site);
+            std::cout << " function=";
+            Hex(call.Function.Begin);
+            std::cout << " object=";
+            if (call.Object) Hex(*call.Object);
+            else std::cout << "none";
+            std::cout << "\n";
+        }
+    } else if (command == "reservation" && argc > 3) {
+        const auto chain = Relinker::Analysis::FindAllocatorChain(image, argv[3]);
+        if (!chain.Chain) {
+            std::cout << "status nochain step=" << chain.Step << " reason=" << chain.Reason << "\n";
+            return 0;
+        }
+        const auto result = Relinker::Analysis::FindReservation(image, chain.Chain->Calls);
+        const char* status = result.Status == Relinker::Analysis::ChainStatus::Found ? "found" : result.Status == Relinker::Analysis::ChainStatus::Rejected ? "rejected" : "notfound";
+        std::cout << "status " << status << " step=" << result.Step << " reason=" << result.Reason << "\n";
+        if (result.Found && argc > 4) {
+            if (const auto plan = Relinker::Analysis::PlanReservation(*result.Found, *Parse(argv[4]))) {
+                std::cout << "plan length=";
+                Hex(plan->Length);
+                std::cout << " window=";
+                Hex(plan->Window);
+                std::cout << "\n";
+            } else std::cout << "plan none\n";
+        }
+        if (result.Found) {
+            const auto& reservation = *result.Found;
+            std::cout << "reservation length=";
+            Hex(reservation.Length);
+            std::cout << " operand=";
+            Hex(reservation.LengthOperand);
+            std::cout << " window=";
+            Hex(reservation.Window);
+            std::cout << " base=";
+            Hex(reservation.BaseGlobal);
+            std::cout << " end=";
+            Hex(reservation.EndGlobal);
+            std::cout << " site=";
+            Hex(reservation.CallSite);
+            std::cout << " import=" << reservation.Import << " function=";
+            Hex(reservation.Function.Begin);
+            std::cout << "\n";
+        }
+        for (const auto& site : result.Windows) {
+            std::cout << "window ";
+            Hex(site.Address);
+            std::cout << " code=" << site.InCode << " accepted=" << site.Accepted << " " << site.Reason << "\n";
+        }
     } else {
         std::cerr << "unknown command\n";
         return 2;

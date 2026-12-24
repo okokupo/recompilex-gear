@@ -131,7 +131,7 @@ def rel32(image, position, target):
 
 def build(reserve_call=True, tail_call=False, constructor_pointer=False, duplicate_name=False, getter_in_table=True,
           unrelated_constant=True, reservation=RESERVATION, window=WINDOW, name="Binned3", wide_name=True, second_getter=False,
-          duplicate_slot=False, inline_constructor=False, register_length=False):
+          duplicate_slot=False, inline_constructor=False, register_length=False, late_getter=False, short_vtable=False):
     image = bytearray(0x1C00)
     image[:16] = b"\x7fELF\x02\x01\x01" + bytes(9)
     struct.pack_into("<HHIQQQIHHHHHH", image, 16, 2, 62, 1, START, PHDR, 0, 0, 64, 56, 5, 0, 0, 0)
@@ -152,9 +152,17 @@ def build(reserve_call=True, tail_call=False, constructor_pointer=False, duplica
 
     function(START).emit(b"\xC3")
     getter = function(GETTER)
-    getter.emit(b"\x55\x48\x89\xE5")
-    getter.lea(0, NAME)
-    getter.emit(b"\x5D\xC3")
+    if late_getter:
+        getter.emit(b"\xC3")
+        late = function(SECOND_GETTER)
+        late.emit(b"\x55\x48\x89\xE5" + b"\x90" * 61)
+        late.lea(0, NAME)
+        late.emit(b"\x5D\xC3")
+        late.resolve()
+    else:
+        getter.emit(b"\x55\x48\x89\xE5")
+        getter.lea(0, NAME)
+        getter.emit(b"\x5D\xC3")
     function(DESTRUCTOR).emit(b"\xC3")
     function(DELETING_DESTRUCTOR).emit(b"\xC3")
     function(EMPTY).emit(b"\xC3")
@@ -228,6 +236,9 @@ def build(reserve_call=True, tail_call=False, constructor_pointer=False, duplica
     struct.pack_into("<QQ", image, to_file(VTABLE_HEADER), 0, 0)
     slots = [DESTRUCTOR, DELETING_DESTRUCTOR] + [EMPTY] * 4 + [MALLOC, MALLOC, MALLOC, MALLOC, MALLOC, MALLOC, MALLOC]
     slots += [EMPTY] * 7 + [TRUE_STUB, TRUE_STUB, GETTER if getter_in_table else EMPTY, EMPTY, EMPTY, EMPTY]
+    if short_vtable:
+        slots[VTABLE_SLOTS - 2] = 0
+        slots[VTABLE_SLOTS - 1] = 0
     assert len(slots) == VTABLE_SLOTS
     for index, target in enumerate(slots):
         struct.pack_into("<Q", image, to_file(VTABLE + 8 * index), target)
