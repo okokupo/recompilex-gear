@@ -147,6 +147,10 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     target_link_libraries(rx_guest_pointer_thunk_test PRIVATE rx_runtime Threads::Threads ${CMAKE_DL_LIBS})
     target_compile_features(rx_guest_pointer_thunk_test PRIVATE cxx_std_20)
     add_test(NAME rx_guest_pointer_thunk COMMAND rx_guest_pointer_thunk_test)
+    add_executable(rx_host_entry_trampoline_test tests/HostEntryTrampoline.cpp)
+    target_link_libraries(rx_host_entry_trampoline_test PRIVATE rx_runtime Threads::Threads ${CMAKE_DL_LIBS})
+    target_compile_features(rx_host_entry_trampoline_test PRIVATE cxx_std_20)
+    add_test(NAME rx_host_entry_trampoline COMMAND rx_host_entry_trampoline_test)
     add_library(rx_image_pointer_thunk_image MODULE tests/ImageDataPointerThunkImage.cpp)
     add_executable(rx_image_data_pointer_thunk_test tests/ImageDataPointerThunk.cpp)
     target_link_libraries(rx_image_data_pointer_thunk_test PRIVATE rx_runtime Threads::Threads ${CMAKE_DL_LIBS})
@@ -220,6 +224,10 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR MATCHES
         HOST BridgeHost.cpp
         OPTIONS -O2
         CASES rx_bridge_integers rx_bridge_floats rx_bridge_structs rx_bridge_sort:bytes rx_bridge_callbacks rx_bridge_pointers rx_bridge_variadic rx_bridge_forward)
+    rx_differential_test(host_indirect_call HostFunctionIndirectCall.c
+        HOST HostFunctionIndirectCallHost.cpp
+        OPTIONS -O2
+        CASES rx_host_entry_trampoline rx_host_indirect_call rx_host_tail_caller)
     rx_differential_test(sse4a Sse4a.c
         OPTIONS -O2
         CASES rx_sse4a=rx_sse4a_reference)
