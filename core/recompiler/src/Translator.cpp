@@ -2002,6 +2002,17 @@ bool SeedEntries() {
     return std::getenv("RX_SEED_ENTRIES") != nullptr;
 }
 
+bool HasRelativeRelocations(const ElfImage& image) {
+    const auto [table, bytes] = image.Relocations();
+    const auto entries = image.Bytes(table, bytes);
+    for (std::size_t offset = 0; offset + 24 <= entries.size(); offset += 24) {
+        std::uint64_t info = 0;
+        std::memcpy(&info, entries.data() + offset + 8, 8);
+        if (info == 8) return true;
+    }
+    return false;
+}
+
 bool HasPrologue(const ElfImage& image, const std::vector<std::vector<std::uint8_t>>& patterns, std::uint64_t address) {
     for (const auto& pattern : patterns) {
         const auto bytes = image.Bytes(address, pattern.size());
@@ -2358,7 +2369,7 @@ std::size_t SeedFunctions(const ElfImage& image, std::vector<ImageSymbol>& funct
         }
         if (!starts.contains(value)) candidates.emplace(value, std::string_view(kind) == "address" ? FunctionSource::Entry : FunctionSource::Pointer);
     };
-    if (SeedPointers()) {
+    if (SeedPointers() && !HasRelativeRelocations(image)) {
         for (const auto& segment : image.Segments()) {
             if (segment.executable) continue;
             const auto bytes = image.Bytes(segment.address, segment.size);
