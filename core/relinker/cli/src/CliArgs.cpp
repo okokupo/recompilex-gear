@@ -50,6 +50,12 @@ const char* Usage() {
            "  --no-patches                   Do not apply patches or discover relinker-patches.toml.\n"
            "  --verify-patches <file>        Check a patch file against <path> without writing anything.\n"
            "  --verify-output                With --verify-patches, treat <path> as converted output.\n"
+           "  --engine-patches               Replace the Unreal Engine allocator and shrink its virtual reservation (off by default).\n"
+           "                                ELF output only; conflicts with --windows and --macos.\n"
+           "  --no-engine-patches            Leave the engine allocator and its reservation as they are.\n"
+           "  --ue-reserve-cap-gib <gib>     Virtual reservation the engine allocator may keep, in GiB (default: 8).\n"
+           "                                Requires --engine-patches.\n"
+           "  --engine-patches-only          Apply only the engine patches; do not read a patch file.\n"
            "\n"
            "Imports:\n"
            "  --trace-imports                Pass each function import through the libc.prx call tracer.\n"
@@ -82,6 +88,7 @@ constexpr std::string_view kVerifyRejectedOptions[] = {
     "--to-intel", "--to-rosetta", "--to-avx", "--frame-red-zone", "--skip-syscall-check", "--trap-sdk-syscall-stubs", "--function-symbol-roots", "unused-filter=",
     "--rosetta-report-host-features",
     "--rpath", "--registry", "--omit-unavailable-dependencies", "--executable-module", "--lazy-binding", "--autorun", "--patches", "--no-patches",
+    "--engine-patches", "--no-engine-patches", "--ue-reserve-cap-gib", "--engine-patches-only",
 };
 
 constexpr std::string_view kModuleDiscoveryOptions[] = {"--sce-module-path", "--module-dir", "--exclude-sce-module", "--skip-sce-module"};
@@ -111,6 +118,8 @@ Args ParseArgs(int argc, char* argv[]) {
     bool runPathSpecified = false;
     bool sceModulePathSpecified = false;
     bool optionsEnded = false;
+    bool enginePatchesSpecified = false;
+    bool capGiven = false;
     std::vector<std::string> givenOptions;
     const auto addPositional = [&](const std::string& path) {
         if (path.empty()) throw std::runtime_error("input and output paths must be nonempty");
@@ -203,6 +212,25 @@ Args ParseArgs(int argc, char* argv[]) {
             args.patchesPath = argv[++i];
         } else if (arg == "--no-patches") {
             args.noPatches = true;
+        } else if (arg == "--engine-patches") {
+            if (enginePatchesSpecified) throw std::runtime_error("--engine-patches cannot be repeated");
+            args.enginePatches = true;
+            enginePatchesSpecified = true;
+        } else if (arg == "--no-engine-patches") {
+            args.enginePatches = false;
+        } else if (arg == "--engine-patches-only") {
+            args.enginePatchesOnly = true;
+            args.enginePatches = true;
+        } else if (arg == "--ue-reserve-cap-gib") {
+            if (i + 1 >= argc || std::string(argv[i + 1]).empty() || std::string(argv[i + 1]).starts_with("--"))
+                throw std::runtime_error("--ue-reserve-cap-gib requires a number of GiB");
+            std::uint64_t gib = 0;
+            const std::string_view value = argv[++i];
+            const auto parsed = std::from_chars(value.data(), value.data() + value.size(), gib);
+            if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || gib == 0 || gib > 65536)
+                throw std::runtime_error("--ue-reserve-cap-gib requires a whole number of GiB from 1 through 65536");
+            args.ueReserveCapGib = gib;
+            capGiven = true;
         } else if (arg == "--verify-patches") {
             if (!args.verifyPatchesPath.empty()) throw std::runtime_error("--verify-patches cannot be repeated");
             if (i + 1 >= argc || std::string(argv[i + 1]).empty() || std::string(argv[i + 1]).starts_with("--")) throw std::runtime_error("--verify-patches requires a file");
@@ -248,6 +276,11 @@ Args ParseArgs(int argc, char* argv[]) {
         throw std::runtime_error(args.dryRunJson ? "--dry-run-json conflicts with --autorun" : "--dry-run conflicts with --autorun");
     if (args.verifyOutput && !verifying) throw std::runtime_error("--verify-output requires --verify-patches");
     if (!args.patchesPath.empty() && args.noPatches) throw std::runtime_error("--patches conflicts with --no-patches");
+    if (!args.patchesPath.empty() && args.enginePatchesOnly) throw std::runtime_error("--patches conflicts with --engine-patches-only");
+    if (args.noPatches && args.enginePatchesOnly) throw std::runtime_error("--no-patches conflicts with --engine-patches-only");
+    if (!args.enginePatches && args.enginePatchesOnly) throw std::runtime_error("--engine-patches-only conflicts with --no-engine-patches");
+    if (!args.enginePatches && capGiven) throw std::runtime_error("--ue-reserve-cap-gib requires --engine-patches");
+    if (args.enginePatches && (args.toWindows || args.toMacos)) throw std::runtime_error("--engine-patches conflicts with --windows and --macos: the trampoline is written for the ELF executable");
     if (verifying) {
         for (const auto& option : givenOptions) {
             if (IsOneOf(option, kVerifyRejectedOptions))

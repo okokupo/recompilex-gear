@@ -443,6 +443,8 @@ def build_parser():
     parser.add_argument("--compile-o0-labels-above", type=int, default=DEFAULT_LABELS, metavar="CASES", help=f"compile translation units holding a function with more than CASES case labels at -O0 (default: {DEFAULT_LABELS}, off; pass a threshold such as 1679 for a game whose largest functions do not finish at their level)")
     parser.add_argument("--compile-budget-mb", type=int, default=512, metavar="MiB", help="memory one compile job may take; jobs = min(--jobs, cpus, available memory / budget) (default: 512; 0 applies no memory limit)")
     parser.add_argument("--compile-timeout", type=float, default=0, metavar="SECONDS", help="kill a compile job that runs longer than SECONDS and count it as a failure (default: 0, no limit)")
+    parser.add_argument("--no-engine-patches", action="store_true", help="leave an Unreal Engine allocator and its virtual reservation as the title ships them, instead of the relinker replacing the allocator (the default, which passes --engine-patches to the relinker)")
+    parser.add_argument("--ue-reserve-cap-gib", type=int, default=8, metavar="GIB", help="virtual reservation an Unreal Engine allocator may keep, in GiB, passed to the relinker (default: 8)")
     return parser
 
 
@@ -471,7 +473,9 @@ def main():
     log("relinking")
     app = work / "app.elf"
     shutil.rmtree(work / "app0", ignore_errors=True)
-    run([relinker, "--no-patches", source / "eboot.elf", app])
+    run([relinker, "--no-engine-patches" if args.no_engine_patches else "--engine-patches",
+         *(["--ue-reserve-cap-gib", str(args.ue_reserve_cap_gib)] if args.ue_reserve_cap_gib != 8 else []),
+         source / "eboot.elf", app])
 
     log("recompiling x86-64 to C++")
     parts = args.parts or max(32, args.jobs * 4)
