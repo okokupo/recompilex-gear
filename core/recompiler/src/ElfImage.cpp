@@ -309,7 +309,18 @@ ElfImage ElfImage::Load(const std::filesystem::path& path) {
             image.functions_.push_back({ReadString(file, strings.offset + symbol.name), symbol.value, symbol.size});
         }
     }
-    if (image.functions_.empty() && unwindHeader) image.functions_ = image.UnwindFunctions(*unwindHeader);
+    if (unwindHeader) {
+        if (image.functions_.empty()) {
+            image.functions_ = image.UnwindFunctions(*unwindHeader);
+            image.unwind_ = image.functions_;
+        } else {
+            try {
+                image.unwind_ = image.UnwindFunctions(*unwindHeader);
+            } catch (const std::exception&) {
+                image.unwind_.clear();
+            }
+        }
+    }
     std::sort(image.functions_.begin(), image.functions_.end(), [](const ImageSymbol& left, const ImageSymbol& right) { return left.address < right.address; });
     image.functions_.erase(std::unique(image.functions_.begin(), image.functions_.end(),
         [](const ImageSymbol& left, const ImageSymbol& right) { return left.address == right.address; }), image.functions_.end());

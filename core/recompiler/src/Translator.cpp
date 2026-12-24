@@ -163,6 +163,8 @@ public:
             if (usedUpper_ & (1u << index)) out_ << std::format("    rx::V128 h{0} = rx::ContextUpper(ctx, {0});\n", index);
         }
         out_ << "    rx::Flags flags;\n";
+        out_ << "    flags.cf = (ctx->rflags & 0x1) != 0; flags.pf = (ctx->rflags & 0x4) != 0; flags.af = (ctx->rflags & 0x10) != 0; flags.zf = (ctx->rflags & 0x40) != 0; "
+                "flags.sf = (ctx->rflags & 0x80) != 0; flags.of = (ctx->rflags & 0x800) != 0;\n";
         out_ << "    static_cast<void>(flags);\n";
         const bool indirect = std::any_of(instructions_.begin(), instructions_.end(), [](const Decoded& decoded) {
             return decoded.instruction.mnemonic == ZYDIS_MNEMONIC_JMP && decoded.Op(0).type != ZYDIS_OPERAND_TYPE_IMMEDIATE;
@@ -273,6 +275,7 @@ private:
             if (writtenVector_ & (1u << index)) text += std::format("rx::SetContextVector(ctx, {0}, v{0}); ", index);
             if (writtenUpper_ & (1u << index)) text += std::format("rx::SetContextUpper(ctx, {0}, h{0}); ", index);
         }
+        text += "ctx->rflags = (ctx->rflags & ~0x8D5ull) | (flags.cf ? 0x1ull : 0) | (flags.pf ? 0x4ull : 0) | (flags.af ? 0x10ull : 0) | (flags.zf ? 0x40ull : 0) | (flags.sf ? 0x80ull : 0) | (flags.of ? 0x800ull : 0); ";
         return text;
     }
 
@@ -1977,7 +1980,7 @@ char statisticsTables[2][StatisticsTableBytes];
 volatile std::sig_atomic_t statisticsLengths[2] = {0, 0};
 volatile std::sig_atomic_t statisticsCurrent = 0;
 
-enum class FunctionSource { Table, Call, Pointer, Prologue, Entry, Piece, Tail };
+enum class FunctionSource { Table, Call, Pointer, Prologue, Entry, Piece, Tail, Gap };
 
 const char* SourceName(FunctionSource source) {
     switch (source) {
@@ -1987,6 +1990,7 @@ const char* SourceName(FunctionSource source) {
     case FunctionSource::Prologue: return "prologue";
     case FunctionSource::Entry: return "code-address";
     case FunctionSource::Tail: return "tail";
+    case FunctionSource::Gap: return "gap";
     default: return "piece";
     }
 }
@@ -2919,7 +2923,7 @@ bool TailTransfer(const ElfImage& image, ZydisDecoder& decoder, const ImageSymbo
 enum class TailKind { None, Function, Padding, Undecodable, SegmentEnd, Conflict, Hole };
 
 bool IsSeedKind(FunctionSource source) {
-    return source == FunctionSource::Pointer || source == FunctionSource::Prologue || source == FunctionSource::Entry || source == FunctionSource::Tail;
+    return source == FunctionSource::Pointer || source == FunctionSource::Prologue || source == FunctionSource::Entry || source == FunctionSource::Tail || source == FunctionSource::Gap;
 }
 
 TailKind ClassifyTail(const ElfImage& image, ZydisDecoder& decoder, const std::vector<ImageSymbol>& functions, const std::map<std::uint64_t, FunctionSource>& sources,
@@ -2944,6 +2948,232 @@ TailKind ClassifyTail(const ElfImage& image, ZydisDecoder& decoder, const std::v
     return TailKind::Hole;
 }
 
+struct ScannedInstruction {
+    ZydisDecodedInstruction instruction;
+    ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
+    std::uint64_t address = 0;
+    std::uint64_t Next() const { return address + instruction.length; }
+};
+
+std::vector<ScannedInstruction> ScanRange(const ElfImage& image, ZydisDecoder& decoder, std::uint64_t begin, std::uint64_t end) {
+    std::vector<ScannedInstruction> instructions;
+    const auto bytes = image.Bytes(begin, end - begin);
+    for (std::uint64_t offset = 0; offset < bytes.size();) {
+        ScannedInstruction decoded;
+        decoded.address = begin + offset;
+        if (ZYAN_FAILED(ZydisDecoderDecodeFull(&decoder, bytes.data() + offset, static_cast<ZyanUSize>(bytes.size() - offset), &decoded.instruction, decoded.operands)) ||
+            decoded.instruction.length == 0) break;
+        offset += decoded.instruction.length;
+        instructions.push_back(decoded);
+    }
+    return instructions;
+}
+
+std::int64_t ImmediateValue(const ZydisDecodedOperand& operand) {
+    return operand.imm.is_signed ? static_cast<std::int64_t>(operand.imm.value.s) : static_cast<std::int64_t>(operand.imm.value.u);
+}
+
+bool RangeGuard(const ZydisDecodedInstruction& instruction) {
+    switch (instruction.mnemonic) {
+    case ZYDIS_MNEMONIC_JNBE:
+    case ZYDIS_MNEMONIC_JNB:
+    case ZYDIS_MNEMONIC_JB:
+    case ZYDIS_MNEMONIC_JBE:
+    case ZYDIS_MNEMONIC_JNLE:
+    case ZYDIS_MNEMONIC_JNL:
+    case ZYDIS_MNEMONIC_JL:
+    case ZYDIS_MNEMONIC_JLE: return true;
+    default: return false;
+    }
+}
+
+struct JumpTable {
+    std::uint64_t base = 0;
+    std::size_t bound = 0;
+};
+
+std::optional<JumpTable> ResolveJumpTable(const std::vector<ScannedInstruction>& instructions, std::size_t site) {
+    ZydisRegister reg = instructions[site].operands[0].reg.value;
+    std::int64_t extra = 0;
+    for (std::size_t index = site; index-- > (site > 79 ? site - 79 : 0);) {
+        const auto& decoded = instructions[index];
+        const auto& instruction = decoded.instruction;
+        const auto& operands = decoded.operands;
+        const auto category = instruction.meta.category;
+        const bool transfer = category == ZYDIS_CATEGORY_CALL || category == ZYDIS_CATEGORY_COND_BR || category == ZYDIS_CATEGORY_UNCOND_BR || instruction.mnemonic == ZYDIS_MNEMONIC_RET ||
+                               instruction.mnemonic == ZYDIS_MNEMONIC_UD2 || instruction.mnemonic == ZYDIS_MNEMONIC_HLT ||
+                              instruction.mnemonic == ZYDIS_MNEMONIC_INT3 || instruction.mnemonic == ZYDIS_MNEMONIC_PUSH || instruction.mnemonic == ZYDIS_MNEMONIC_POP;
+        if (instruction.operand_count == 0 || operands[0].type != ZYDIS_OPERAND_TYPE_REGISTER || operands[0].reg.value != reg) {
+            if (transfer) return std::nullopt;
+            continue;
+        }
+        const bool move = instruction.mnemonic == ZYDIS_MNEMONIC_MOV || instruction.mnemonic == ZYDIS_MNEMONIC_MOVSXD || instruction.mnemonic == ZYDIS_MNEMONIC_MOVSX ||
+                          instruction.mnemonic == ZYDIS_MNEMONIC_MOVZX;
+        if (instruction.mnemonic == ZYDIS_MNEMONIC_LEA && instruction.operand_count >= 2 && operands[1].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+            operands[1].mem.base == ZYDIS_REGISTER_RIP && operands[1].mem.index == ZYDIS_REGISTER_NONE) {
+            return JumpTable{decoded.Next() + static_cast<std::uint64_t>(operands[1].mem.disp.value) + static_cast<std::uint64_t>(extra), 0};
+        }
+        if ((instruction.mnemonic == ZYDIS_MNEMONIC_ADD || instruction.mnemonic == ZYDIS_MNEMONIC_SUB) && instruction.operand_count >= 2 && operands[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+            extra += instruction.mnemonic == ZYDIS_MNEMONIC_ADD ? ImmediateValue(operands[1]) : -ImmediateValue(operands[1]);
+            continue;
+        }
+        if (instruction.mnemonic == ZYDIS_MNEMONIC_ADD && instruction.operand_count >= 2 && operands[1].type == ZYDIS_OPERAND_TYPE_REGISTER) {
+            reg = operands[1].reg.value;
+            continue;
+        }
+        if (move && instruction.operand_count >= 2) {
+            const auto& source = operands[1];
+            if (source.type == ZYDIS_OPERAND_TYPE_REGISTER) {
+                reg = source.reg.value;
+                continue;
+            }
+            if (source.type == ZYDIS_OPERAND_TYPE_MEMORY && source.mem.base != ZYDIS_REGISTER_RIP) {
+                if (source.mem.base == ZYDIS_REGISTER_NONE) return JumpTable{static_cast<std::uint64_t>(source.mem.disp.value) + static_cast<std::uint64_t>(extra), 0};
+                reg = source.mem.base;
+                extra += source.mem.disp.value;
+                continue;
+            }
+            return std::nullopt;
+        }
+        if ((operands[0].actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) != 0) return std::nullopt;
+        if (transfer) return std::nullopt;
+    }
+    return std::nullopt;
+}
+
+std::size_t JumpTableBound(const std::vector<ScannedInstruction>& instructions, std::size_t site) {
+    unsigned conditional = 0;
+    bool range = false;
+    for (std::size_t index = site; index-- > (site > 15 ? site - 15 : 0);) {
+        const auto& decoded = instructions[index];
+        const auto& instruction = decoded.instruction;
+        if (instruction.mnemonic == ZYDIS_MNEMONIC_CMP && instruction.operand_count >= 2 && decoded.operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+            decoded.operands[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+            const auto value = ImmediateValue(decoded.operands[1]);
+            return range && value >= 0 && value < 65536 ? static_cast<std::size_t>(value) + 1 : 0;
+        }
+        if (RangeGuard(instruction)) range = true;
+        const auto category = instruction.meta.category;
+        if (category == ZYDIS_CATEGORY_CALL || category == ZYDIS_CATEGORY_UNCOND_BR || instruction.mnemonic == ZYDIS_MNEMONIC_RET || 
+            instruction.mnemonic == ZYDIS_MNEMONIC_UD2 || instruction.mnemonic == ZYDIS_MNEMONIC_HLT || instruction.mnemonic == ZYDIS_MNEMONIC_INT3) return 0;
+        if (category == ZYDIS_CATEGORY_COND_BR && ++conditional >= 2) return 0;
+    }
+    return 0;
+}
+
+std::vector<std::uint64_t> JumpTableEntries(const ElfImage& image, const std::vector<ScannedInstruction>& instructions, std::size_t site, const std::vector<std::uint64_t>& labels,
+                                            const std::vector<ImageSymbol>& functions) {
+    const auto table = ResolveJumpTable(instructions, site);
+    if (!table) return {};
+    const std::size_t bound = JumpTableBound(instructions, site);
+    const auto entry = [&](std::uint64_t address) {
+        const auto* owner = Covering(functions, address);
+        return owner != nullptr && owner->address == address;
+    };
+    std::vector<std::uint64_t> entries;
+    for (const bool self : {false, true}) {
+        for (std::size_t index = 0; index < (bound != 0 && !self ? std::min<std::size_t>(bound, 65536) : 65536); ++index) {
+            std::int32_t raw = 0;
+            const auto bytes = image.Bytes(table->base + 4 * index, 4);
+            if (bytes.size() < 4) break;
+            std::memcpy(&raw, bytes.data(), 4);
+            const std::uint64_t target = table->base + (self ? 4 * index : 0) + static_cast<std::uint64_t>(static_cast<std::int64_t>(raw));
+            if (std::abs(static_cast<std::int64_t>(raw)) > 0x4000000 || ExecutableSegmentEnd(image, target) == 0) break;
+            if (bound == 0 && !self && !std::binary_search(labels.begin(), labels.end(), target) && !entry(target)) break;
+            entries.push_back(target);
+        }
+        if (!entries.empty() || bound != 0) break;
+    }
+    return entries;
+}
+
+struct GapCoverage {
+    std::size_t functions = 0;
+    std::size_t padding = 0;
+    std::size_t undecodable = 0;
+    std::size_t data = 0;
+    std::uint64_t head = 0;
+    std::uint64_t bytes = 0;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> added;
+    std::vector<std::uint64_t> bad;
+};
+
+bool PaddingInstruction(const ZydisDecodedInstruction& instruction) {
+    return instruction.mnemonic == ZYDIS_MNEMONIC_INT3 || instruction.mnemonic == ZYDIS_MNEMONIC_NOP;
+}
+
+GapCoverage ExamineGaps(const ElfImage& image, ZydisDecoder& decoder, const std::vector<ImageSymbol>& functions) {
+    GapCoverage result;
+    const auto byAddress = [](const ImageSymbol& symbol, std::uint64_t value) { return symbol.address < value; };
+    const auto startsAt = [&](std::uint64_t address) {
+        const auto found = std::lower_bound(functions.begin(), functions.end(), address, byAddress);
+        return found != functions.end() && found->address == address;
+    };
+    for (const auto& segment : image.Segments()) {
+        if (!segment.executable) continue;
+        const std::uint64_t limit = segment.address + segment.size;
+        auto function = std::lower_bound(functions.begin(), functions.end(), segment.address, byAddress);
+        if (function == functions.end() || function->address >= limit) continue;
+        result.head = function->address - segment.address;
+        std::uint64_t cursor = function->address;
+        const auto examine = [&](std::uint64_t begin, std::uint64_t end) {
+            const auto bytes = image.Bytes(begin, end - begin);
+            if (bytes.empty() || bytes.size() != end - begin) return;
+            std::uint64_t offset = 0;
+            const auto separator = [&](std::uint64_t at) { return at < bytes.size() && (bytes[at] == 0xCC || bytes[at] == 0x00); };
+            while (offset < bytes.size()) {
+                if (separator(offset)) {
+                    while (separator(offset)) ++offset;
+                    ++result.padding;
+                    continue;
+                }
+                const std::uint64_t start = begin + offset;
+                std::vector<ScannedInstruction> decoded;
+                for (;;) {
+                    ScannedInstruction item;
+                    item.address = begin + offset;
+                    if (ZYAN_FAILED(ZydisDecoderDecodeFull(&decoder, bytes.data() + offset, static_cast<ZyanUSize>(bytes.size() - offset), &item.instruction, item.operands)) ||
+                        item.instruction.length == 0) break;
+                    offset += item.instruction.length;
+                    decoded.push_back(item);
+                    if (offset >= bytes.size() || separator(offset)) break;
+                }
+                if (decoded.empty()) {
+                    ++result.undecodable;
+                    result.bad.push_back(start);
+                    return;
+                }
+                const std::uint64_t decodedEnd = offset;
+                while (!decoded.empty() && PaddingInstruction(decoded.back().instruction)) {
+                    offset -= decoded.back().instruction.length;
+                    decoded.pop_back();
+                }
+                if (decoded.empty()) {
+                    ++result.padding;
+                    offset = decodedEnd;
+                    continue;
+                }
+                const std::uint64_t stop = begin + offset;
+                if (!IsTailTerminator(decoded.back().instruction) && !startsAt(stop)) {
+                    ++result.data;
+                    result.bad.push_back(start);
+                    offset = decodedEnd;
+                    continue;
+                }
+                ++result.functions;
+                result.bytes += stop - start;
+                result.added.emplace_back(start, stop);
+            }
+        };
+        for (; function != functions.end() && function->address < limit; ++function) {
+            if (function->address > cursor) examine(cursor, function->address);
+            cursor = std::max(cursor, function->address + std::max<std::uint64_t>(function->size, 1));
+        }
+        if (cursor < limit) examine(cursor, limit);
+    }
+    return result;
+}
+
 struct TailRepair {
     std::size_t removed = 0;
     std::size_t restored = 0;
@@ -2951,6 +3181,11 @@ struct TailRepair {
     std::size_t targets = 0;
     std::size_t cuts = 0;
     std::size_t steps = 0;
+    std::size_t gaps = 0;
+    std::size_t padding = 0;
+    std::size_t undecodable = 0;
+    std::size_t tables = 0;
+    std::size_t entries = 0;
 };
 
 TailRepair RepairFunctionTails(const ElfImage& image, std::vector<ImageSymbol>& functions, std::map<std::uint64_t, FunctionSource>& sources, ZydisDecoder& decoder, bool stats) {
@@ -3003,6 +3238,24 @@ TailRepair RepairFunctionTails(const ElfImage& image, std::vector<ImageSymbol>& 
         queue.push_back(function.address);
         swept.insert(function.address);
     }
+    if (SeedPointers() && SeedPrologues() && SeedEntries()) {
+        const auto gaps = ExamineGaps(image, decoder, functions);
+        result.padding = gaps.padding;
+        result.undecodable = gaps.undecodable + gaps.data;
+        for (const auto& [start, end] : gaps.added) {
+            char name[32];
+            std::snprintf(name, sizeof(name), "sub_%llx", static_cast<unsigned long long>(start));
+            const auto next = locate(start);
+            const ImageSymbol body{name, start, end - start};
+            functions.insert(next, body);
+            sources[start] = FunctionSource::Gap;
+            mine.insert(start);
+            unseen.insert(start);
+            queue.push_back(start);
+            ++result.gaps;
+            if (stats) StatisticsLine(std::format("rx-stats: tail-gap address={:#x} bytes={}\n", start, end - start));
+        }
+    }
     const std::size_t budget = functions.size() + (std::size_t{1} << 20);
     for (; !queue.empty() && result.steps < budget; ++result.steps) {
         const std::uint64_t address = queue.back();
@@ -3023,6 +3276,8 @@ TailRepair RepairFunctionTails(const ElfImage& image, std::vector<ImageSymbol>& 
         }
         if (unseen.erase(address) != 0 || swept.erase(address) != 0) {
             std::map<std::uint64_t, std::set<std::uint64_t>> cut;
+            std::vector<std::uint64_t> targets;
+            std::size_t indirect = 0;
             const auto bytes = image.Bytes(address, size);
             ZydisDecodedInstruction instruction;
             ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
@@ -3030,11 +3285,25 @@ TailRepair RepairFunctionTails(const ElfImage& image, std::vector<ImageSymbol>& 
                 if (ZYAN_FAILED(ZydisDecoderDecodeFull(&decoder, bytes.data() + offset, static_cast<ZyanUSize>(bytes.size() - offset), &instruction, operands))) break;
                 const std::uint64_t where = address + offset;
                 offset += instruction.length;
-                const auto category = instruction.meta.category;
-                if ((category != ZYDIS_CATEGORY_CALL && category != ZYDIS_CATEGORY_UNCOND_BR && category != ZYDIS_CATEGORY_COND_BR) ||
-                    operands[0].type != ZYDIS_OPERAND_TYPE_IMMEDIATE) continue;
+                if (instruction.mnemonic == ZYDIS_MNEMONIC_JMP && operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER) ++indirect;
                 std::uint64_t target = 0;
-                if (ZYAN_FAILED(ZydisCalcAbsoluteAddress(&instruction, &operands[0], where, &target)) || ExecutableSegmentEnd(image, target) == 0) continue;
+                if (!DirectTarget(instruction, operands[0], where, target) || ExecutableSegmentEnd(image, target) == 0) continue;
+                targets.push_back(target);
+            }
+            if (indirect != 0) {
+                const auto decoded = ScanRange(image, decoder, address, address + size);
+                std::vector<std::uint64_t> labels;
+                for (const auto& item : decoded) labels.push_back(item.address);
+                for (std::size_t index = 0; index < decoded.size(); ++index) {
+                    if (decoded[index].instruction.mnemonic != ZYDIS_MNEMONIC_JMP || decoded[index].operands[0].type != ZYDIS_OPERAND_TYPE_REGISTER) continue;
+                    const auto entries = JumpTableEntries(image, decoded, index, labels, functions);
+                    if (entries.empty()) continue;
+                    ++result.tables;
+                    result.entries += entries.size();
+                    targets.insert(targets.end(), entries.begin(), entries.end());
+                }
+            }
+            for (const auto target : targets) {
                 const auto* owner = Covering(functions, target);
                 if (owner != nullptr) {
                     if (owner->address != address && !IsImportThunk(image, decoder, target) && InteriorTarget(image, decoder, *owner, target)) cut[owner->address].insert(target);
@@ -3125,6 +3394,184 @@ void CheckTailInvariants(const ElfImage& image, const std::vector<ImageSymbol>& 
     for (const auto& example : examples) text += "; " + example;
     throw std::runtime_error(std::format("rx: {} function(s) transfer to code no translated function starts at, {} transfer(s) into the body of another function, {} empty function(s){}", holes, inside,
                                         empty, text));
+}
+
+void CheckStaticTargets(const ElfImage& image, const std::vector<ImageSymbol>& functions, ZydisDecoder& decoder, bool stats) {
+    enum class Kind { Label, Entry, Exempt, Inside, Misaligned, Uncovered };
+    struct Counts {
+        std::size_t plt = 0;
+        std::size_t padding = 0;
+        std::size_t undecodable = 0;
+        std::size_t outside = 0;
+        std::size_t relative = 0;
+        std::size_t relativeBad = 0;
+        std::size_t unwind = 0;
+        std::size_t unwindBad = 0;
+        std::size_t tables = 0;
+        std::size_t entries = 0;
+        std::size_t rawPointers = 0;
+        std::size_t rawBad = 0;
+        std::size_t data = 0;
+        std::size_t partial = 0;
+        std::size_t gapBytes = 0;
+        std::array<std::size_t, 3> direct{};
+        std::array<std::size_t, 3> table{};
+    } counts;
+    std::vector<std::string> examples;
+    const auto note = [&](const std::string& text) {
+        if (examples.size() < 8) examples.push_back(text);
+    };
+    const auto isEntry = [&](std::uint64_t address) {
+        const auto* owner = Covering(functions, address);
+        return owner != nullptr && owner->address == address;
+    };
+    const auto inert = [&](std::uint64_t target) {
+        if (ExecutableSegmentEnd(image, target) == 0) {
+            ++counts.outside;
+            return true;
+        }
+        const auto bytes = image.Bytes(target, ZYDIS_MAX_INSTRUCTION_LENGTH);
+        if (bytes.empty()) {
+            ++counts.outside;
+            return true;
+        }
+        if (IsPadding(bytes[0])) {
+            ++counts.padding;
+            return true;
+        }
+        ZydisDecodedInstruction instruction;
+        ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
+        if (ZYAN_FAILED(ZydisDecoderDecodeFull(&decoder, bytes.data(), static_cast<ZyanUSize>(bytes.size()), &instruction, operands))) {
+            ++counts.undecodable;
+            return true;
+        }
+        return false;
+    };
+    const auto kind = [&](const std::vector<std::uint64_t>& labels, std::uint64_t target) {
+        if (std::binary_search(labels.begin(), labels.end(), target)) return Kind::Label;
+        const auto* owner = Covering(functions, target);
+        if (owner != nullptr) {
+            if (owner->address == target) return Kind::Entry;
+            if (IsImportThunk(image, decoder, target)) {
+                ++counts.plt;
+                return Kind::Exempt;
+            }
+            if (InteriorTarget(image, decoder, *owner, target)) return Kind::Inside;
+            return Kind::Misaligned;
+        }
+        if (inert(target)) return Kind::Exempt;
+        if (!SeedPointers() || !SeedPrologues() || !SeedEntries()) {
+            ++counts.partial;
+            return Kind::Exempt;
+        }
+        return Kind::Uncovered;
+    };
+    const auto record = [&](std::array<std::size_t, 3>& tally, Kind state, std::uint64_t where, std::uint64_t target, const char* how) {
+        if (state == Kind::Inside) {
+            ++tally[0];
+            note(std::format("a {} at {:#x} transfers to {:#x} inside another function", how, where, target));
+        } else if (state == Kind::Misaligned) {
+            ++tally[1];
+            note(std::format("a {} at {:#x} transfers to {:#x}, which is not an instruction start", how, where, target));
+        } else if (state == Kind::Uncovered) {
+            ++tally[2];
+            note(std::format("a {} at {:#x} transfers to {:#x}, where no translated function starts", how, where, target));
+        }
+    };
+    for (const auto& function : functions) {
+        if (function.size == 0) continue;
+        const auto decoded = ScanRange(image, decoder, function.address, function.address + function.size);
+        std::vector<std::uint64_t> labels;
+        labels.reserve(decoded.size());
+        for (const auto& item : decoded) labels.push_back(item.address);
+        for (std::size_t index = 0; index < decoded.size(); ++index) {
+            const auto& item = decoded[index];
+            std::uint64_t target = 0;
+            if (DirectTarget(item.instruction, item.operands[0], item.address, target) && ExecutableSegmentEnd(image, target) != 0) record(counts.direct, kind(labels, target), item.address, target, "transfer");
+            if (item.instruction.mnemonic != ZYDIS_MNEMONIC_JMP || item.operands[0].type != ZYDIS_OPERAND_TYPE_REGISTER) continue;
+            const auto entries = JumpTableEntries(image, decoded, index, labels, functions);
+            if (entries.empty()) continue;
+            ++counts.tables;
+            counts.entries += entries.size();
+            for (const auto entry : entries) record(counts.table, kind(labels, entry), item.address, entry, "jump-table entry");
+        }
+    }
+    const bool pointers = SeedPointers() && SeedPrologues() && SeedEntries();
+    const auto pointer = [&](std::uint64_t target) {
+        const auto* owner = Covering(functions, target);
+        if (isEntry(target) || (owner == nullptr ? inert(target) : !InteriorTarget(image, decoder, *owner, target))) {
+            if (!isEntry(target)) ++counts.data;
+            return false;
+        }
+        return true;
+    };
+    const auto [table, bytes] = image.Relocations();
+    const auto relocations = image.Bytes(table, bytes);
+    for (std::size_t offset = 0; pointers && offset + 24 <= relocations.size(); offset += 24) {
+        std::uint64_t info = 0;
+        std::int64_t addend = 0;
+        std::memcpy(&info, relocations.data() + offset + 8, 8);
+        std::memcpy(&addend, relocations.data() + offset + 16, 8);
+        if (info != 8 || !image.IsExecutable(static_cast<std::uint64_t>(addend))) continue;
+        ++counts.relative;
+        if (pointer(static_cast<std::uint64_t>(addend))) {
+            ++counts.relativeBad;
+            note(std::format("a relative relocation points to {:#x}, where no translated function starts", static_cast<std::uint64_t>(addend)));
+        }
+    }
+    for (const auto& frame : image.UnwindFunctions()) {
+        ++counts.unwind;
+        std::uint64_t cursor = frame.address;
+        while (cursor < frame.address + frame.size) {
+            const auto* part = Covering(functions, cursor);
+            if (part == nullptr || part->address != cursor || part->size == 0) break;
+            cursor = part->address + part->size;
+        }
+        if (isEntry(frame.address) && cursor == frame.address + frame.size) continue;
+        ++counts.unwindBad;
+        note(std::format("the unwind frame [{:#x}, {:#x}) does not start a translated function or ends inside one", frame.address, frame.address + frame.size));
+    }
+    if (pointers && !HasRelativeRelocations(image)) {
+        for (const auto& segment : image.Segments()) {
+            if (segment.executable) continue;
+            const auto data = image.Bytes(segment.address, segment.size);
+            for (std::size_t offset = 0; offset + 8 <= data.size(); offset += 8) {
+                std::uint64_t value = 0;
+                std::memcpy(&value, data.data() + offset, 8);
+                if (!image.IsExecutable(value)) continue;
+                ++counts.rawPointers;
+                if (!pointer(value)) continue;
+                ++counts.rawBad;
+                note(std::format("the data qword at {:#x} points to {:#x}, where no translated function starts", segment.address + offset, value));
+            }
+        }
+    }
+    std::size_t gapFunctions = 0;
+    std::size_t gapUndecodable = 0;
+    std::uint64_t gapHead = 0;
+    if (SeedPointers() && SeedPrologues() && SeedEntries()) {
+        const auto gaps = ExamineGaps(image, decoder, functions);
+        gapFunctions = gaps.functions;
+        gapUndecodable = gaps.undecodable + gaps.data;
+        gapHead = gaps.head;
+        counts.gapBytes = gaps.bytes;
+        for (const auto& [start, end] : gaps.added) note(std::format("the code gap [{:#x}, {:#x}) is not translated", start, end));
+        for (const auto start : gaps.bad) StatisticsLine(std::format("rx-stats: gap-undecodable address={:#x}\n", start));
+    }
+    if (stats) {
+        StatisticsLine(std::format("rx-stats: invariants exempt plt={} padding={} undecodable={} outside-segment={} relative-image={} raw-pointers={} checked relative={} data-pointers={} unwind={} jumptables={} entries={} direct-inside={} direct-misaligned={} direct-uncovered={} table-inside={} table-misaligned={} table-uncovered={} gap-functions={} gap-bytes={} gap-undecodable-or-data={} segment-head-not-examined-bytes={} uncovered-outside-full-seeding={}\n",
+                                   counts.plt, counts.padding, counts.undecodable, counts.outside, HasRelativeRelocations(image) ? 1 : 0, counts.rawPointers, counts.relative, counts.data, counts.unwind, counts.tables,
+                                   counts.entries, counts.direct[0], counts.direct[1], counts.direct[2], counts.table[0], counts.table[1], counts.table[2], gapFunctions, counts.gapBytes, gapUndecodable, gapHead, counts.partial));
+    }
+    const auto bad = counts.direct[0] + counts.direct[1] + counts.direct[2] + counts.table[0] + counts.table[1] + counts.table[2] + counts.relativeBad + counts.unwindBad + counts.rawBad + gapFunctions;
+    if (bad == 0) return;
+    std::string text;
+    for (const auto& example : examples) text += "; " + example;
+    throw std::runtime_error(std::format("rx: direct transfers: {} into the body of another function, {} to a location that is not an instruction start, {} to code no translated function starts at; "
+                                         "jump-table entries: {} / {} / {}; relative relocations to a non-entry: {}; unwind frames not matching a function: {}; raw pointers to a non-entry: {}; "
+                                         "code gaps without a function: {} (undecodable gaps listed but exempt: {})",
+                                         counts.direct[0], counts.direct[1], counts.direct[2], counts.table[0], counts.table[1], counts.table[2], counts.relativeBad, counts.unwindBad, counts.rawBad,
+                                         gapFunctions, gapUndecodable, text));
 }
 
 std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<ImageSymbol> functions) {
@@ -3275,8 +3722,9 @@ std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<Im
     }
     const auto repair = std::getenv("RX_NO_TAIL_REPAIR") == nullptr ? RepairFunctionTails(image, functions, sources, decoder, stats) : TailRepair{};
     if (stats) {
-        StatisticsLine(std::format("rx-stats: tail-repair removed={} restored={} tails={} call_targets={} cuts={} steps={} elapsed_ms={}\n", repair.removed, repair.restored,
-                                    repair.tails, repair.targets, repair.cuts, repair.steps, StatisticsClock() - started));
+        StatisticsLine(std::format("rx-stats: tail-repair removed={} restored={} tails={} call_targets={} cuts={} steps={} gaps={} gap_padding={} gap_undecodable={} jumptables={} table_entries={} elapsed_ms={}\n",
+                                    repair.removed, repair.restored, repair.tails, repair.targets, repair.cuts, repair.steps, repair.gaps, repair.padding, repair.undecodable, repair.tables,
+                                    repair.entries, StatisticsClock() - started));
         std::map<std::string, std::size_t> bySource;
         for (const auto& function : functions) {
             const auto source = sources.find(function.address);
@@ -3295,6 +3743,7 @@ std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<Im
         }
     }
     CheckTailInvariants(image, functions, sources, decoder);
+    CheckStaticTargets(image, functions, decoder, stats);
     return functions;
 }
 

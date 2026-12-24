@@ -30,6 +30,7 @@ public:
     std::span<const std::uint8_t> Bytes(std::uint64_t address, std::uint64_t size) const;
     bool IsExecutable(std::uint64_t address) const;
     const std::vector<ImageSymbol>& Functions() const { return functions_; }
+    const std::vector<ImageSymbol>& UnwindFunctions() const { return unwind_; }
     const std::vector<ImageSegment>& Segments() const { return segments_; }
     std::pair<std::uint64_t, std::uint64_t> Relocations() const { return relocations_; }
     std::optional<ImageSymbol> FunctionNamed(const std::string& name) const;
@@ -41,6 +42,7 @@ private:
     std::vector<std::uint8_t> memory_;
     std::vector<ImageSegment> segments_;
     std::vector<ImageSymbol> functions_;
+    std::vector<ImageSymbol> unwind_;
     std::pair<std::uint64_t, std::uint64_t> relocations_{0, 0};
 };
 

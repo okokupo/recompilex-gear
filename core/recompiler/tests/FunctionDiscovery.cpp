@@ -520,7 +520,7 @@ Image MakeEntryImage(std::vector<std::uint64_t>& table) {
     file.resize(file.size() + 4 * 24, 0);
     const std::uint64_t symbols[3][2] = {{Code, EntryBytes}, {image.direct, 0x20}, {tail, 0x40}};
     const std::uint64_t relocations[9][3] = {{Base + 0x2008, 8, image.merged}, {Base + 0x2010, 8, image.swallowed}, {Base + 0x2018, 8, image.trap}, {Base + 0x2020, 8, image.glued},
-                                          {Base + 0x2028, 8, image.handlers}, {Base + 0x2030, 8, image.handlers + 6}, {Base + 0x2038, 8, image.handlers + 12}, {Base + 0x2040, 8, image.kase},
+                                          {Base + 0x2028, 8, image.handlers}, {Base + 0x2030, 8, image.handlers + 6}, {Base + 0x2038, 8, image.handlers + 12}, {Base + 0x2040, 8, Code},
                                           {Base + 0x2048, 8, image.clustered}};
     const std::uint64_t symbolNames[3] = {1, 10, 20};
     for (std::size_t index = 0; index < 3; ++index) {
