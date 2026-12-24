@@ -753,12 +753,12 @@ void CheckSeedEntries() {
     unsetenv("RX_SEED_PROLOGUES");
     unsetenv("RX_SEED_ENTRIES");
     const auto plain = rx::DiscoverFunctions(loaded, loaded.Functions());
-    Check(plain.size() == 5, "the entry image changed without switches: " + std::to_string(plain.size()));
-    Check(FunctionAt(plain, image.clustered) == nullptr && FunctionAt(plain, image.switching) == nullptr && FunctionAt(plain, image.handlers) == nullptr && FunctionAt(plain, image.kase) == nullptr, "an entry behind the last call target was found without switches");
-    Check(FunctionAt(plain, image.paddedless) != nullptr && FunctionAt(plain, image.paddedless)->size == Code + 0x180 - image.paddedless, "the call target does not swallow the glued entry: " + std::to_string(FunctionAt(plain, image.paddedless) == nullptr ? 0 : FunctionAt(plain, image.paddedless)->size));
+    Check(plain.size() == 8, "the entry image changed without switches: " + std::to_string(plain.size()));
+    Check(FunctionAt(plain, image.clustered) != nullptr && FunctionAt(plain, image.switching) != nullptr && FunctionAt(plain, image.handlers) == nullptr && FunctionAt(plain, image.kase) == nullptr, "only the call targets behind the last call target are entries without switches");
+    Check(FunctionAt(plain, image.paddedless) != nullptr && FunctionAt(plain, image.paddedless)->size == image.clustered - image.paddedless, "the call target does not swallow the glued entry: " + std::to_string(FunctionAt(plain, image.paddedless) == nullptr ? 0 : FunctionAt(plain, image.paddedless)->size));
     Check(FunctionAt(plain, image.glued) == nullptr, "the glued entry was found without switches");
-    Check(FunctionAt(plain, image.zero) != nullptr && FunctionAt(plain, image.zero)->size == image.direct - image.zero, "the call target does not reach the next known function: " + std::to_string(FunctionAt(plain, image.zero) == nullptr ? 0 : FunctionAt(plain, image.zero)->size));
-    Check(FunctionAt(plain, image.caller) == nullptr && FunctionAt(plain, image.swallowed) == nullptr, "a swallowed entry was found without switches");
+    Check(FunctionAt(plain, image.zero) != nullptr && FunctionAt(plain, image.zero)->size == image.caller - image.zero, "the call target does not reach the next known function: " + std::to_string(FunctionAt(plain, image.zero) == nullptr ? 0 : FunctionAt(plain, image.zero)->size));
+    Check(FunctionAt(plain, image.caller) != nullptr && FunctionAt(plain, image.swallowed) == nullptr, "a swallowed entry was found without switches");
     setenv("RX_SEED_POINTERS", "1", 1);
     setenv("RX_SEED_PROLOGUES", "1", 1);
     const auto seeds = rx::DiscoverFunctions(loaded, loaded.Functions());
