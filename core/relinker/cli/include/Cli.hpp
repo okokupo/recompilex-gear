@@ -43,6 +43,9 @@ struct Args {
     bool noPatches = false;
     std::string verifyPatchesPath;
     bool verifyOutput = false;
+    bool enginePatches = false;
+    bool enginePatchesOnly = false;
+    std::uint64_t ueReserveCapGib = 8;
     std::string runPath = "$ORIGIN/libs";
     std::set<std::string> excludedSceModules;
     std::set<std::string> executableModules;

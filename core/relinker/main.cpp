@@ -12,6 +12,7 @@
 #include <relinker/output/CallRegistryWriter.hpp>
 #include <codegen/CodegenException.hpp>
 #include <relinker/patching/GamePatch.hpp>
+#include <relinker/patching/EnginePatch.hpp>
 #include <algorithm>
 #include <filesystem>
 #include <locale>
@@ -143,6 +144,9 @@ ConvertedExecutable Convert(const Cli::Args& args, const std::string& inputPath,
     options.ExecutableModules = args.executableModules;
     options.Patches = patches;
     options.TargetName = targetName;
+    options.EnginePatches = args.enginePatches;
+    options.UeReserveCap = args.ueReserveCapGib << 30;
+    options.UeInstallAddress = Relinker::EnginePatch::HostInstallAddress();
     progress.IncludeFile(Io::Utf8Path(input.InputPath));
     progress.IncludeFile(Io::Utf8Path(input.OutputPath));
     for (const auto& module : input.Modules) progress.IncludeFile(Io::Utf8Path(module.Path));
@@ -277,7 +281,7 @@ std::filesystem::path ResolveExtraExecutable(const std::filesystem::path& module
 }
 
 std::vector<Relinker::GamePatch::PatchEntry> LoadPatches(const Cli::Args& args) {
-    if (args.noPatches) return {};
+    if (args.noPatches || args.enginePatchesOnly) return {};
     std::filesystem::path path;
     if (!args.patchesPath.empty()) {
         path = Io::NativePath(args.patchesPath);
@@ -436,7 +440,7 @@ int Run(const int argc, char* argv[]) {
         std::filesystem::path manifestPath;
         std::string manifestText;
         if (!appliedPatches.empty()) manifestPath = Io::NativePath(absPath).parent_path() / Io::NativePath(Io::Utf8Path(Io::NativePath(absPath).stem()) + Relinker::GamePatch::ManifestSuffix);
-        if (!manifestPath.empty()) manifestText = Relinker::GamePatch::WriteManifest(appliedPatches, mainTarget, Io::Utf8Path(patchFile), executables.front().LinuxBase);
+        if (!manifestPath.empty()) manifestText = Relinker::GamePatch::WriteManifest(appliedPatches, mainTarget, args.enginePatchesOnly ? std::string() : Io::Utf8Path(patchFile), executables.front().LinuxBase);
 
         const Elfpatcher::Linux::LinuxDesktopEntryWriter desktopEntryWriter;
         const auto metadataRoot = Io::NativePath(args.inputPath).parent_path() / "sce_sys";
@@ -458,7 +462,7 @@ int Run(const int argc, char* argv[]) {
             for (const auto& artifact : guestArtifacts)
                 if (SameOutputFile(artifact.SourcePath, path))
                     throw Domain::RelinkerException(std::string(kind) + " output would overwrite an input module: " + Io::Utf8Path(path));
-            if (!args.noPatches && std::filesystem::is_regular_file(patchFile) && SameOutputFile(patchFile, path))
+            if (!args.noPatches && !args.enginePatchesOnly && std::filesystem::is_regular_file(patchFile) && SameOutputFile(patchFile, path))
                 throw Domain::RelinkerException(std::string(kind) + " output would overwrite the patch file: " + Io::Utf8Path(path));
         };
         for (std::size_t index = 1; index < executables.size(); ++index) checkOutputInputs(Io::NativePath(executables[index].OutputPath), "Executable");

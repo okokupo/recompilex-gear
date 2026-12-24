@@ -1,6 +1,7 @@
 #include <relinker/analysis/UeBinned3Finder.hpp>
 #include <relinker/analysis/UeReservation.hpp>
 #include <relinker/analysis/X64ImageAnalysis.hpp>
+#include <relinker/patching/EnginePatch.hpp>
 #include <algorithm>
 #include <charconv>
 #include <cstdio>
@@ -225,6 +226,21 @@ int main(int argc, char* argv[]) {
             Hex(site.Address);
             std::cout << " code=" << site.InCode << " accepted=" << site.Accepted << " " << site.Reason << "\n";
         }
+    } else if (command == "engine-patches") {
+        Relinker::EnginePatch::Options options;
+        if (const auto install = argument(3)) options.InstallAddress = *install;
+        else options.InstallAddress = Relinker::EnginePatch::HostInstallAddress();
+        if (const auto cap = argument(4)) options.ReserveCap = *cap;
+        const auto report = Relinker::EnginePatch::Generate(image, options);
+        std::cout << "entries " << report.Entries.size() << " step=" << report.Step << " reason=" << report.Reason << "\n";
+        for (const auto& entry : report.Entries) {
+            std::cout << "entry " << entry.Name << " va=";
+            Hex(entry.VirtualAddress);
+            std::cout << " expected=" << Relinker::GamePatch::Hex(entry.Expected) << " value=" << Relinker::GamePatch::Hex(entry.Value) << " description=" << entry.Description << "\n";
+        }
+        std::cout << "install ";
+        Hex(Relinker::EnginePatch::HostInstallAddress());
+        std::cout << "\n";
     } else {
         std::cerr << "unknown command\n";
         return 2;

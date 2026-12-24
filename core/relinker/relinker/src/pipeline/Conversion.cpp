@@ -37,6 +37,7 @@
 #include <bit>
 #include <domain/InputProgress.hpp>
 #include <relinker/patching/GamePatch.hpp>
+#include <relinker/patching/EnginePatch.hpp>
 
 namespace Relinker {
 
@@ -65,10 +66,25 @@ ConversionOutput Conversion::Convert(ConversionInput input, const ConversionOpti
                               + kept.lexically_relative(input.ModuleRoot).generic_string() + ")\n");
     inputProgress.Report({Domain::ProgressStage::Executable, Io::Utf8Path(input.InputPath), 0, 1});
     auto sourceBytes = std::move(input.Executable);
+    std::vector<GamePatch::PatchEntry> patches = options.Patches;
+    if (options.EnginePatches) {
+        const Analysis::X64Image image(sourceBytes);
+        const auto engine = EnginePatch::Generate(image, {options.UeReserveCap, options.UeInstallAddress});
+        if (engine.Entries.empty() && !engine.Step.empty()) inputProgress.Message("[RED] UE allocator: " + engine.Step + ": " + engine.Reason + "\n");
+        for (auto entry : engine.Entries) {
+            const bool overlaps = std::any_of(patches.begin(), patches.end(), [&](const GamePatch::PatchEntry& existing) {
+                return existing.Target == options.TargetName && existing.VirtualAddress < entry.VirtualAddress + entry.Value.size() && entry.VirtualAddress < existing.VirtualAddress + existing.Value.size();
+            });
+            if (overlaps) continue;
+            entry.Target = options.TargetName;
+            patches.push_back(std::move(entry));
+        }
+        if (!engine.Entries.empty()) { std::ostringstream message; message << "Engine patches: " << engine.Entries.size() << " (Unreal Engine allocator)\n"; inputProgress.Message(message.str()); }
+    }
     std::vector<GamePatch::AppliedPatch> appliedPatches;
     std::vector<GamePatch::PatchedRange> patchedRanges;
-    if (!options.Patches.empty()) {
-        auto patched = GamePatch::PatchTarget(sourceBytes, options.TargetName, options.Patches);
+    if (!patches.empty()) {
+        auto patched = GamePatch::PatchTarget(sourceBytes, options.TargetName, patches);
         patchedRanges = std::move(patched.Ranges);
         for (auto& patch : patched.Applied) {
             inputProgress.Message(GamePatch::FormatApplied(patch) + "\n");
@@ -168,9 +184,9 @@ ConversionOutput Conversion::Convert(ConversionInput input, const ConversionOpti
     }
     GamePatch::CheckOverlaps(options.TargetName, patchedRanges, {.RelinkPatches = result.Patches, .RelaData = result.DynamicSection.RelaData, .RelaPltData = result.DynamicSection.RelaPltData, .RedZoneSites = std::span<const Codegen::TrampolineSite>(trampolines).subspan(intelSites), .RedZoneDisplacements = displacements});
 
-    if (!options.Patches.empty()) {
+    if (!patches.empty()) {
         for (auto& module : input.Modules) {
-            auto patched = GamePatch::PatchTarget(module.Bytes, GamePatch::ModuleTargetName(module.Path, input.ModuleRoot), options.Patches);
+            auto patched = GamePatch::PatchTarget(module.Bytes, GamePatch::ModuleTargetName(module.Path, input.ModuleRoot), patches);
             module.PatchedRanges = std::move(patched.Ranges);
             for (auto& patch : patched.Applied) {
                 inputProgress.Message(GamePatch::FormatApplied(patch) + "\n");

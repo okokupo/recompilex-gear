@@ -134,7 +134,7 @@ def build(reserve_call=True, tail_call=False, constructor_pointer=False, duplica
           duplicate_slot=False, inline_constructor=False, register_length=False, late_getter=False, short_vtable=False):
     image = bytearray(0x1C00)
     image[:16] = b"\x7fELF\x02\x01\x01" + bytes(9)
-    struct.pack_into("<HHIQQQIHHHHHH", image, 16, 2, 62, 1, START, PHDR, 0, 0, 64, 56, 5, 0, 0, 0)
+    struct.pack_into("<HHIQQQIHHHHHH", image, 16, 3, 62, 1, START, PHDR, 0, 0, 64, 56, 5, 0, 0, 0)
     headers = [
         (1, 5, TEXT_FILE, TEXT, TEXT, TEXT_SIZE, TEXT_SIZE, 0x100),
         (1, 4, RODATA_FILE, RODATA, RODATA, RODATA_SIZE, RODATA_SIZE, 0x100),

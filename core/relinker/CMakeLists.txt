@@ -94,6 +94,7 @@ add_library(relinker_core STATIC
         ${CMAKE_CURRENT_SOURCE_DIR}/relinker/src/output/SysVDynamicSectionBuilder.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/relinker/src/output/CallRegistryWriter.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/relinker/src/patching/GamePatch.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/relinker/src/patching/EnginePatch.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/relinker/src/pipeline/Conversion.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/relinker/src/pipeline/RelinkerPipeline.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../libs/nid/src/NidCompute.cpp
@@ -1009,6 +1010,9 @@ if(BUILD_TESTING)
             ${CMAKE_CURRENT_SOURCE_DIR}/relinker/tests/test_ue_binned3.py $<TARGET_FILE:image_analysis_dump>)
         add_test(NAME ue_reservation COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/relinker/tests/test_ue_reservation.py $<TARGET_FILE:image_analysis_dump>)
+        add_test(NAME engine_patches COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/relinker/tests/test_engine_patches.py $<TARGET_FILE:relinker> $<TARGET_FILE:image_analysis_dump>)
+        set_tests_properties(engine_patches PROPERTIES TIMEOUT 120)
         add_test(NAME annotate_guest_module COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/relinker/tests/test_annotate_guest_module.py $<TARGET_FILE:relinker>)
         if(Python3_VERSION VERSION_GREATER_EQUAL 3.11)

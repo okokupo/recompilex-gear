@@ -34,6 +34,9 @@ struct ConversionOptions {
     std::set<std::string> ExecutableModules;
     std::vector<GamePatch::PatchEntry> Patches;
     std::string TargetName;
+    bool EnginePatches = false;
+    std::uint64_t UeReserveCap = 0;
+    std::uint64_t UeInstallAddress = 0;
 };
 
 struct ConversionInput {
