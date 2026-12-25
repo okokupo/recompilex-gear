@@ -257,6 +257,8 @@ private:
                 if (addresses.contains(target)) labels_.insert(target);
             }
             if (mnemonic == ZYDIS_MNEMONIC_JMP && decoded.Op(0).type != ZYDIS_OPERAND_TYPE_IMMEDIATE) indirectJump_ = true;
+            if (mnemonic == ZYDIS_MNEMONIC_MWAITX) usedGpr_ |= (1u << 1) | (1u << 3);
+            if (mnemonic == ZYDIS_MNEMONIC_MWAIT) usedGpr_ |= 1u << 1;
         }
         if (indirectJump_) labels_ = addresses;
         if (undecodable_) usedGpr_ = writtenGpr_ = 0xFFFF;
@@ -915,6 +917,17 @@ private:
         case ZYDIS_MNEMONIC_PREFETCHT1:
         case ZYDIS_MNEMONIC_PREFETCHT2:
         case ZYDIS_MNEMONIC_PREFETCHNTA:
+        case ZYDIS_MNEMONIC_PREFETCHW:
+        case ZYDIS_MNEMONIC_PREFETCH:
+            return;
+        case ZYDIS_MNEMONIC_MONITOR:
+        case ZYDIS_MNEMONIC_MONITORX:
+            return;
+        case ZYDIS_MNEMONIC_MWAIT:
+            Line("rx::GuestMwait(ctx, static_cast<std::uint32_t>(r1), 0);");
+            return;
+        case ZYDIS_MNEMONIC_MWAITX:
+            Line("rx::GuestMwait(ctx, static_cast<std::uint32_t>(r1), static_cast<std::uint32_t>(r3));");
             return;
         case ZYDIS_MNEMONIC_MOV:
             if (IsGpr(op0) || IsMemory(op0)) Line(Write(op0, width, Read(decoded.Op(1), width)));

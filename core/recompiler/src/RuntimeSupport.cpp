@@ -1,15 +1,19 @@
 #include "rx/Runtime.hpp"
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string_view>
+#include <thread>
 #if !defined(_WIN32)
 #include <dlfcn.h>
 #if defined(__APPLE__)
 #include <mach/mach.h>
+#include <mach/mach_time.h>
 #include <mach/mach_vm.h>
 #endif
 #endif
@@ -50,6 +54,22 @@ bool PageIsExecutable(std::uint64_t address) noexcept {
 }
 #endif
 
+constexpr std::uint64_t NominalTscHz = 3500000000ull;
+constexpr std::uint64_t MinWaitMicros = 64;
+constexpr std::uint64_t MaxWaitMicros = 1000;
+
+std::uint64_t TickNanos(std::uint64_t ticks) noexcept {
+#if defined(__APPLE__)
+    mach_timebase_info_data_t info{};
+    if (mach_timebase_info(&info) != KERN_SUCCESS || info.denom == 0) return ticks;
+    return ticks * info.numer / info.denom;
+#elif defined(__x86_64__)
+    return ticks * 1000000000ull / NominalTscHz;
+#else
+    return ticks;
+#endif
+}
+
 [[noreturn]] void Stop(GuestContext* context, const char* what, std::uint64_t address, std::uint64_t value) {
     std::fprintf(stderr, "rx: %s at guest 0x%" PRIx64 " (module offset 0x%" PRIx64 ") value 0x%" PRIx64 "\n", what, address, address - ModuleBaseOf(address), value);
     if (context != nullptr) {
@@ -72,6 +92,17 @@ void Trap(GuestContext* context, std::uint64_t address) {
 
 void DivideError(GuestContext* context, std::uint64_t address) {
     Stop(context, "divide error", address, 0);
+}
+
+std::uint32_t MwaitWaitMicros(std::uint32_t extensions, std::uint32_t timer) noexcept {
+    std::uint64_t micros = MinWaitMicros;
+    if ((extensions & 0x2) != 0 && timer != 0) micros = std::clamp<std::uint64_t>(TickNanos(timer) / 1000, MinWaitMicros, MaxWaitMicros);
+    return static_cast<std::uint32_t>(micros);
+}
+
+void GuestMwait(GuestContext* context, std::uint32_t extensions, std::uint32_t timer) noexcept {
+    static_cast<void>(context);
+    std::this_thread::sleep_for(std::chrono::microseconds(MwaitWaitMicros(extensions, timer)));
 }
 
 void UnknownTarget(GuestContext* context, std::uint64_t address, std::uint64_t target) {

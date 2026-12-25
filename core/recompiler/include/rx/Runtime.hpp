@@ -93,6 +93,8 @@ template <typename T>
 void ReportExportFailure(const char* signature, std::uint64_t stackPointer, const char* type, const char* what) noexcept;
 [[noreturn]] void Trap(GuestContext* context, std::uint64_t address);
 [[noreturn]] void DivideError(GuestContext* context, std::uint64_t address);
+std::uint32_t MwaitWaitMicros(std::uint32_t extensions, std::uint32_t timer) noexcept;
+void GuestMwait(GuestContext* context, std::uint32_t extensions, std::uint32_t timer) noexcept;
 [[noreturn]] void UnknownTarget(GuestContext* context, std::uint64_t address, std::uint64_t target);
 GuestFunction HostLookup(std::uint64_t address);
 bool IsHostCode(std::uint64_t address) noexcept;
