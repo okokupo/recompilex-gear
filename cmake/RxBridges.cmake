@@ -1,3 +1,4 @@
+get_filename_component(RX_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 set(anyps5RxGuestDefault OFF)
 if(ANYPS5_IOS OR (NOT APPLE AND NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$"))
     set(anyps5RxGuestDefault ON)
@@ -10,6 +11,59 @@ if(ANYPS5_RX_GUEST)
     endif()
     add_compile_definitions(APS5_RX_GUEST)
 endif()
+
+function(anyps5_rx_bridge_gate_test target libraryDir testName)
+    if(NOT BUILD_TESTING OR WIN32 OR NOT TARGET rx_runtime)
+        return()
+    endif()
+    cmake_parse_arguments(GATE "" "INCLUDE_ROOT" "" ${ARGN})
+    if(NOT GATE_INCLUDE_ROOT)
+        set(GATE_INCLUDE_ROOT ${RX_ROOT}/core/libs)
+    endif()
+    set(gateIncludes ${GATE_INCLUDE_ROOT} ${RX_ROOT}/core/libs)
+    list(REMOVE_DUPLICATES gateIncludes)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    find_package(Threads REQUIRED)
+    set(gate ${CMAKE_BINARY_DIR}/rx_bridges_gate/${target})
+    file(GLOB_RECURSE gateSources CONFIGURE_DEPENDS ${libraryDir}/*.cpp ${libraryDir}/*.cc ${libraryDir}/*.c)
+    list(FILTER gateSources EXCLUDE REGEX "/[Tt]ests?/")
+    file(GLOB_RECURSE gateHeaders CONFIGURE_DEPENDS ${libraryDir}/*.hpp ${libraryDir}/*.h)
+    set(gateListing "${libraryDir}")
+    foreach(gateSource IN LISTS gateSources)
+        list(APPEND gateListing "${gateSource}")
+    endforeach()
+    string(JOIN "\n" gateListingText ${gateListing})
+    file(GENERATE OUTPUT ${gate}/sources.txt CONTENT "${gateListingText}\n")
+    set(gateGenerator ${Python3_EXECUTABLE} ${RX_ROOT}/tools/rx_bridges.py
+        --library ${libraryDir}
+        --include-root ${GATE_INCLUDE_ROOT}
+        --sources ${gate}/sources.txt
+        --output ${gate}/Bridges.cpp
+        --report ${gate}/report.json
+        --names ${gate}/exports.txt)
+    set(gateDepends ${RX_ROOT}/tools/rx_bridges.py ${gateSources} ${gateHeaders})
+    if(ANYPS5_RX_BRIDGES)
+        set(gateProbe ${CMAKE_BINARY_DIR}/rx_bridges/${target}/probe.rsp)
+        list(APPEND gateGenerator --probe-command "\"${CMAKE_CXX_COMPILER}\" @${gateProbe}" --work ${gate})
+        list(APPEND gateDepends ${gateProbe})
+    endif()
+    add_custom_command(
+        OUTPUT ${gate}/Bridges.cpp ${gate}/exports.txt
+        COMMAND ${gateGenerator}
+        DEPENDS ${gateDepends}
+        COMMENT "Generating rx bridges for the ${testName} gate"
+        VERBATIM)
+    add_test_executable(rx_bridges_${target}_tests ${gateSources} ${gate}/Bridges.cpp ${RX_ROOT}/tools/rx_bridge_gate.cpp)
+    target_include_directories(rx_bridges_${target}_tests PRIVATE ${gateIncludes} ${RX_ROOT}/core/recompiler/include)
+    target_compile_features(rx_bridges_${target}_tests PRIVATE cxx_std_20)
+    target_compile_options(rx_bridges_${target}_tests PRIVATE -ffp-contract=off)
+    target_link_options(rx_bridges_${target}_tests PRIVATE -rdynamic)
+    if(COMMAND configure_windows_unwind)
+        configure_windows_unwind(rx_bridges_${target}_tests)
+    endif()
+    target_link_libraries(rx_bridges_${target}_tests PRIVATE rx_runtime Threads::Threads ${CMAKE_DL_LIBS})
+    add_test(NAME ${testName} COMMAND rx_bridges_${target}_tests ${gate}/exports.txt ${GATE_UNPARSED_ARGUMENTS})
+endfunction()
 
 if(NOT ANYPS5_RX_BRIDGES)
     function(anyps5_rx_bridges target libraryDir)

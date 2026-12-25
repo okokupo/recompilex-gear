@@ -487,7 +487,7 @@ def included_headers(sources, include_root):
     return sorted(found)
 
 
-def generate(library, include_root, probe_command=None, work=None, sources=None):
+def generate(library, include_root, probe_command=None, work=None, sources=None, returns=None):
     headers = sorted(path for path in library.rglob("*") if path.suffix in (".hpp", ".h") and "tests" not in path.relative_to(library).parts)
     if sources is not None:
         own = {header.resolve() for header in headers}
@@ -540,6 +540,9 @@ def generate(library, include_root, probe_command=None, work=None, sources=None)
     lines.append("}")
     lines.append("")
     undeclared = sorted(defined - set(by_name))
+    if returns is not None:
+        for declaration in declarations.values():
+            returns[declaration["name"]] = declaration["returns"]
     counts["classified_structs"] = len(classes)
     return "\n".join(lines), counts, undeclared
 
@@ -553,12 +556,17 @@ def main():
     parser.add_argument("--probe-command", help="compiler command line that builds the library's headers for x86-64, used to classify structs passed by value")
     parser.add_argument("--work", type=pathlib.Path, help="directory for the probe's files")
     parser.add_argument("--sources", type=pathlib.Path, help="file whose first line is the library's source directory and whose other lines are the sources it compiles; exports are only bridged when one of them defines them")
+    parser.add_argument("--names", type=pathlib.Path, help="file that lists every name the sources define with APS5_VABI, one per line, each followed by its declared return type when a header declares it")
     arguments = parser.parse_args()
     sources = None
     if arguments.sources:
         skip = {arguments.output.resolve()} if arguments.output else set()
         sources = compiled_sources(arguments.sources, skip, arguments.include_root)
-    source, counts, undeclared = generate(arguments.library, arguments.include_root, arguments.probe_command, arguments.work, sources)
+    returns = {}
+    source, counts, undeclared = generate(arguments.library, arguments.include_root, arguments.probe_command, arguments.work, sources, returns)
+    if arguments.names:
+        arguments.names.parent.mkdir(parents=True, exist_ok=True)
+        arguments.names.write_text("".join(name + (" " + returns[name] if name in returns else "") + "\n" for name in sorted(defined_names(arguments.library, sources))))
     if arguments.output:
         arguments.output.parent.mkdir(parents=True, exist_ok=True)
         if not arguments.output.exists() or arguments.output.read_text() != source:

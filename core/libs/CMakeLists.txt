@@ -2127,4 +2127,6 @@ if(BUILD_TESTING)
     target_include_directories(thqgds_telemetry_query_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     configure_windows_unwind(thqgds_telemetry_query_tests)
     add_test(NAME thqgds_telemetry_query COMMAND thqgds_telemetry_query_tests)
+    anyps5_rx_bridge_gate_test(THQGDSCore_Prospero_Release ${CMAKE_CURRENT_SOURCE_DIR}/prx/THQGDSCore_Prospero_Release rx_bridges_thqgds
+        THQGDSUnknown_xSRiP_plus_Ik3KA_nid_no_patch=1 THQGDSUnknown_A2NfoORwW5g_nid_no_patch=0 THQGDSUnknown_LicOXMdxflU_nid_no_patch=0)
 endif()

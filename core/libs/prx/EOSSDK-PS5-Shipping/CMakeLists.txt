@@ -8,6 +8,7 @@ if(BUILD_TESTING)
     target_link_libraries(eos_unavailable_tests PRIVATE EOSSDK-PS5-Shipping libc)
     configure_windows_unwind(eos_unavailable_tests)
     add_test(NAME eos_unavailable COMMAND eos_unavailable_tests)
+    anyps5_rx_bridge_gate_test(EOSSDK-PS5-Shipping ${CMAKE_CURRENT_SOURCE_DIR} rx_bridges_eossdk EOS_Initialize=0 EOS_EResult_IsOperationComplete=1)
     if(WIN32)
         set_tests_properties(eos_unavailable PROPERTIES ENVIRONMENT_MODIFICATION
             "PATH=path_list_precedent:$<TARGET_FILE_DIR:EOSSDK-PS5-Shipping>")
