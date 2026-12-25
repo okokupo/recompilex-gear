@@ -168,6 +168,8 @@ const std::uint8_t Entry[] = {
     0xd9, 0xca,
     0xd9, 0xe0,
     0xd9, 0xe1,
+    0xdb, 0xe3,
+    0xdb, 0xe2,
     0xc3,
 };
 const std::uint8_t Helper[] = {
@@ -181,6 +183,11 @@ const std::uint8_t Helper[] = {
     0xdb, 0xd1,
     0xdb, 0xc0,
     0xdb, 0xc9,
+    0xdb, 0xe9,
+    0xdf, 0xea,
+    0xd8, 0xd1,
+    0xdd, 0xe1,
+    0xd8, 0xd9,
     0xc3,
 };
 void Forms() {
@@ -220,11 +227,17 @@ void Forms() {
     Check(Count(source, "rx::X87ClearCondition1(ctx); rx::X87Pop(ctx);") == 1, "fstp st(0) only pops");
     Check(Count(source, "rx::X87Exchange(ctx, 1);") == 1 && Count(source, "rx::X87Exchange(ctx, 2);") == 1, "fxch exchanges ST(0) with ST(i)");
     Check(Count(source, "rx::X87Sign<false>(ctx);") == 1 && Count(source, "rx::X87Sign<true>(ctx);") == 1, "fchs and fabs change the sign of ST(0)");
+    Check(Count(source, "rx::X87Reset(ctx);") == 1 && Count(source, "rx::X87ClearExceptions(ctx);") == 1, "fninit and fnclex reset the model");
     Check(Count(source, "if (flags.zf) { rx::X87Copy(ctx, 0, rx::X87Operand(ctx, 2)); }") == 1, "fcmove tests ZF");
     Check(Count(source, "if (flags.cf) { rx::X87Copy(ctx, 0, rx::X87Operand(ctx, 2)); }") == 1, "fcmovb tests CF");
     Check(Count(source, "if (flags.cf && ! flags.zf) { rx::X87Copy(ctx, 0, rx::X87Operand(ctx, 1)); }") == 1, "fcmovnbe tests CF and ZF");
     Check(Count(source, "if (!flags.cf) { rx::X87Copy(ctx, 0, rx::X87Operand(ctx, 0)); }") == 1, "fcmovnb tests CF");
     Check(Count(source, "if (!flags.zf) { rx::X87Copy(ctx, 0, rx::X87Operand(ctx, 1)); }") == 1, "fcmovne tests ZF");
+    Check(Count(source, "flags.zf = compared.zf; flags.pf = compared.pf; flags.cf = compared.cf; flags.of = false; flags.sf = false; flags.af = false; }") == 2, "fucomi and fucomip write EFLAGS");
+    Check(Count(source, "rx::X87CompareEflags(ctx, rx::X87Operand(ctx, 0), rx::X87Operand(ctx, 1));") == 1, "fucomi compares ST(0) with ST(1)");
+    Check(Count(source, "rx::X87CompareEflags(ctx, rx::X87Operand(ctx, 0), rx::X87Operand(ctx, 2));") == 1, "fucomip compares ST(0) with ST(2)");
+    Check(Count(source, "rx::X87CompareStatus(ctx, true, rx::X87Operand(ctx, 0), rx::X87Operand(ctx, 1));") == 2, "fcom and fcomp are ordered and write C0 C2 C3");
+    Check(Count(source, "rx::X87CompareStatus(ctx, false, rx::X87Operand(ctx, 0), rx::X87Operand(ctx, 1));") == 1, "fucom is unordered");
     Check(Count(source, "rx::X87Operand(ctx, 4294967") == 0, "every register operand is an ST index");
     Check(Count(source, "rx::Load<") == 0, "no x87 memory operand bypasses the shared-memory path");
     std::printf("  x87: %zu instructions over two functions, no stop stub\n", sizeof(Entry) / 2 + sizeof(Helper) / 2 - 0);

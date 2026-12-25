@@ -108,6 +108,9 @@ bool IsX87(ZydisMnemonic mnemonic) {
     case ZYDIS_MNEMONIC_FXCH: case ZYDIS_MNEMONIC_FCHS: case ZYDIS_MNEMONIC_FABS: case ZYDIS_MNEMONIC_FILD: case ZYDIS_MNEMONIC_FIST:
     case ZYDIS_MNEMONIC_FISTP: case ZYDIS_MNEMONIC_FISTTP: case ZYDIS_MNEMONIC_FCMOVB: case ZYDIS_MNEMONIC_FCMOVE: case ZYDIS_MNEMONIC_FCMOVBE:
     case ZYDIS_MNEMONIC_FCMOVU: case ZYDIS_MNEMONIC_FCMOVNB: case ZYDIS_MNEMONIC_FCMOVNE: case ZYDIS_MNEMONIC_FCMOVNBE: case ZYDIS_MNEMONIC_FCMOVNU:
+    case ZYDIS_MNEMONIC_FUCOMI: case ZYDIS_MNEMONIC_FUCOMIP: case ZYDIS_MNEMONIC_FCOM: case ZYDIS_MNEMONIC_FCOMP: case ZYDIS_MNEMONIC_FCOMPP:
+    case ZYDIS_MNEMONIC_FUCOM: case ZYDIS_MNEMONIC_FUCOMP: case ZYDIS_MNEMONIC_FNINIT: case ZYDIS_MNEMONIC_FNCLEX: case ZYDIS_MNEMONIC_FNOP:
+    case ZYDIS_MNEMONIC_FWAIT:
         return true;
     default:
         return false;
@@ -1000,6 +1003,33 @@ private:
             Line(std::format("if ({}) {{ rx::X87Copy(ctx, 0, rx::X87Operand(ctx, {})); }}", condition, StIndex(decoded.Op(1))));
             return;
         }
+        case ZYDIS_MNEMONIC_FUCOMI:
+        case ZYDIS_MNEMONIC_FUCOMIP:
+            Line(std::format("{{ const rx::X87Condition compared = rx::X87CompareEflags(ctx, {}, {}); flags.zf = compared.zf; flags.pf = compared.pf; flags.cf = compared.cf; "
+                             "flags.of = false; flags.sf = false; flags.af = false; }}", operand(0), operand(1)));
+            if (mnemonic == ZYDIS_MNEMONIC_FUCOMIP) Line("rx::X87Pop(ctx);");
+            return;
+        case ZYDIS_MNEMONIC_FCOM:
+        case ZYDIS_MNEMONIC_FCOMP:
+        case ZYDIS_MNEMONIC_FCOMPP:
+        case ZYDIS_MNEMONIC_FUCOM:
+        case ZYDIS_MNEMONIC_FUCOMP: {
+            const bool ordered = mnemonic != ZYDIS_MNEMONIC_FUCOM && mnemonic != ZYDIS_MNEMONIC_FUCOMP;
+            const unsigned pops = mnemonic == ZYDIS_MNEMONIC_FCOMPP ? 2 : mnemonic == ZYDIS_MNEMONIC_FCOMP || mnemonic == ZYDIS_MNEMONIC_FUCOMP ? 1 : 0;
+            const std::string source = memory ? MemoryValue(op0, false) : decoded.Visible() > 0 ? operand(0) : "rx::X87Operand(ctx, 1)";
+            Line(std::format("rx::X87CompareStatus(ctx, {}, {}, {});", ordered ? "true" : "false", top, source));
+            for (unsigned count = 0; count < pops; ++count) Line("rx::X87Pop(ctx);");
+            return;
+        }
+        case ZYDIS_MNEMONIC_FNINIT:
+            Line("rx::X87Reset(ctx);");
+            return;
+        case ZYDIS_MNEMONIC_FNCLEX:
+            Line("rx::X87ClearExceptions(ctx);");
+            return;
+        case ZYDIS_MNEMONIC_FNOP:
+        case ZYDIS_MNEMONIC_FWAIT:
+            return;
         default:
             Unsupported(decoded);
             return;
