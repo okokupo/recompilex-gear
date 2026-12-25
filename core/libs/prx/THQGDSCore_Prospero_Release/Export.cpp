@@ -26,7 +26,7 @@ APS5_EXPORT("4gMbdsLH8cI", THQGDSUnknown_4gMbdsLH8cI_nid_no_patch);
 std::uint32_t APS5_VABI THQGDSUnknown_xSRiP_plus_Ik3KA_nid_no_patch(std::uint32_t eventHash, const char* signature) {
     static_cast<void>(eventHash);
     static_cast<void>(signature);
-    return 0;
+    return 1;
 }
 APS5_EXPORT("xSRiP+Ik3KA", THQGDSUnknown_xSRiP_plus_Ik3KA_nid_no_patch);
 
