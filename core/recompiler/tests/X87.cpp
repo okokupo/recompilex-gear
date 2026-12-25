@@ -136,20 +136,24 @@ public:
     }
     std::filesystem::path path;
 };
+
 rx::ElfImage Load(const std::vector<std::uint8_t>& bytes) {
     TemporaryFile file(bytes);
     return rx::ElfImage::Load(file.path);
 }
+
 std::size_t Count(const std::string& text, const std::string& needle) {
     std::size_t count = 0;
     for (std::size_t at = text.find(needle); at != std::string::npos; at = text.find(needle, at + needle.size())) ++count;
     return count;
 }
+
 std::string UnsupportedList(const rx::TranslationReport& report) {
     std::string text;
     for (const auto& [mnemonic, count] : report.unsupported) text += " " + mnemonic + "=" + std::to_string(count);
     return text;
 }
+
 const std::uint8_t Entry[] = {
     0xd9, 0xe8,
     0xd9, 0xee,
@@ -188,8 +192,31 @@ const std::uint8_t Helper[] = {
     0xd8, 0xd1,
     0xdd, 0xe1,
     0xd8, 0xd9,
+    0xdc, 0x00,
+    0xd8, 0xc1,
+    0xdc, 0xc1,
+    0xde, 0xc1,
+    0xd8, 0x08,
+    0xd8, 0xc8,
+    0xdc, 0xca,
+    0xde, 0xc9,
+    0xda, 0x20,
+    0xde, 0x20,
+    0xd8, 0xe1,
+    0xd8, 0xe9,
+    0xdc, 0xe9,
+    0xdc, 0xe1,
+    0xde, 0xe9,
+    0xde, 0xe1,
+    0xde, 0xf9,
+    0xde, 0xf1,
+    0xdc, 0x30,
+    0xd8, 0x38,
+    0xd8, 0xf9,
+    0xda, 0x30,
     0xc3,
 };
+
 void Forms() {
     std::vector<std::uint8_t> code(Entry, Entry + sizeof(Entry));
     code.resize(0x40, 0xcc);
@@ -238,6 +265,28 @@ void Forms() {
     Check(Count(source, "rx::X87CompareEflags(ctx, rx::X87Operand(ctx, 0), rx::X87Operand(ctx, 2));") == 1, "fucomip compares ST(0) with ST(2)");
     Check(Count(source, "rx::X87CompareStatus(ctx, true, rx::X87Operand(ctx, 0), rx::X87Operand(ctx, 1));") == 2, "fcom and fcomp are ordered and write C0 C2 C3");
     Check(Count(source, "rx::X87CompareStatus(ctx, false, rx::X87Operand(ctx, 0), rx::X87Operand(ctx, 1));") == 1, "fucom is unordered");
+    Check(Count(source, "rx::X87Compute(ctx, rx::X87Operation::Add, rx::X87Operand(ctx, 0), rx::X87FromF64(ctx, rx::LoadShared<std::uint64_t>(ea)), 0, false);") == 1, "fadd qword adds the memory operand to ST(0)");
+    Check(Count(source, "rx::X87Compute(ctx, rx::X87Operation::Add, rx::X87Operand(ctx, 0), rx::X87Operand(ctx, 1), 0, false);") == 1, "fadd st(0), st(1) keeps ST(0)");
+    Check(Count(source, "rx::X87Compute(ctx, rx::X87Operation::Add, rx::X87Operand(ctx, 1), rx::X87Operand(ctx, 0), 1, false);") == 1, "fadd st(1), st(0) writes ST(1)");
+    Check(Count(source, "rx::X87Compute(ctx, rx::X87Operation::Add, rx::X87Operand(ctx, 1), rx::X87Operand(ctx, 0), 1, true);") == 1, "faddp writes ST(1) and pops");
+    Check(Count(source, "rx::X87Compute(ctx, rx::X87Operation::Mul, rx::X87Operand(ctx, 0), rx::X87Operand(ctx, 0), 0, false);") == 1, "fmul st(0), st(0)");
+    Check(Count(source, "rx::X87Compute(ctx, rx::X87Operation::Mul, rx::X87Operand(ctx, 2), rx::X87Operand(ctx, 0), 2, false);") == 1, "fmul st(2), st(0) writes ST(2)");
+    Check(Count(source, "rx::X87Compute(ctx, rx::X87Operation::Mul, rx::X87Operand(ctx, 0), rx::X87FromF32(ctx, rx::LoadShared<std::uint32_t>(ea)), 0, false);") == 1, "fmul dword multiplies ST(0)");
+    Check(Count(source, "rx::X87Compute(ctx, rx::X87Operation::Mul, rx::X87Operand(ctx, 1), rx::X87Operand(ctx, 0), 1, true);") == 1, "fmulp writes ST(1) and pops");
+    Check(Count(source, "rx::X87Compute(ctx, rx::X87Operation::Sub, rx::X87Operand(ctx, 0), rx::X87Operand(ctx, 1), 0, false);") == 1, "fsub st(0), st(1)");
+    Check(Count(source, "rx::X87Compute(ctx, rx::X87Operation::Sub, rx::X87Operand(ctx, 1), rx::X87Operand(ctx, 0), 0, false);") == 1, "fsubr st(0), st(1) subtracts the other way");
+    Check(Count(source, "rx::X87Compute(ctx, rx::X87Operation::Sub, rx::X87Operand(ctx, 1), rx::X87Operand(ctx, 0), 1, false);") == 1, "fsub st(1), st(0) subtracts ST(0) from ST(1)");
+    Check(Count(source, "rx::X87Compute(ctx, rx::X87Operation::Sub, rx::X87Operand(ctx, 0), rx::X87Operand(ctx, 1), 1, false);") == 1, "fsubr st(1), st(0) subtracts ST(1) from ST(0)");
+    Check(Count(source, "rx::X87Compute(ctx, rx::X87Operation::Sub, rx::X87Operand(ctx, 1), rx::X87Operand(ctx, 0), 1, true);") == 1, "fsubp st(1)");
+    Check(Count(source, "rx::X87Compute(ctx, rx::X87Operation::Sub, rx::X87Operand(ctx, 0), rx::X87Operand(ctx, 1), 1, true);") == 1, "fsubrp st(1)");
+    Check(Count(source, "rx::X87Compute(ctx, rx::X87Operation::Div, rx::X87Operand(ctx, 1), rx::X87Operand(ctx, 0), 1, true);") == 1, "fdivp st(1)");
+    Check(Count(source, "rx::X87Compute(ctx, rx::X87Operation::Div, rx::X87Operand(ctx, 0), rx::X87Operand(ctx, 1), 1, true);") == 1, "fdivrp st(1)");
+    Check(Count(source, "rx::X87Compute(ctx, rx::X87Operation::Div, rx::X87Operand(ctx, 0), rx::X87FromF64(ctx, rx::LoadShared<std::uint64_t>(ea)), 0, false);") == 1, "fdiv qword divides ST(0) by the memory operand");
+    Check(Count(source, "rx::X87Compute(ctx, rx::X87Operation::Div, rx::X87FromF32(ctx, rx::LoadShared<std::uint32_t>(ea)), rx::X87Operand(ctx, 0), 0, false);") == 1, "fdivr dword divides the memory operand by ST(0)");
+    Check(Count(source, "rx::X87Compute(ctx, rx::X87Operation::Div, rx::X87Operand(ctx, 1), rx::X87Operand(ctx, 0), 0, false);") == 1, "fdivr st(0), st(1) divides ST(1) by ST(0)");
+    Check(Count(source, "rx::X87Compute(ctx, rx::X87Operation::Sub, rx::X87Operand(ctx, 0), rx::X87FromInt(static_cast<std::int64_t>(static_cast<std::int32_t>(rx::LoadShared<std::uint32_t>(ea)))), 0, false);") == 1, "fisub dword");
+    Check(Count(source, "rx::X87Compute(ctx, rx::X87Operation::Sub, rx::X87Operand(ctx, 0), rx::X87FromInt(static_cast<std::int64_t>(static_cast<std::int16_t>(rx::LoadShared<std::uint16_t>(ea)))), 0, false);") == 1, "fisub word");
+    Check(Count(source, "rx::X87Compute(ctx, rx::X87Operation::Div, rx::X87Operand(ctx, 0), rx::X87FromInt(static_cast<std::int64_t>(static_cast<std::int32_t>(rx::LoadShared<std::uint32_t>(ea)))), 0, false);") == 1, "fidiv dword");
     Check(Count(source, "rx::X87Operand(ctx, 4294967") == 0, "every register operand is an ST index");
     Check(Count(source, "rx::Load<") == 0, "no x87 memory operand bypasses the shared-memory path");
     std::printf("  x87: %zu instructions over two functions, no stop stub\n", sizeof(Entry) / 2 + sizeof(Helper) / 2 - 0);

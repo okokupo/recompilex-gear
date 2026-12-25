@@ -106,11 +106,14 @@ bool IsX87(ZydisMnemonic mnemonic) {
     switch (mnemonic) {
     case ZYDIS_MNEMONIC_FLD: case ZYDIS_MNEMONIC_FLD1: case ZYDIS_MNEMONIC_FLDZ: case ZYDIS_MNEMONIC_FST: case ZYDIS_MNEMONIC_FSTP:
     case ZYDIS_MNEMONIC_FXCH: case ZYDIS_MNEMONIC_FCHS: case ZYDIS_MNEMONIC_FABS: case ZYDIS_MNEMONIC_FILD: case ZYDIS_MNEMONIC_FIST:
-    case ZYDIS_MNEMONIC_FISTP: case ZYDIS_MNEMONIC_FISTTP: case ZYDIS_MNEMONIC_FCMOVB: case ZYDIS_MNEMONIC_FCMOVE: case ZYDIS_MNEMONIC_FCMOVBE:
+    case ZYDIS_MNEMONIC_FISTP: case ZYDIS_MNEMONIC_FISTTP: case ZYDIS_MNEMONIC_FUCOMI: case ZYDIS_MNEMONIC_FUCOMIP: case ZYDIS_MNEMONIC_FCOM:
+    case ZYDIS_MNEMONIC_FCOMP: case ZYDIS_MNEMONIC_FCOMPP: case ZYDIS_MNEMONIC_FUCOM: case ZYDIS_MNEMONIC_FUCOMP: case ZYDIS_MNEMONIC_FADD:
+    case ZYDIS_MNEMONIC_FADDP: case ZYDIS_MNEMONIC_FMUL: case ZYDIS_MNEMONIC_FMULP: case ZYDIS_MNEMONIC_FSUB: case ZYDIS_MNEMONIC_FSUBP:
+    case ZYDIS_MNEMONIC_FSUBR: case ZYDIS_MNEMONIC_FSUBRP: case ZYDIS_MNEMONIC_FDIV: case ZYDIS_MNEMONIC_FDIVP: case ZYDIS_MNEMONIC_FDIVR:
+    case ZYDIS_MNEMONIC_FDIVRP: case ZYDIS_MNEMONIC_FIADD: case ZYDIS_MNEMONIC_FIMUL: case ZYDIS_MNEMONIC_FISUB: case ZYDIS_MNEMONIC_FISUBR:
+    case ZYDIS_MNEMONIC_FIDIV: case ZYDIS_MNEMONIC_FIDIVR: case ZYDIS_MNEMONIC_FCMOVB: case ZYDIS_MNEMONIC_FCMOVE: case ZYDIS_MNEMONIC_FCMOVBE:
     case ZYDIS_MNEMONIC_FCMOVU: case ZYDIS_MNEMONIC_FCMOVNB: case ZYDIS_MNEMONIC_FCMOVNE: case ZYDIS_MNEMONIC_FCMOVNBE: case ZYDIS_MNEMONIC_FCMOVNU:
-    case ZYDIS_MNEMONIC_FUCOMI: case ZYDIS_MNEMONIC_FUCOMIP: case ZYDIS_MNEMONIC_FCOM: case ZYDIS_MNEMONIC_FCOMP: case ZYDIS_MNEMONIC_FCOMPP:
-    case ZYDIS_MNEMONIC_FUCOM: case ZYDIS_MNEMONIC_FUCOMP: case ZYDIS_MNEMONIC_FNINIT: case ZYDIS_MNEMONIC_FNCLEX: case ZYDIS_MNEMONIC_FNOP:
-    case ZYDIS_MNEMONIC_FWAIT:
+    case ZYDIS_MNEMONIC_FNINIT: case ZYDIS_MNEMONIC_FNCLEX: case ZYDIS_MNEMONIC_FNOP: case ZYDIS_MNEMONIC_FWAIT:
         return true;
     default:
         return false;
@@ -933,12 +936,44 @@ private:
         return std::format("rx::X87Value{{{}, {}}}", MemoryLoad(operand, 16, 8), MemoryLoad(operand, 64));
     }
 
+    static bool X87Arithmetic(ZydisMnemonic mnemonic, const char*& operation, bool& reverse, bool& pop, bool& integer) {
+        struct Form { ZydisMnemonic mnemonic; const char* operation; bool reverse; bool pop; bool integer; };
+        static constexpr Form forms[] = {
+            {ZYDIS_MNEMONIC_FADD, "Add", false, false, false}, {ZYDIS_MNEMONIC_FADDP, "Add", false, true, false}, {ZYDIS_MNEMONIC_FMUL, "Mul", false, false, false},
+            {ZYDIS_MNEMONIC_FMULP, "Mul", false, true, false}, {ZYDIS_MNEMONIC_FSUB, "Sub", false, false, false}, {ZYDIS_MNEMONIC_FSUBP, "Sub", false, true, false},
+            {ZYDIS_MNEMONIC_FSUBR, "Sub", true, false, false}, {ZYDIS_MNEMONIC_FSUBRP, "Sub", true, true, false}, {ZYDIS_MNEMONIC_FDIV, "Div", false, false, false},
+            {ZYDIS_MNEMONIC_FDIVP, "Div", false, true, false}, {ZYDIS_MNEMONIC_FDIVR, "Div", true, false, false}, {ZYDIS_MNEMONIC_FDIVRP, "Div", true, true, false},
+            {ZYDIS_MNEMONIC_FIADD, "Add", false, false, true}, {ZYDIS_MNEMONIC_FIMUL, "Mul", false, false, true}, {ZYDIS_MNEMONIC_FISUB, "Sub", false, false, true},
+            {ZYDIS_MNEMONIC_FISUBR, "Sub", true, false, true}, {ZYDIS_MNEMONIC_FIDIV, "Div", false, false, true}, {ZYDIS_MNEMONIC_FIDIVR, "Div", true, false, true},
+        };
+        for (const auto& form : forms) {
+            if (form.mnemonic == mnemonic) {
+                operation = form.operation;
+                reverse = form.reverse;
+                pop = form.pop;
+                integer = form.integer;
+                return true;
+            }
+        }
+        return false;
+    }
+
     void EmitX87(const Decoded& decoded) {
         const auto mnemonic = decoded.instruction.mnemonic;
         const auto& op0 = decoded.Op(0);
         const bool memory = decoded.Visible() > 0 && IsMemory(op0);
         const auto operand = [&](unsigned which) { return std::format("rx::X87Operand(ctx, {})", StIndex(decoded.Op(which))); };
         const std::string top = "rx::X87Operand(ctx, 0)";
+        const char* operation = nullptr;
+        bool reverse = false;
+        bool pop = false;
+        bool integer = false;
+        if (X87Arithmetic(mnemonic, operation, reverse, pop, integer)) {
+            const std::string first = reverse ? (memory ? MemoryValue(op0, integer) : operand(1)) : memory ? top : operand(0);
+            const std::string second = reverse ? (memory ? top : operand(0)) : (memory ? MemoryValue(op0, integer) : operand(1));
+            Line(std::format("rx::X87Compute(ctx, rx::X87Operation::{}, {}, {}, {}, {});", operation, first, second, memory ? "0" : std::to_string(StIndex(op0)), pop ? "true" : "false"));
+            return;
+        }
         switch (mnemonic) {
         case ZYDIS_MNEMONIC_FLD:
             Line(std::format("rx::X87Push(ctx, {});", memory ? MemoryValue(op0, false) : operand(0)));
