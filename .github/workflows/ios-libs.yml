@@ -31,7 +31,7 @@ permissions:
 
 jobs:
   ios-libs:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/build/r21-ue-20261225'
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 360
     defaults:
