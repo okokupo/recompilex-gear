@@ -117,9 +117,17 @@ function(anyps5_rx_bridges target libraryDir)
     add_dependencies(${target} ${target}_rx_bridges)
     target_sources(${target} PRIVATE ${output}/Bridges.cpp)
     target_link_libraries(${target} PRIVATE rx_runtime)
-    if(APPLE AND "${target}" IN_LIST RX_BRIDGE_CHECK_LIBRARIES)
-        add_custom_command(TARGET ${target} POST_BUILD
-            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/check_rx_bridges.py $<TARGET_FILE:${target}> ${output}/report.json
-            VERBATIM)
+    get_target_property(rxOwner ${target} SOURCE_DIR)
+    if(APPLE AND "${target}" IN_LIST RX_BRIDGE_CHECK_LIBRARIES AND rxOwner STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+        anyps5_rx_bridge_check(${target})
     endif()
+endfunction()
+
+function(anyps5_rx_bridge_check target)
+    if(NOT APPLE)
+        return()
+    endif()
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/check_rx_bridges.py $<TARGET_FILE:${target}> ${CMAKE_BINARY_DIR}/rx_bridges/${target}/report.json
+        VERBATIM)
 endfunction()
