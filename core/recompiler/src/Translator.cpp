@@ -98,6 +98,26 @@ bool IsVector(const ZydisDecodedOperand& operand) {
     return operand.type == ZYDIS_OPERAND_TYPE_REGISTER && VectorIndex(operand.reg.value) >= 0;
 }
 
+bool IsGather(ZydisMnemonic mnemonic) {
+    switch (mnemonic) {
+    case ZYDIS_MNEMONIC_VGATHERDPS: case ZYDIS_MNEMONIC_VGATHERDPD: case ZYDIS_MNEMONIC_VGATHERQPS: case ZYDIS_MNEMONIC_VGATHERQPD:
+    case ZYDIS_MNEMONIC_VPGATHERDD: case ZYDIS_MNEMONIC_VPGATHERDQ: case ZYDIS_MNEMONIC_VPGATHERQD: case ZYDIS_MNEMONIC_VPGATHERQQ:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool GatherUsesWideIndex(ZydisMnemonic mnemonic) {
+    return mnemonic == ZYDIS_MNEMONIC_VGATHERQPS || mnemonic == ZYDIS_MNEMONIC_VGATHERQPD || mnemonic == ZYDIS_MNEMONIC_VPGATHERQD ||
+        mnemonic == ZYDIS_MNEMONIC_VPGATHERQQ;
+}
+
+bool GatherUsesWideData(ZydisMnemonic mnemonic) {
+    return mnemonic == ZYDIS_MNEMONIC_VGATHERDPD || mnemonic == ZYDIS_MNEMONIC_VGATHERQPD || mnemonic == ZYDIS_MNEMONIC_VPGATHERDQ ||
+        mnemonic == ZYDIS_MNEMONIC_VPGATHERQQ;
+}
+
 bool IsMemory(const ZydisDecodedOperand& operand) {
     return operand.type == ZYDIS_OPERAND_TYPE_MEMORY && operand.mem.type != ZYDIS_MEMOP_TYPE_AGEN;
 }
@@ -257,6 +277,13 @@ private:
                 if (addresses.contains(target)) labels_.insert(target);
             }
             if (mnemonic == ZYDIS_MNEMONIC_JMP && decoded.Op(0).type != ZYDIS_OPERAND_TYPE_IMMEDIATE) indirectJump_ = true;
+            if (IsGather(mnemonic) && decoded.Visible() == 3 && IsVector(decoded.Op(0)) && IsVector(decoded.Op(2))) {
+                const ZydisRegister gatherIndex = IsMemory(decoded.Op(1)) ? decoded.Op(1).mem.index : decoded.Op(1).reg.value;
+                const int index = VectorIndex(gatherIndex);
+                usedVector_ |= 1u << VectorIndex(decoded.Op(2).reg.value);
+                writtenVector_ |= (1u << VectorIndex(decoded.Op(0).reg.value)) | (1u << VectorIndex(decoded.Op(2).reg.value));
+                if (index >= 0 && ZydisRegisterGetWidth(ZYDIS_MACHINE_MODE_LONG_64, gatherIndex) == 256) usedUpper_ |= 1u << index;
+            }
             if (mnemonic == ZYDIS_MNEMONIC_MWAITX) usedGpr_ |= (1u << 1) | (1u << 3);
             if (mnemonic == ZYDIS_MNEMONIC_MWAIT) usedGpr_ |= 1u << 1;
         }
@@ -405,7 +432,8 @@ private:
         for (unsigned index = 0; index < decoded.Visible(); ++index) {
             const auto& operand = decoded.Op(index);
             if (operand.type == ZYDIS_OPERAND_TYPE_REGISTER && !IsGpr(operand) && !IsVector(operand)) return false;
-            if (operand.type == ZYDIS_OPERAND_TYPE_MEMORY && operand.mem.index != ZYDIS_REGISTER_NONE && GprIndex(operand.mem.index) < 0) return false;
+            if (operand.type == ZYDIS_OPERAND_TYPE_MEMORY && operand.mem.index != ZYDIS_REGISTER_NONE && GprIndex(operand.mem.index) < 0 &&
+                (!IsGather(decoded.instruction.mnemonic) || VectorIndex(operand.mem.index) < 0)) return false;
             if (operand.type == ZYDIS_OPERAND_TYPE_MEMORY && operand.mem.segment != ZYDIS_REGISTER_DS && operand.mem.segment != ZYDIS_REGISTER_SS &&
                 operand.mem.segment != ZYDIS_REGISTER_ES && operand.mem.segment != ZYDIS_REGISTER_CS && operand.mem.segment != ZYDIS_REGISTER_FS &&
                 operand.mem.segment != ZYDIS_REGISTER_GS && operand.mem.segment != ZYDIS_REGISTER_NONE) {
@@ -764,11 +792,21 @@ private:
         case ZYDIS_MNEMONIC_BTS:
         case ZYDIS_MNEMONIC_BTR:
         case ZYDIS_MNEMONIC_BTC: {
-            if (!memory || op1.type != ZYDIS_OPERAND_TYPE_IMMEDIATE) return false;
-            const std::string mask = std::format("static_cast<{0}>({0}{{1}} << {1})", type, op1.imm.value.u & (w - 1));
+            if (!memory) return false;
             const std::string op = mnemonic == ZYDIS_MNEMONIC_BTS ? "Or" : mnemonic == ZYDIS_MNEMONIC_BTR ? "And" : "Xor";
+            if (op1.type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+                const std::string mask = std::format("static_cast<{0}>({0}{{1}} << {1})", type, op1.imm.value.u & (w - 1));
+                const std::string value = mnemonic == ZYDIS_MNEMONIC_BTR ? std::format("static_cast<{}>(~{})", type, mask) : mask;
+                fetch(op, value, std::format("flags.cf = (old & {}) != 0;", mask));
+                return true;
+            }
+            if (op1.type != ZYDIS_OPERAND_TYPE_REGISTER) return false;
+            const std::string offset = std::format("static_cast<std::int64_t>(static_cast<{}>({}))", Signed(w), Read(op1, w));
+            const std::string mask = std::format("static_cast<{0}>({0}{{1}} << ((rx_bit % {1} + {1}) % {1}))", type, w);
             const std::string value = mnemonic == ZYDIS_MNEMONIC_BTR ? std::format("static_cast<{}>(~{})", type, mask) : mask;
-            fetch(op, value, std::format("flags.cf = (old & {}) != 0;", mask));
+            Line(std::format("{{ const std::int64_t rx_bit = {};", offset));
+            Line(std::format("const {0} old = rx::AtomicFetch<{0}, rx::AtomicOp::{1}>(ea + static_cast<std::uint64_t>(rx_bit / {2}) * {3}, {4}); flags.cf = (old & {5}) != 0; }}",
+                type, op, w, w / 8, value, mask));
             return true;
         }
         case ZYDIS_MNEMONIC_XCHG:
@@ -832,7 +870,7 @@ private:
         }
         out_ << "    {\n";
         for (unsigned index = 0; index < decoded.Visible(); ++index) {
-            if (IsMemory(decoded.Op(index))) {
+            if (IsMemory(decoded.Op(index)) && !IsGather(instruction.mnemonic)) {
                 Line(std::format("const std::uint64_t ea = {};", EffectiveAddress(decoded, decoded.Op(index))));
                 Line("static_cast<void>(ea);");
                 break;
@@ -948,6 +986,16 @@ private:
             return;
         case ZYDIS_MNEMONIC_ADD: EmitBinary(decoded, "Add", true); return;
         case ZYDIS_MNEMONIC_ADC: EmitBinary(decoded, "Adc", true); return;
+        case ZYDIS_MNEMONIC_ADCX:
+        case ZYDIS_MNEMONIC_ADOX: {
+            const bool carry = mnemonic == ZYDIS_MNEMONIC_ADCX;
+            Line(std::format("{{ const {0} rx_a = {1}; const {0} rx_b = {2}; const unsigned __int128 rx_sum = static_cast<unsigned __int128>(rx_a) + rx_b + ({3} ? 1 : 0); {4} {5} }}",
+                Unsigned(width), Read(op0, width), Read(decoded.Op(1), width), carry ? "flags.cf" : "flags.of",
+                carry ? std::format("flags.cf = (rx_sum >> {}) != 0;", width)
+                      : std::format("flags.of = ((((rx_sum >> {0}) ^ (rx_sum >> {1})) & 1) != (((rx_a ^ rx_b) >> {1}) & 1));", width, width - 1),
+                Write(op0, width, std::format("static_cast<{}>(rx_sum)", Unsigned(width)))));
+            return;
+        }
         case ZYDIS_MNEMONIC_SUB: EmitBinary(decoded, "Sub", true); return;
         case ZYDIS_MNEMONIC_SBB: EmitBinary(decoded, "Sbb", true); return;
         case ZYDIS_MNEMONIC_CMP: EmitBinary(decoded, "Sub", false); return;
@@ -1635,6 +1683,48 @@ private:
         return true;
     }
 
+    bool EmitGather(const Decoded& decoded) {
+        const auto mnemonic = decoded.instruction.mnemonic;
+        const auto& op0 = decoded.Op(0);
+        const auto& op1 = decoded.Op(1);
+        const auto& op2 = decoded.Op(2);
+        if (decoded.Visible() != 3 || !IsMemory(op1) || !IsVector(op0) || !IsVector(op2)) return false;
+        const ZydisRegister gatherIndex = op1.mem.index;
+        const int i = VectorIndex(gatherIndex);
+        const int d = VectorIndex(op0.reg.value);
+        const int m = VectorIndex(op2.reg.value);
+        if (i < 0 || d < 0 || m < 0 || op0.size == 0) return false;
+        const unsigned indexBits = GatherUsesWideIndex(mnemonic) ? 64 : 32;
+        const unsigned dataBits = GatherUsesWideData(mnemonic) ? 64 : 32;
+        const unsigned indexWidth = ZydisRegisterGetWidth(ZYDIS_MACHINE_MODE_LONG_64, gatherIndex);
+        const unsigned lanes = std::min(op0.size / dataBits, indexWidth / indexBits);
+        const unsigned indexPerHalf = 128 / indexBits;
+        const unsigned dataPerHalf = 128 / dataBits;
+        const bool wide = op0.size == 256;
+        std::string base = "0";
+        if (op1.mem.base != ZYDIS_REGISTER_NONE && op1.mem.base != ZYDIS_REGISTER_RIP) base = std::format("static_cast<std::uint64_t>({})", ReadGpr(op1.mem.base));
+        if (op1.mem.disp.has_displacement && op1.mem.disp.value != 0) base += std::format(" + {}", Literal(static_cast<std::uint64_t>(op1.mem.disp.value)));
+        const unsigned scale = op1.mem.scale;
+        Line(std::format("{{ const std::uint64_t gather_base = {};", base));
+        Line(std::format("rx::V128 gather_data_0 = v{0}, gather_data_1 = {1}, gather_mask_0 = v{2}, gather_mask_1 = {3}, gather_index_0 = v{4}, gather_index_1 = {5};", d,
+            wide ? std::format("h{}", d) : "rx::V128{0, 0}", m, wide ? std::format("h{}", m) : "rx::V128{0, 0}", i, indexWidth == 256 ? std::format("h{}", i) : "rx::V128{0, 0}"));
+        for (unsigned lane = 0; lane < lanes; ++lane) {
+            const unsigned dataHalf = lane / dataPerHalf;
+            const unsigned dataIndex = lane % dataPerHalf;
+            Line(std::format("if ((rx::Lane<{0}>(gather_mask_{1}, {2}) >> {3}) != 0) {{ rx::SetLane<{0}>(gather_mask_{1}, {2}, 0); rx::SetLane<{0}>(gather_data_{4}, {5}, "
+                             "rx::Load<{0}>(gather_base + static_cast<std::uint64_t>(rx::Lane<{6}>(gather_index_{7}, {8})) * {9})); }}",
+                Unsigned(dataBits), dataHalf, dataIndex, dataBits - 1, dataHalf, dataIndex, Unsigned(indexBits), lane / indexPerHalf, lane % indexPerHalf, scale));
+        }
+        for (unsigned lane = lanes; !wide && lane < dataPerHalf; ++lane) {
+            Line(std::format("rx::SetLane<{0}>(gather_data_0, {1}, 0); rx::SetLane<{0}>(gather_mask_0, {1}, 0);", Unsigned(dataBits), lane));
+        }
+        std::string tail = std::format("v{0} = gather_data_0; h{0} = {1};", d, wide ? "gather_data_1" : "rx::V128{0, 0}");
+        if (d != m) tail += std::format(" v{0} = gather_mask_0; h{0} = {1};", m, wide ? "gather_mask_1" : "rx::V128{0, 0}");
+        Line(tail);
+        Line("}");
+        return true;
+    }
+
     bool EmitAvxVector(const Decoded& decoded) {
         const auto mnemonic = decoded.instruction.mnemonic;
         const auto& op0 = decoded.Op(0);
@@ -1648,6 +1738,7 @@ private:
             else registers.push_back(index);
         }
         const auto half = [&](unsigned operand, unsigned part) { return Half(decoded.Op(registers.at(operand)), part); };
+        if (IsGather(mnemonic)) return EmitGather(decoded);
         switch (mnemonic) {
         case ZYDIS_MNEMONIC_VPTEST:
             if (wide) Line(std::format("rx::TestFlags(flags, {}, {}, {}, {});", half(0, 0), half(1, 0), half(0, 1), half(1, 1)));
@@ -1925,6 +2016,10 @@ private:
             return true;
         }
         const auto& op0 = decoded.Op(0);
+        if (IsGpr(op0) && (mnemonic == ZYDIS_MNEMONIC_ADCX || mnemonic == ZYDIS_MNEMONIC_ADOX)) {
+            EmitBody(decoded);
+            return true;
+        }
         if (IsGpr(op0) && EmitBmi(decoded)) return true;
         if (IsVector(op0)) return EmitAvxVector(decoded);
         return EmitAvxToScalar(decoded);
