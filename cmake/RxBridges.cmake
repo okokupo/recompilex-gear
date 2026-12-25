@@ -12,6 +12,9 @@ if(ANYPS5_RX_GUEST)
     add_compile_definitions(APS5_RX_GUEST)
 endif()
 
+set(RX_BRIDGE_CHECK_LIBRARIES "THQGDSCore_Prospero_Release;EOSSDK-PS5-Shipping" CACHE STRING
+    "Libraries whose link fails when the library exports a function that rx_bridges.py reports as declared in no header")
+
 function(anyps5_rx_bridge_gate_test target libraryDir testName)
     if(NOT BUILD_TESTING OR WIN32 OR NOT TARGET rx_runtime)
         return()
@@ -114,4 +117,9 @@ function(anyps5_rx_bridges target libraryDir)
     add_dependencies(${target} ${target}_rx_bridges)
     target_sources(${target} PRIVATE ${output}/Bridges.cpp)
     target_link_libraries(${target} PRIVATE rx_runtime)
+    if(APPLE AND "${target}" IN_LIST RX_BRIDGE_CHECK_LIBRARIES)
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/check_rx_bridges.py $<TARGET_FILE:${target}> ${output}/report.json
+            VERBATIM)
+    endif()
 endfunction()
