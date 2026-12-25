@@ -4052,6 +4052,8 @@ std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<Im
     return functions;
 }
 
+constexpr const char* ModelIncludes = "#include \"rx/Vector.hpp\"\n#include \"rx/Jumps.hpp\"\n#include \"rx/X87.hpp\"\n";
+
 namespace {
 
 constexpr const char* PartPreamble = "#include \"Module.hpp\"\n\nnamespace rx_guest {\n\n";
@@ -4218,7 +4220,7 @@ void DistributeDefinitions(std::size_t parts, Store& store, Sink& sink) {
 
 void ModuleFiles(std::vector<TranslatedFile>& files, const std::vector<ImageSymbol>& functions) {
     std::ostringstream header;
-    header << "#pragma once\n\n#include \"rx/Vector.hpp\"\n#include \"rx/Jumps.hpp\"\n\n";
+    header << "#pragma once\n\n" << ModelIncludes << "\n";
     header << "extern \"C\" std::uint64_t rx_module_base;\n\n";
     header << "#pragma GCC visibility push(hidden)\n";
     header << "namespace rx_guest {\n\n";
@@ -4300,7 +4302,7 @@ TranslationOutput Translate(const ElfImage& image, const std::vector<ImageSymbol
     std::set<std::uint64_t> starts;
     for (const auto& function : functions) starts.insert(function.address);
     std::ostringstream source;
-    source << "#include \"rx/Vector.hpp\"\n#include \"rx/Jumps.hpp\"\n#include \"rx/X87.hpp\"\n\n";
+    source << ModelIncludes << "\n";
     source << "extern \"C\" std::uint64_t rx_module_base = 0;\n\n";
     for (const auto& function : functions) source << "static void " << FunctionName(function.address) << "(rx::GuestContext* ctx);\n";
     source << "\n";

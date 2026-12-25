@@ -234,6 +234,23 @@ void Forms() {
     Check(translation.report.unsupportedInstructions == 0, "an x87 instruction still emits a stop stub: " + UnsupportedList(translation.report));
     Check(Count(source, "rx::Unimplemented(") == 0, "a stop stub remains in the translated functions");
     Check(Count(source, "#include \"rx/X87.hpp\"") == 1, "the translated source includes the x87 model");
+    const auto split = rx::TranslateSplit(image, functions, 2);
+    std::string module;
+    std::string parts;
+    for (const auto& file : split.files) {
+        if (file.name == "Module.hpp") module = file.source;
+        if (file.name != "Module.hpp" && file.name != "Module.cpp") parts += file.source;
+        if (const char* dump = std::getenv("RX_X87_SPLIT_DUMP")) {
+            std::filesystem::create_directories(dump);
+            std::ofstream stream(std::filesystem::path(dump) / file.name, std::ios::binary | std::ios::trunc);
+            stream << file.source;
+        }
+    }
+    Check(Count(parts, "rx::X87Push(ctx, {0x3FFF, 0x8000000000000000ull});") == 1, "the split parts call the x87 model like the single source");
+    for (std::size_t at = source.find("#include \"rx/"); at != std::string::npos; at = source.find("#include \"rx/", at + 1)) {
+        const auto line = source.substr(at, source.find('\n', at) - at);
+        Check(Count(module, line) == 1, "the module header of the split translation lacks " + line + " (the split parts need it)");
+    }
     Check(Count(source, "rx::X87Push(ctx, {0x3FFF, 0x8000000000000000ull});") == 1, "fld1 pushes the constant 1.0");
     Check(Count(source, "rx::X87Push(ctx, {0, 0});") == 1, "fldz pushes the constant 0.0");
     Check(Count(source, "rx::X87Push(ctx, rx::X87Operand(ctx, 2));") == 1, "fld st(2) pushes a copy of ST(2)");
