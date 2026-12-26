@@ -447,6 +447,7 @@ void CommandBatch::release() noexcept {
         auto result = context.Resolved(&DeviceFunctions::getFenceStatus, "vkGetFenceStatus")(context.device, fence);
         if (result == VK_NOT_READY) result = context.Function<PFN_vkQueueWaitIdle>("vkQueueWaitIdle")(context.queue);
         if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) std::terminate();
+        if (result == VK_SUCCESS && submitRingSeq != 0) ::AgcDriver::SubmitRing::MarkDone(submitRingSeq);
     }
     if (commands) context.Function<PFN_vkFreeCommandBuffers>("vkFreeCommandBuffers")(context.device, context.pool, 1, &commands);
     if (fence) context.Function<PFN_vkDestroyFence>("vkDestroyFence")(context.device, fence, nullptr);
@@ -486,7 +487,10 @@ void CommandBatch::Submit() {
     submission.pCommandBuffers = &commands;
     timing.Mark("command_end");
     DestroyDeferredAtIdle(context);
-    Check(context.Function<PFN_vkQueueSubmit>("vkQueueSubmit")(context.queue, 1, &submission, fence), "vkQueueSubmit graphics");
+    submitRingSeq = ::AgcDriver::SubmitRing::Record(::AgcDriver::SubmitRing::Tag::Resource, 0, "resource batch kept=%zu validations=%zu", kept.size(), validations.size());
+    const auto submitResult = context.Function<PFN_vkQueueSubmit>("vkQueueSubmit")(context.queue, 1, &submission, fence);
+    if (submitResult != VK_SUCCESS) ::AgcDriver::SubmitRing::NoteResult(submitRingSeq, static_cast<std::int32_t>(submitResult));
+    Check(submitResult, "vkQueueSubmit graphics");
     pending = true;
     submitted = true;
     timing.Mark("queue_submit");
@@ -510,6 +514,7 @@ void CommandBatch::Wait() {
     }
     timing.Mark("fence_wait");
     if (result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST) pending = false;
+    if (result == VK_SUCCESS && submitRingSeq != 0) ::AgcDriver::SubmitRing::MarkDone(submitRingSeq);
     Check(result, "vkWaitForFences graphics");
     ReleaseStandalone();
     if (!validationChecked) {

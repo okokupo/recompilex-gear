@@ -5480,9 +5480,18 @@ void Recorder::Submit() {
     const bool holdsQueries = batch->queries != VK_NULL_HANDLE || batch->samples != VK_NULL_HANDLE || !batch->endedSamples.empty() || batch->segments != VK_NULL_HANDLE;
     if (context.queryBatchesNeedFence && batch->fence == VK_NULL_HANDLE && holdsQueries) batch->fence = takeFence();
     DestroyDeferredAtIdle(context);
+    char ringDispatch[96] = "";
+    if (batch->ringDispatches != 0)
+        std::snprintf(ringDispatch, sizeof(ringDispatch), " lastdisp=%ux%ux%u prog=0x%llx pipe=0x%llx%s", batch->ringGroups[0], batch->ringGroups[1], batch->ringGroups[2],
+                     static_cast<unsigned long long>(batch->ringProgram), static_cast<unsigned long long>(batch->ringPipeline), batch->ringIndirect ? " indirect" : "");
+    const std::uint64_t ringSeq = ::AgcDriver::SubmitRing::Record(
+        ::AgcDriver::SubmitRing::Tag::Recorder, ::AgcDriver::SubmitRing::ComposeId(id, serial), "batch=%llu:%llu q=%u guest=%u draws=%u disp=%u kept=%zu tl=%u fence=%u bar=%s%s", static_cast<unsigned long long>(id),
+        static_cast<unsigned long long>(serial), static_cast<unsigned>(batch->queue), batch->guestWork ? 1u : 0u, batch->ringDraws, batch->ringDispatches, batch->kept.size(),
+        timeline != VK_NULL_HANDLE ? 1u : 0u, batch->fence != VK_NULL_HANDLE ? 1u : 0u, MergeBarriers() ? "merged" : "full", ringDispatch);
     const auto submitStart = std::chrono::steady_clock::now();
     batch->submitStarted.store(true, std::memory_order_release);
     const auto result = function(queueSubmit, "vkQueueSubmit")(context.queue, 1, &submission, batch->fence);
+    if (result != VK_SUCCESS) ::AgcDriver::SubmitRing::NoteResult(ringSeq, static_cast<std::int32_t>(result));
     if (result == VK_ERROR_DEVICE_LOST) {
         const auto idle = context.Function<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle")(context.device);
         if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST) std::terminate();
@@ -6088,6 +6097,7 @@ void Recorder::finish(std::unique_ptr<Batch> batch, bool wait, int source, bool 
             Check(result, failedWait);
         }
     }
+    ::AgcDriver::SubmitRing::MarkDoneThrough(::AgcDriver::SubmitRing::Tag::Recorder, ::AgcDriver::SubmitRing::ComposeId(id, batch->serial));
     if (!publishActions || validationFailure != nullptr) {
         batch->validations.clear();
         batch->completions.clear();

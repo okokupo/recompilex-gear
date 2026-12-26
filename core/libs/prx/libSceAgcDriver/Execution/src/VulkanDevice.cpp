@@ -974,6 +974,7 @@ struct VulkanDevice::State {
         std::vector<std::byte> dumpFallback;
         std::uint32_t imageIndex = 0;
         bool inFlight = false;
+        std::uint64_t submitRingSeq = 0;
         // The blit reads the single scaler source, staging or upload objects (not a direct blit
         // from the resident image): the next use of those waits for this slot.
         bool shared = false;
@@ -1390,6 +1391,7 @@ struct VulkanDevice::State {
         VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         submit.commandBufferCount = 1;
         submit.pCommandBuffers = &commands;
+        static_cast<void>(::AgcDriver::SubmitRing::Record(::AgcDriver::SubmitRing::Tag::MetalfxCompose, 0, "metalfx compose %ux%u into %ux%u", width, height, extent.width, extent.height));
         check(DeviceFunction<PFN_vkQueueSubmit>("vkQueueSubmit")(queue, 1, &submit, slot.composeFence), "vkQueueSubmit metalfx compose");
     }
 
@@ -3119,6 +3121,7 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
         Graphics::DeviceLostHook() = [device = state->device, queue = state->queue, present = state->presentQueue, settle = state->settleQueue, sparse = state->sparseQueue, faultInfo, checkpointData, vendorDump = vendorBinary, owner = state.get(), reportResidency = checkpointsRequested]() noexcept {
             owner->hookActive.fetch_add(1, std::memory_order_acq_rel);
             try {
+                ::AgcDriver::SubmitRing::Print("device lost hook");
                 if (!owner->hookRetired.load(std::memory_order_acquire)) {
                     bool stateZero = owner->markerMapping == nullptr;
                     if (owner->markerMapping != nullptr) {
@@ -3218,6 +3221,7 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
         Graphics::DeviceLostOwner() = state.get();
         state->deviceLostHook = true;
     }
+    ::AgcDriver::SubmitRing::SetBeforePrint([]() noexcept { AgcDriver::AsyncLog::Get().FlushFor(std::chrono::milliseconds(500)); });
     APS5_LOG_OUT("Vulkan device ready device=%p queue=%p family=%u", reinterpret_cast<void*>(state->device), reinterpret_cast<void*>(state->queue), family);
     VkCommandPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -3706,7 +3710,9 @@ void VulkanDevice::WaitIdle() {
     if (state->settleQueue != VK_NULL_HANDLE) settleQueueLock.lock();
     std::unique_lock sparseQueueLock(state->sparseQueueMutex, std::defer_lock);
     if (state->sparseQueue != VK_NULL_HANDLE) sparseQueueLock.lock();
-    check(state->DeviceFunction<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle")(state->device), "vkDeviceWaitIdle");
+    const auto idle = state->DeviceFunction<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle")(state->device);
+    if (idle == VK_ERROR_DEVICE_LOST) ::AgcDriver::SubmitRing::Print("vkDeviceWaitIdle returned VK_ERROR_DEVICE_LOST");
+    check(idle, "vkDeviceWaitIdle");
     Graphics::CheckPixelFunctionLds(graphicsContext());
     APS5_LOG_CHARS_OUT_DEBUG("VulkanDevice::WaitIdle complete");
 }
@@ -5412,7 +5418,13 @@ bool VulkanDevice::present(std::uint32_t width, std::uint32_t height, bool opaqu
     timing.Mark("command_record_scale");
     // The slot's fence signaled (retired above) or was never used: the reset cannot block.
     check(state->DeviceFunction<PFN_vkResetFences>("vkResetFences")(state->device, 1, &slot.fence), "vkResetFences present");
-    check(state->DeviceFunction<PFN_vkQueueSubmit>("vkQueueSubmit")(state->queue, 1, &submit, slot.fence), "vkQueueSubmit clear");
+    const std::uint64_t ringSeq = ::AgcDriver::SubmitRing::Record(
+        ::AgcDriver::SubmitRing::Tag::Present, static_cast<unsigned long long>(state->presentCounters.presents + 1),
+        "frame=%llu img=%u clear=%u scaled=%u metalfx=%u drawn=%u plane=%u overlay=%u batches=%llu", static_cast<unsigned long long>(state->presentCounters.presents + 1), static_cast<unsigned>(index),
+        clearOnly ? 1u : 0u, upscaled ? 1u : 0u, metalfxFrame ? 1u : 0u, drawn ? 1u : 0u, plane != nullptr ? 1u : 0u, overlay ? 1u : 0u, static_cast<unsigned long long>(batchesAtBlit));
+    const auto presentSubmit = state->DeviceFunction<PFN_vkQueueSubmit>("vkQueueSubmit")(state->queue, 1, &submit, slot.fence);
+    if (presentSubmit != VK_SUCCESS) ::AgcDriver::SubmitRing::NoteResult(ringSeq, static_cast<std::int32_t>(presentSubmit));
+    check(presentSubmit, "vkQueueSubmit clear");
     if (metalfxFrame) {
         state->metalFxTimelineValue = metalfxDone;
         if (!state->metalFx->Submit(metalfxReady, metalfxDone)) {
@@ -5431,6 +5443,7 @@ bool VulkanDevice::present(std::uint32_t width, std::uint32_t height, bool opaqu
         slot.keptPlane = planeSource.resident;
         slot.imageIndex = index;
         slot.inFlight = true;
+        slot.submitRingSeq = ringSeq;
         slot.shared = shared;
         // Only a submitted readback is written after the fence (a failed submit tears the device down).
         slot.dumpRecorded = dumpFrame;
@@ -5529,6 +5542,7 @@ double VulkanDevice::RetirePresents(std::size_t keepInFlight) {
             timing.Mark("wait");
         }
         const bool dump = slot.dumpRecorded;
+        if (slot.submitRingSeq != 0) ::AgcDriver::SubmitRing::MarkDone(slot.submitRingSeq);
         state->RetireSlot(slot);
         retired = true;
         if (dump) timing.Mark("dump");
@@ -7326,6 +7340,7 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
     const std::uint32_t groupMultiplier = record.shader != nullptr && record.shader->program != nullptr ? record.shader->program->groupMultiplier : 1u;
     if (groupMultiplier != 1u && argumentImport != nullptr) throw std::runtime_error("Vulkan dispatch: a pipeline that multiplies the workgroups in x cannot run a dispatch whose counts the GPU reads");
     if (groupMultiplier != 1u) splitWaveDispatches.fetch_add(1, std::memory_order_relaxed);
+    recorder.NoteRingDispatch(record.x, record.y, record.z, record.programAddress, record.objects != nullptr ? reinterpret_cast<std::uintptr_t>(record.objects->pipeline) : 0, argumentImport != nullptr);
     if (split) {
         if (splitSlice->listed >= 0) {
             context.Resolved(&Graphics::DeviceFunctions::cmdDispatchIndirect, "vkCmdDispatchIndirect")(commands, state->splitSelectMemory->buffer->Handle(), (SplitSelectArgumentWords + 4ull * static_cast<std::uint64_t>(splitSlice->listed)) * sizeof(std::uint32_t));

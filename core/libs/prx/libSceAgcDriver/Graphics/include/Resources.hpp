@@ -130,6 +130,7 @@ private:
     VkFence fence = VK_NULL_HANDLE;
     bool pending = false;
     bool submitted = false;
+    std::uint64_t submitRingSeq = 0;
     std::vector<Validation> validations;
     std::exception_ptr validationFailure;
     bool validationChecked = false;

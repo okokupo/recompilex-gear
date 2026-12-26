@@ -75,8 +75,11 @@ bool LogicOpFormat(VkFormat format) {
 }
 
 bool PipelineBuildStartLogging() {
-    static const bool enabled = std::getenv("APS5_LOG_PIPELINE_BUILD_START") != nullptr;
-    return enabled && !PipelineJournalReplaying();
+    static const bool requested = std::getenv("APS5_LOG_PIPELINE_BUILD_START") != nullptr;
+    static const bool refused = std::getenv("APS5_NO_LOG_PIPELINE_BUILD_START") != nullptr;
+    if (refused) return false;
+    if (requested) return !PipelineJournalReplaying();
+    return true;
 }
 
 namespace {

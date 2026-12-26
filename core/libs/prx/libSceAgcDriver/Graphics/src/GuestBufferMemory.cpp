@@ -339,6 +339,7 @@ struct SettleBatch {
     std::vector<VkBuffer> aliases;
     std::vector<std::shared_ptr<RetiredImport>> retired;
     bool busy = false;
+    std::uint64_t submitRingSeq = 0;
 };
 
 enum class SettlePhase : std::uint8_t { Wanted, Submitted, Settled };
@@ -1431,11 +1432,16 @@ const char* settleImport(const Context& context, HostImports& state, const HostI
         VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         submit.commandBufferCount = 1;
         submit.pCommandBuffers = &settle.settleCommands;
-        if ((result = context.Function<PFN_vkQueueSubmit>("vkQueueSubmit")(context.settleQueue, 1, &submit, settle.settleFence)) != VK_SUCCESS) return "vkQueueSubmit (settle)";
+        const std::uint64_t ringSeq = ::AgcDriver::SubmitRing::Record(::AgcDriver::SubmitRing::Tag::SettleImport, 0, "settle import bytes=%llu", static_cast<unsigned long long>(entry.bytes));
+        if ((result = context.Function<PFN_vkQueueSubmit>("vkQueueSubmit")(context.settleQueue, 1, &submit, settle.settleFence)) != VK_SUCCESS) {
+            ::AgcDriver::SubmitRing::NoteResult(ringSeq, static_cast<std::int32_t>(result));
+            return "vkQueueSubmit (settle)";
+        }
 #ifdef _WIN32
         ++state.settlesWaited;
 #endif
         if ((result = context.Function<PFN_vkWaitForFences>("vkWaitForFences")(context.device, 1, &settle.settleFence, VK_TRUE, 10'000'000'000ull)) != VK_SUCCESS) return "vkWaitForFences (settle)";
+        ::AgcDriver::SubmitRing::MarkDone(ringSeq);
         return nullptr;
     };
     const char* step = run();
@@ -1543,7 +1549,11 @@ void submitSettleBatch(const Context& context, HostImports& state) {
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &batch.commands;
-    if ((result = context.Function<PFN_vkQueueSubmit>("vkQueueSubmit")(context.queue, 1, &submit, batch.fence)) != VK_SUCCESS) return fail("vkQueueSubmit (settle batch)");
+    batch.submitRingSeq = ::AgcDriver::SubmitRing::Record(::AgcDriver::SubmitRing::Tag::SettleBatch, batch.bases.size(), "settle batch copies=%zu", batch.bases.size());
+    if ((result = context.Function<PFN_vkQueueSubmit>("vkQueueSubmit")(context.queue, 1, &submit, batch.fence)) != VK_SUCCESS) {
+        ::AgcDriver::SubmitRing::NoteResult(batch.submitRingSeq, static_cast<std::int32_t>(result));
+        return fail("vkQueueSubmit (settle batch)");
+    }
     batch.busy = true;
     state.settlesSubmitted += batch.bases.size();
 }
@@ -1558,6 +1568,7 @@ void reapSettleBatches(const Context& context, HostImports& state) {
         if (!batch.busy) continue;
         const auto result = status(context.device, batch.fence);
         if (result == VK_NOT_READY) continue;
+        if (result == VK_SUCCESS && batch.submitRingSeq != 0) ::AgcDriver::SubmitRing::MarkDone(batch.submitRingSeq);
         for (const auto base : batch.bases) {
             const auto settle = state.pendingSettles.find(base);
             if (settle == state.pendingSettles.end() || settle->second.phase != SettlePhase::Submitted || settle->second.batch != index || settle->second.device != context.device) continue;
@@ -5092,14 +5103,21 @@ void runImportProbe(const Context& context, std::uint64_t base, std::uint64_t by
         if ((probe.result = context.Function<PFN_vkEndCommandBuffer>("vkEndCommandBuffer")(commands[2])) != VK_SUCCESS) return "vkEndCommandBuffer";
         const VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         if ((probe.result = context.Function<PFN_vkCreateFence>("vkCreateFence")(context.device, &fenceInfo, nullptr, &fence)) != VK_SUCCESS) return "vkCreateFence";
+        std::uint64_t ringSeq = 0;
         const auto execute = [&](VkCommandBuffer buffer) -> const char* {
             if ((probe.result = context.Function<PFN_vkResetFences>("vkResetFences")(context.device, 1, &fence)) != VK_SUCCESS) return "vkResetFences";
             VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
             submit.commandBufferCount = 1;
             submit.pCommandBuffers = &buffer;
-            if ((probe.result = context.Function<PFN_vkQueueSubmit>("vkQueueSubmit")(context.queue, 1, &submit, fence)) != VK_SUCCESS) return "vkQueueSubmit";
+            const int command = buffer == commands[1] ? 1 : buffer == commands[2] ? 2 : 0;
+            ringSeq = ::AgcDriver::SubmitRing::Record(::AgcDriver::SubmitRing::Tag::ClearImports, static_cast<std::uint64_t>(command), "clear host imports bytes=%llu cmd=%d", static_cast<unsigned long long>(bytes), command);
+            if ((probe.result = context.Function<PFN_vkQueueSubmit>("vkQueueSubmit")(context.queue, 1, &submit, fence)) != VK_SUCCESS) {
+                ::AgcDriver::SubmitRing::NoteResult(ringSeq, static_cast<std::int32_t>(probe.result));
+                return "vkQueueSubmit";
+            }
             submitted = true;
             if ((probe.result = context.Function<PFN_vkWaitForFences>("vkWaitForFences")(context.device, 1, &fence, VK_TRUE, 10'000'000'000ull)) != VK_SUCCESS) return "vkWaitForFences";
+            ::AgcDriver::SubmitRing::MarkDone(ringSeq);
             submitted = false;
             return nullptr;
         };
