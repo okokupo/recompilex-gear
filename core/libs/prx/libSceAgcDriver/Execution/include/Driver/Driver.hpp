@@ -21,6 +21,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/Texture.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderInputState.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Mutex.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/HangDump.hpp"
 #include "prx/libc/include/Shutdown.hpp"
 #include <array>
 #include <atomic>
@@ -73,6 +74,8 @@ public:
     ~Driver();
     void Shutdown();
     void WaitIdle();
+    // The translated SPIR-V and guest words of the compute programs at `addresses` that the dispatch cache still holds (the device-lost dump, see HangDump.hpp).
+    [[nodiscard]] std::vector<AgcDriver::HangDump::Program> HangDumpPrograms(std::span<const std::uint64_t> addresses, std::size_t maxPrograms);
     std::uint64_t DispatchesAdoptedAhead() const;
     std::uint64_t DispatchesRejectedAhead() const;
     void SetAheadAdoptHook(void (*hook)());

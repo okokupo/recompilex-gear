@@ -138,8 +138,19 @@ public:
     bool DmaBufImportSelected() const;
     // Drains everything under the caller's GpuMutex: recorder Sync plus vkDeviceWaitIdle. For suspend,
     // resize, device replacement, CPU fill fallback and APS5_DRAIN_ALL; the packet-loop drains use the
-    // three-step form below so the GPU wait happens without the mutex.
-    void WaitIdle();
+    // three-step form below so the GPU wait happens without the mutex. The flushed `[gpu] wait-idle`
+    // line names the cause and, for the presentation paths, the size and format change that asked
+    // for it: a device lost inside this wait is read with the line above it.
+    struct IdleCause {
+        const char* reason = "other";
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        bool sized = false;
+        std::uint32_t format = 0;
+        bool formatted = false;
+    };
+    void WaitIdle() { WaitIdle(IdleCause{}); }
+    void WaitIdle(const IdleCause& cause);
     void PrepareForReplacement();
     void DropGraphicsPipelines();
     void startJournalReplay();

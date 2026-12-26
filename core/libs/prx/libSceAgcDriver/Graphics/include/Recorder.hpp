@@ -465,15 +465,19 @@ public:
     void NoteRingDraw() noexcept {
         if (open != nullptr) ++open->ringDraws;
     }
+    static constexpr std::size_t RingDispatchSlots = 4;
     void NoteRingDispatch(std::uint32_t x, std::uint32_t y, std::uint32_t z, std::uint64_t program, std::uintptr_t pipeline, bool indirect) noexcept {
         if (open == nullptr) return;
+        if (open->ringDispatches < RingDispatchSlots) {
+            auto& slot = open->ringDispatch[open->ringDispatches];
+            slot.x = x;
+            slot.y = y;
+            slot.z = z;
+            slot.program = program;
+            slot.pipeline = pipeline;
+            slot.indirect = indirect;
+        }
         ++open->ringDispatches;
-        open->ringGroups[0] = x;
-        open->ringGroups[1] = y;
-        open->ringGroups[2] = z;
-        open->ringProgram = program;
-        open->ringPipeline = pipeline;
-        open->ringIndirect = indirect;
     }
     void NoteFaultToken(AgcDriver::FaultToken token) noexcept;
     bool QueuesSampleDumps() const;
@@ -948,10 +952,17 @@ private:
         std::uint32_t writeBackCompletionCount = 0;
         std::uint32_t ringDraws = 0;
         std::uint32_t ringDispatches = 0;
-        std::uint32_t ringGroups[3] = {0, 0, 0};
-        std::uint64_t ringProgram = 0;
-        std::uintptr_t ringPipeline = 0;
-        bool ringIndirect = false;
+        // The first RingDispatchSlots dispatches of the batch, for the submit ring printed on a device loss.
+        struct RingDispatch {
+            std::uint32_t x = 0;
+            std::uint32_t y = 0;
+            std::uint32_t z = 0;
+            std::uint64_t program = 0;
+            std::uintptr_t pipeline = 0;
+            bool indirect = false;
+        };
+        RingDispatch ringDispatch[RingDispatchSlots];
+        std::uint64_t ringSeq = 0;
         // The ranges of the completion labels also stored on the GPU, and whether each entered the
         // pending count (NoteWrittenBack counts one the first time a write-back overlaps it).
         struct CompletionLabel {

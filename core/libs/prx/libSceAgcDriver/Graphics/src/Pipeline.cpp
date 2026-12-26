@@ -119,8 +119,16 @@ std::string PipelineBuildStartLine(std::uint64_t thread, std::string_view kind, 
     return buildStartLine(thread, kind, stages);
 }
 
-std::string ComputePipelineBuildStartLine(std::uint64_t thread, const ShaderRecompiler::RecompileResult& shader) {
-    return buildStartLine(thread, "compute", buildStartStage(static_cast<std::uint32_t>(ShaderRecompiler::ShaderStage::Compute), shader));
+std::string ComputePipelineBuildStartLine(std::uint64_t thread, const ShaderRecompiler::RecompileResult& shader, std::uint64_t programAddress) {
+    std::string line = buildStartLine(thread, "compute", buildStartStage(static_cast<std::uint32_t>(ShaderRecompiler::ShaderStage::Compute), shader));
+    if (programAddress != 0) {
+        char tail[40];
+        std::snprintf(tail, sizeof(tail), " prog=0x%llx", static_cast<unsigned long long>(programAddress));
+        line.pop_back();
+        line += tail;
+        line += '\n';
+    }
+    return line;
 }
 
 void LogPipelineBuildStart(std::string_view kind, std::span<const CompiledShader> shaders) {
@@ -137,8 +145,15 @@ void ReportRefusedPipeline(VkResult result, const State& state, std::span<const 
     std::fprintf(stderr, "[pipeline] the graphics driver refused a pipeline (Vulkan result %d)%s; %s\n", static_cast<int>(result), sizes.c_str(), PipelineBuildStartLine(currentThreadHash(), "graphics", shaders).c_str());
 }
 
-void LogComputePipelineBuildStart(const ShaderRecompiler::RecompileResult& shader) {
-    writeBuildStart(ComputePipelineBuildStartLine(currentThreadHash(), shader));
+void LogComputePipelineBuildStart(const ShaderRecompiler::RecompileResult& shader, std::uint64_t programAddress) {
+    writeBuildStart(ComputePipelineBuildStartLine(currentThreadHash(), shader, programAddress));
+}
+
+void LogComputePipelineBuilt(std::uint64_t programAddress, std::uintptr_t pipeline, const ShaderRecompiler::RecompileResult& shader, const char* kind) {
+    const auto identity = DescribedPipelineIdentity(shader);
+    std::fprintf(stderr, "[pipecache] built compute%s prog=0x%llx pipe=0x%llx module %016llx%016llx spirv %zu words\n", kind != nullptr ? kind : "", static_cast<unsigned long long>(programAddress),
+                 static_cast<unsigned long long>(pipeline), static_cast<unsigned long long>(identity.high), static_cast<unsigned long long>(identity.low), static_cast<std::size_t>(shader.spirv.size()));
+    std::fflush(stderr);
 }
 
 void LogPipelineStatistics_nid_no_patch(const Context& context, VkPipeline pipeline, std::span<const CompiledShader> shaders) {

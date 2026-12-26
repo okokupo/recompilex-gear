@@ -3122,6 +3122,7 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
         Graphics::DeviceLostHook() = [device = state->device, queue = state->queue, present = state->presentQueue, settle = state->settleQueue, sparse = state->sparseQueue, faultInfo, checkpointData, vendorDump = vendorBinary, owner = state.get(), reportResidency = checkpointsRequested]() noexcept {
             owner->hookActive.fetch_add(1, std::memory_order_acq_rel);
             try {
+                ::AgcDriver::SubmitRing::NoteLost();
                 ::AgcDriver::SubmitRing::Print("device lost hook");
                 if (!owner->hookRetired.load(std::memory_order_acquire)) {
                     bool stateZero = owner->markerMapping == nullptr;
@@ -3674,7 +3675,7 @@ void VulkanDevice::PrepareForReplacement() {
     DriverDetail::AwaitLibraryPrebuilds();
     Graphics::FlushCachedTextures(state->device);
     Graphics::PublishAllShadows(state->context, Graphics::PublishReason::Teardown);
-    WaitIdle();
+    WaitIdle({"teardown"});
     if (state->textureService) state->textureService->StopWorker();
     Graphics::DestroyShadows(state->device);
     // The replacement's draws never find this device's pipelines (the store keys on the device), and
@@ -3691,11 +3692,18 @@ void VulkanDevice::DropGraphicsPipelines() {
         state->journalReplay->Wait();
         state->journalReplay.reset();
     }
-    WaitIdle();
+    WaitIdle({"teardown"});
     Graphics::ClearCachedPipelines(state->device);
 }
 
-void VulkanDevice::WaitIdle() {
+void VulkanDevice::WaitIdle(const IdleCause& cause) {
+    {
+        char size[24] = "?";
+        if (cause.sized) std::snprintf(size, sizeof(size), "%ux%u", cause.width, cause.height);
+        std::fprintf(stderr, "[gpu] wait-idle: reason=%s old=%ux%u new=%s fmt=%u/%u%s%u\n", cause.reason != nullptr ? cause.reason : "other", state->extent.width, state->extent.height, size,
+                     static_cast<unsigned>(state->surfaceFormat), static_cast<unsigned>(state->surfaceColorSpace), cause.formatted ? " newfmt=" : "", cause.formatted ? cause.format : 0u);
+        std::fflush(stderr);
+    }
     APS5_LOG_CHARS_OUT_DEBUG("VulkanDevice::WaitIdle begin");
     static_cast<void>(Graphics::StorageTexture::StoreDrawnLinear("wait idle"));
     RetirePresents(0);
@@ -3712,7 +3720,10 @@ void VulkanDevice::WaitIdle() {
     std::unique_lock sparseQueueLock(state->sparseQueueMutex, std::defer_lock);
     if (state->sparseQueue != VK_NULL_HANDLE) sparseQueueLock.lock();
     const auto idle = state->DeviceFunction<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle")(state->device);
-    if (idle == VK_ERROR_DEVICE_LOST) ::AgcDriver::SubmitRing::Print("vkDeviceWaitIdle returned VK_ERROR_DEVICE_LOST");
+    if (idle == VK_ERROR_DEVICE_LOST) {
+        ::AgcDriver::SubmitRing::NoteLost();
+        ::AgcDriver::SubmitRing::Print("vkDeviceWaitIdle returned VK_ERROR_DEVICE_LOST");
+    }
     check(idle, "vkDeviceWaitIdle");
     Graphics::CheckPixelFunctionLds(graphicsContext());
     APS5_LOG_CHARS_OUT_DEBUG("VulkanDevice::WaitIdle complete");
@@ -4581,13 +4592,13 @@ void VulkanDevice::recreateSwapchain(std::uint32_t width, std::uint32_t height, 
         width = surface.currentExtent.width;
         height = surface.currentExtent.height;
         if (width == 0 || height == 0) {
-            WaitIdle();
+            WaitIdle({"resize", 0, 0, true});
             state->extent = {0, 0};
             return;
         }
         if (!force && state->extent.width == width && state->extent.height == height) return;
     }
-    WaitIdle();
+    WaitIdle({"resize", width, height, true});
     refreshSurfaceFormats();
     if (state->surfaceColorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT) {
         const bool offered = std::any_of(state->surfaceFormats.begin(), state->surfaceFormats.end(), [&](const VkSurfaceFormatKHR& format) { return format.format == state->surfaceFormat && format.colorSpace == state->surfaceColorSpace; });
@@ -4696,7 +4707,7 @@ void VulkanDevice::SelectDynamicRange(const DisplayBuffer* buffer) {
         if (metadataStale) setHdrMetadata();
         return;
     }
-    WaitIdle();
+    WaitIdle({"format", state->extent.width, state->extent.height, true, static_cast<std::uint32_t>(wanted.format), true});
     useSurfaceFormat(wanted);
     recreateSwapchain(state->extent.width, state->extent.height, true);
 }
@@ -5543,7 +5554,7 @@ double VulkanDevice::RetirePresents(std::size_t keepInFlight) {
             timing.Mark("wait");
         }
         const bool dump = slot.dumpRecorded;
-        if (slot.submitRingSeq != 0) ::AgcDriver::SubmitRing::MarkDone(slot.submitRingSeq);
+        if (slot.submitRingSeq != 0) ::AgcDriver::SubmitRing::MarkDone(slot.submitRingSeq, ::AgcDriver::SubmitRing::How::Fence);
         state->RetireSlot(slot);
         retired = true;
         if (dump) timing.Mark("dump");
@@ -7557,10 +7568,11 @@ std::shared_ptr<ComputePipelineObjects> VulkanDevice::createComputePipeline(cons
         }
     }
     if (profile && shader.spirv.size() > 100000) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] creating a pipeline for %zu SPIR-V words (program 0x%llx)\n", shader.spirv.size(), static_cast<unsigned long long>(programAddress));
-    if (Graphics::PipelineBuildStartLogging()) Graphics::LogComputePipelineBuildStart(shader);
+    if (Graphics::PipelineBuildStartLogging()) Graphics::LogComputePipelineBuildStart(shader, programAddress);
     CreateComputePipeline(state->device, state->DeviceFunction<PFN_vkCreateComputePipelines>("vkCreateComputePipelines"), context.pipelineCache, objects->module, objects->layout, pipelineFlags, stageFlags, specialization.Info(), subgroupSize, &objects->pipeline, context.pipelineCacheSynchronization);
     objects->destroyModule(objects->device, objects->module, nullptr);
     objects->module = VK_NULL_HANDLE;
+    if (Graphics::PipelineBuildStartLogging()) Graphics::LogComputePipelineBuilt(programAddress, reinterpret_cast<std::uintptr_t>(objects->pipeline), shader, "");
     if (!state->probingFloatControls) {
         computePipelinesCreated.fetch_add(1, std::memory_order_relaxed);
         state->computePipelinesCreated.fetch_add(1, std::memory_order_relaxed);
@@ -7587,13 +7599,14 @@ VkPipeline VulkanDevice::specializedComputePipeline(const Graphics::Context& con
     VkShaderModule module = Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, shader.spirv.data(), shader.spirv.size() * sizeof(std::uint32_t), "vkCreateShaderModule");
     VkPipeline pipeline = VK_NULL_HANDLE;
     try {
-        if (Graphics::PipelineBuildStartLogging()) Graphics::LogComputePipelineBuildStart(shader);
+        if (Graphics::PipelineBuildStartLogging()) Graphics::LogComputePipelineBuildStart(shader, programAddress);
         CreateComputePipeline(state->device, state->DeviceFunction<PFN_vkCreateComputePipelines>("vkCreateComputePipelines"), context.pipelineCache, module, objects.layout, computePipelineFlags(), computeStageFlags(shader), specialization.Info(), computeSubgroupSize(shader), &pipeline, context.pipelineCacheSynchronization);
     } catch (...) {
         objects.destroyModule(objects.device, module, nullptr);
         throw;
     }
     objects.destroyModule(objects.device, module, nullptr);
+    if (Graphics::PipelineBuildStartLogging()) Graphics::LogComputePipelineBuilt(programAddress, reinterpret_cast<std::uintptr_t>(pipeline), shader, " variant");
     computePipelinesCreated.fetch_add(1, std::memory_order_relaxed);
     state->computePipelinesCreated.fetch_add(1, std::memory_order_relaxed);
     if (GuestMemory::GpuMutex().HeldByThisThread()) computePipelinesCreatedLocked.fetch_add(1, std::memory_order_relaxed);

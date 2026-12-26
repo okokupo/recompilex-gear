@@ -445,9 +445,13 @@ void CommandBatch::release() noexcept {
     GuestWorkMark::Forget(commands);
     if (pending) {
         auto result = context.Resolved(&DeviceFunctions::getFenceStatus, "vkGetFenceStatus")(context.device, fence);
-        if (result == VK_NOT_READY) result = context.Function<PFN_vkQueueWaitIdle>("vkQueueWaitIdle")(context.queue);
+        auto how = ::AgcDriver::SubmitRing::How::Fence;
+        if (result == VK_NOT_READY) {
+            result = context.Function<PFN_vkQueueWaitIdle>("vkQueueWaitIdle")(context.queue);
+            how = ::AgcDriver::SubmitRing::How::QueueIdle;
+        }
         if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) std::terminate();
-        if (result == VK_SUCCESS && submitRingSeq != 0) ::AgcDriver::SubmitRing::MarkDone(submitRingSeq);
+        if (result == VK_SUCCESS && submitRingSeq != 0) ::AgcDriver::SubmitRing::MarkDone(submitRingSeq, how);
     }
     if (commands) context.Function<PFN_vkFreeCommandBuffers>("vkFreeCommandBuffers")(context.device, context.pool, 1, &commands);
     if (fence) context.Function<PFN_vkDestroyFence>("vkDestroyFence")(context.device, fence, nullptr);
@@ -514,7 +518,7 @@ void CommandBatch::Wait() {
     }
     timing.Mark("fence_wait");
     if (result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST) pending = false;
-    if (result == VK_SUCCESS && submitRingSeq != 0) ::AgcDriver::SubmitRing::MarkDone(submitRingSeq);
+    if (result == VK_SUCCESS && submitRingSeq != 0) ::AgcDriver::SubmitRing::MarkDone(submitRingSeq, ::AgcDriver::SubmitRing::How::Fence);
     Check(result, "vkWaitForFences graphics");
     ReleaseStandalone();
     if (!validationChecked) {

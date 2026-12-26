@@ -1,0 +1,11 @@
+if(BUILD_TESTING AND TARGET agc_hang_dump_tests)
+    # Each case is its own process: Enabled() reads APS5_NO_HANG_DUMP once and the override case needs its directory variable.
+    foreach(case root write none)
+        add_test(NAME agc_hang_dump_${case} COMMAND agc_hang_dump_tests ${case})
+        set_tests_properties(agc_hang_dump_${case} PROPERTIES TIMEOUT 20)
+    endforeach()
+    add_test(NAME agc_hang_dump_override COMMAND agc_hang_dump_tests override)
+    set_tests_properties(agc_hang_dump_override PROPERTIES ENVIRONMENT "APS5_HANG_DUMP_DIR=/tmp/hang-here" TIMEOUT 20)
+    add_test(NAME agc_hang_dump_off COMMAND agc_hang_dump_tests off)
+    set_tests_properties(agc_hang_dump_off PROPERTIES ENVIRONMENT "APS5_NO_HANG_DUMP=1" TIMEOUT 20)
+endif()

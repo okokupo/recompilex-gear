@@ -1441,7 +1441,7 @@ const char* settleImport(const Context& context, HostImports& state, const HostI
         ++state.settlesWaited;
 #endif
         if ((result = context.Function<PFN_vkWaitForFences>("vkWaitForFences")(context.device, 1, &settle.settleFence, VK_TRUE, 10'000'000'000ull)) != VK_SUCCESS) return "vkWaitForFences (settle)";
-        ::AgcDriver::SubmitRing::MarkDone(ringSeq);
+        ::AgcDriver::SubmitRing::MarkDone(ringSeq, ::AgcDriver::SubmitRing::How::Fence);
         return nullptr;
     };
     const char* step = run();
@@ -1568,7 +1568,7 @@ void reapSettleBatches(const Context& context, HostImports& state) {
         if (!batch.busy) continue;
         const auto result = status(context.device, batch.fence);
         if (result == VK_NOT_READY) continue;
-        if (result == VK_SUCCESS && batch.submitRingSeq != 0) ::AgcDriver::SubmitRing::MarkDone(batch.submitRingSeq);
+        if (result == VK_SUCCESS && batch.submitRingSeq != 0) ::AgcDriver::SubmitRing::MarkDone(batch.submitRingSeq, ::AgcDriver::SubmitRing::How::Fence);
         for (const auto base : batch.bases) {
             const auto settle = state.pendingSettles.find(base);
             if (settle == state.pendingSettles.end() || settle->second.phase != SettlePhase::Submitted || settle->second.batch != index || settle->second.device != context.device) continue;
@@ -5117,7 +5117,7 @@ void runImportProbe(const Context& context, std::uint64_t base, std::uint64_t by
             }
             submitted = true;
             if ((probe.result = context.Function<PFN_vkWaitForFences>("vkWaitForFences")(context.device, 1, &fence, VK_TRUE, 10'000'000'000ull)) != VK_SUCCESS) return "vkWaitForFences";
-            ::AgcDriver::SubmitRing::MarkDone(ringSeq);
+            ::AgcDriver::SubmitRing::MarkDone(ringSeq, ::AgcDriver::SubmitRing::How::Fence);
             submitted = false;
             return nullptr;
         };

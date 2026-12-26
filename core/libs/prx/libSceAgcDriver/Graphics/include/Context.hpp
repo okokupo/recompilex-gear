@@ -9,6 +9,7 @@
 #include "prx/libc/include/PrimedSharedMutex.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryBudget.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/SubmitRing.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/HangDump.hpp"
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -75,7 +76,10 @@ inline const void*& DeviceLostOwner() {
 }
 
 inline void ReportDeviceLost() {
+    ::AgcDriver::SubmitRing::NoteLost();
     ::AgcDriver::SubmitRing::Print("device lost reported");
+    static std::atomic<bool> dumped{false};
+    if (!dumped.exchange(true)) ::AgcDriver::HangDump::WriteRecent(stderr);
     static std::atomic<bool> reported{false};
     if (DeviceLostHook() && !reported.exchange(true)) DeviceLostHook()();
 }

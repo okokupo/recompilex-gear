@@ -1,0 +1,5 @@
+# libSceAgcDriver
+
+## add Functional
+
+- [Submit ring, second version](../../../core/libs/prx/libSceAgcDriver/Graphics/include/SubmitRing.hpp) (libSceAgcDriver) - on a device loss the ring also says for every `vkQueueSubmit` whether a thread was inside `Recorder::finish(wait)` for it (`wait=1`), how long ago its completion was observed (`doneAge`, `-` never), how it was observed (`how`: a wait returned, a timeline or fence read, a fence, vkQueueWaitIdle, or flushed by a later batch of the same recorder, which a lost device releases without the work having run), every dispatch of a batch up to four (group counts, program address, pipeline handle) instead of the last one, and how long before the print the driver first saw `VK_ERROR_DEVICE_LOST` (`sinceLost`). The reading of `done=1 how=t` entries within a few milliseconds of `sinceLost` as "released by the loss" is an inference from the MoltenVK source of a local copy, not from the device, and the ring's 64 entries cover only the last 1.75 s of the r24 run. Closes when: a device log names one dispatch batch as `wait=1` or as the newest `done=0` entry, and its `prog=` matches a `[pipecache] built compute` line.
