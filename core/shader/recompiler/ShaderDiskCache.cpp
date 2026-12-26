@@ -2085,11 +2085,12 @@ std::uint64_t SourceVersion() {
 
 std::uint64_t SourceVersionFor(const NanSpeculationConfig& speculation, bool exactF32) {
     auto version = exactF32 ? Generated::SourceVersion : Generated::SourceVersion ^ 0x9e3779b97f4a7c15ull;
-    if (!speculation.enabled) return version;
     const auto mix = [&](std::uint64_t value) {
         version = (version ^ value) * 0x9e3779b97f4a7c15ull;
         version ^= version >> 29u;
     };
+    if (CoherentAtomicLoads()) mix(0x94d049bb133111ebull);
+    if (!speculation.enabled) return version;
     mix(0x6a09e667f3bcc909ull);
     mix(speculation.minimumVectorInstructions);
     mix(speculation.maximumVectorInstructions);

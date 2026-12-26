@@ -270,6 +270,11 @@ bool ExactF32Arithmetic() {
     return exact;
 }
 
+bool CoherentAtomicLoads() {
+    static const bool enabled = std::getenv("APS5_COHERENT_ATOMIC_LOADS") != nullptr || std::getenv("APS5_NO_COHERENT_ATOMIC_LOADS") == nullptr;
+    return enabled;
+}
+
 DebugProbe DebugProbeConfig() {
     static const DebugProbe parsed = [] {
         DebugProbe result;
