@@ -963,6 +963,7 @@ The code reads environment names through `getenv`, `IsEnvironmentSet`, `kibSetti
 
 | Name | Kind | Source | Default | Description |
 |------|------|--------|---------|-------------|
+| `ANYPS5_VULKAN_LIBRARY` | string | `core/libs/prx/libkernel/UeCommandLine/UeCommandLine.cpp` |  | path of the Vulkan loader library: the driver loads it instead of the default loader (`libvulkan.1.dylib` on Apple), and the Unreal command line is changed to turn Nanite off only when this file does not contain `vkCmdDrawMeshTasksEXT`; the player sets it to its bundled MoltenVK |
 | `APS5_UE_KEEP_NANITE` | presence | `core/libs/prx/libkernel/UeCommandLine/include/UeCommandLine.hpp` |  | keeps Nanite on: a game the UE allocator identified as Unreal Engine 5 no longer gets `-r.Nanite=0` and the two `-ini:Engine:…` overrides appended to the command line it reads from `/app0/uecommandline.txt` (they are appended when the Vulkan library named by `ANYPS5_VULKAN_LIBRARY` has no `vkCmdDrawMeshTasksEXT`) |
 | `ANYPS5_FIRMWARE_VERSION` | string | `core/libs/prx/libkernel/System/src/SoftwareVersion.cpp` | `01.000.000` | guest firmware version for Prospero software version and allowed SDK queries; captured at library load in `MM.mmm.ppp` decimal form; unset or empty uses the default; a query that needs a malformed setting returns `SCE_KERNEL_ERROR_EINVAL` without writing the output or changing errno |
 | `ANYPS5_LOADEXEC_ARGV_SKIP` | string | `core/libs/prx/libkernel/System/src/Process.cpp` |  | on Windows, set to `1` to drop the first process argument and clear the variable |
