@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/SnapshotDiagnostic.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ProfileOutput.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Driver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Synchronization/WaitMemory.hpp"
@@ -75,6 +76,7 @@ public:
 
     void Blocked() { blocked = true; }
     void Exit(const char* name) { exit = name; }
+    const char* Reason() const { return exit ? exit : "exception"; }
 
 private:
     TraceThread* trace;
@@ -240,10 +242,32 @@ void Driver::waitMemory(std::span<const std::uint32_t> packet, std::uint32_t que
         if (writer == queue) epochPoint.bump = false;
         else epochPoint.since = storeOrderingSince(packet, awaited, awaitedBytes, received, queue);
     };
+    struct Observation {
+        const WaitAttribution& attribution;
+        std::span<const std::uint32_t> packet;
+        std::uint32_t queue;
+        std::uint64_t address;
+        bool wide;
+        std::chrono::steady_clock::time_point start;
+        std::uint64_t last = 0;
+        bool sampled = false;
+        ~Observation() {
+            if (!Graphics::SnapshotDiagnostic::Enabled()) return;
+            using namespace Graphics::SnapshotDiagnostic;
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+            const Word ref = wide ? packet[4] | (Word(packet[5]) << 32u) : packet[4];
+            const Word mask = wide ? packet[6] | (Word(packet[7]) << 32u) : packet[5];
+            Note(ms >= 1000 ? Event::Slow : Event::Wait, WaitFormat, queue, Word(address), packet[1] & 7u, ref, mask, int(sampled), Word(last), attribution.Reason(), Word(ms));
+        }
+    } observation{attribution, packet, queue, awaited, wide, entered};
     bool ownStoreUnlanded = false;
     const auto memorySatisfied = [&] {
         ownStoreUnlanded = false;
-        if (!Pm4::WaitSatisfiedUnchecked(packet)) return false;
+        if (Graphics::SnapshotDiagnostic::Enabled()) {
+            observation.last = Pm4::LoadLabel(awaited, awaitedBytes);
+            observation.sampled = true;
+            if (!Pm4::WaitComparesValue(packet, observation.last)) return false;
+        } else if (!Pm4::WaitSatisfiedUnchecked(packet)) return false;
         if (requireMemory || !OwnStoreRejects(packet, awaited, awaitedBytes, queue)) return true;
         ownStoreUnlanded = true;
         return false;

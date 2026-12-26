@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/Pipeline.hpp"
 #include "prx/libSceAgcDriver/Execution/include/CaptureTrace.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Driver.hpp"
 #include "Optimization/ResourceProgram.hpp"
@@ -1348,11 +1349,19 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
         }
     }
     if (tail.queue != nullptr && tail.queue->splitPrepare) return DrawVerdict::Nothing;
+    std::shared_ptr<const Graphics::SnapshotDiagnostic::Origin> captureOrigin;
+    if (Graphics::SnapshotDiagnostic::Enabled() && !memory.empty() && !compiledStages.empty() && compiledStages.front() != nullptr && !programs.empty()) {
+        const auto pc = programs.front().binary.codeAddress;
+        const auto identity = Graphics::DescribedPipelineIdentity(*compiledStages.front());
+        const auto at = packetOffset;
+        const auto op = ((at < submission.commands.size() ? submission.commands[at] : packet[0]) >> 8u) & 0xffu;
+        captureOrigin = std::make_shared<Graphics::SnapshotDiagnostic::Origin>(Graphics::SnapshotDiagnostic::Origin{submission.serial, at, pc, identity.high, identity.low, submission.queue, op, bool(drawParameters.indirect)});
+    }
     std::vector<Graphics::GuestMemorySnapshot> snapshots;
     const auto snapshot = [&] {
         snapshots.clear();
         snapshots.reserve(memory.size());
-        for (const auto& region : memory) snapshots.push_back({region.guestAddress, region.bytes});
+        for (const auto& region : memory) snapshots.push_back({region.guestAddress, region.bytes, false, captureOrigin});
     };
     snapshot();
     localDevice->PrimeBindlessDraw(compiledStages);
