@@ -2,7 +2,10 @@
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Pipeline.hpp"
 #include "Optimization/ResourceProgram.hpp"
+#include <chrono>
 #include <cstdlib>
+#include <mutex>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -11,7 +14,10 @@ namespace AgcDriver::DriverDetail {
 std::vector<AgcDriver::HangDump::Program> Driver::HangDumpPrograms(std::span<const std::uint64_t> addresses, std::size_t maxPrograms) {
     std::vector<std::pair<std::uint64_t, std::shared_ptr<const DispatchVariant>>> found;
     {
-        std::lock_guard held(dispatchCacheMutex);
+        // Never waits: the loss is reported from any thread, under any lock, right before the process ends.
+        std::unique_lock<AgcDriver::Mutex> held(dispatchCacheMutex, std::defer_lock);
+        for (int attempt = 0; !held.try_lock() && attempt < 20; ++attempt) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        if (!held.owns_lock()) return {};
         for (const auto address : addresses) {
             if (found.size() >= maxPrograms) break;
             const auto entry = dispatchCache.find(address);
