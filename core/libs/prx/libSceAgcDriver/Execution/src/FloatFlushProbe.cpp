@@ -208,7 +208,7 @@ std::vector<std::uint32_t> Run(VulkanDevice& device, const ShaderRecompiler::Spi
     request.context.floatMode = floatMode;
     const auto result = ShaderRecompiler::Recompile(request);
     device.Dispatch(result, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(code.data()));
-    device.WaitIdle();
+    device.WaitIdle(VulkanDevice::IdleCause{.reason = "probe-float-flush"});
     return {Output.begin(), Output.end()};
 }
 

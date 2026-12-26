@@ -762,7 +762,7 @@ void Driver::waitFlipWork(std::uint64_t workSerial) {
     }
     GuestMemory::TagGpuLockSite(GuestMemory::GpuLockSite::Wait);
     std::lock_guard gpuLock(GuestMemory::GpuMutex());
-    localDevice->WaitIdle();
+    localDevice->WaitIdle(VulkanDevice::IdleCause{.reason = "flip-work"});
     localDevice.reset();
 }
 

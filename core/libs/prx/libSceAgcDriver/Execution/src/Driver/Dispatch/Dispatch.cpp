@@ -328,7 +328,7 @@ void Driver::dispatchSplitTableCall(QueueState& queue, std::span<const std::uint
             }
             localDevice->SetSplitSlice(std::nullopt);
             if (!readTargets) return std::vector<std::uint64_t>{};
-            localDevice->WaitIdle();
+            localDevice->WaitIdle(VulkanDevice::IdleCause{.reason = "split-readback"});
             const auto words = localDevice->SplitTargets();
             constexpr auto header = ShaderRecompiler::SplitStateAbi::HeaderDwords;
             constexpr auto counts = ShaderRecompiler::SplitStateAbi::GroupCountDword;

@@ -90,7 +90,7 @@ std::vector<std::uint32_t> Run(VulkanDevice& device, const ShaderRecompiler::Rec
     FillRows(first);
     Output.fill(0xdeadbeefu);
     device.Dispatch(result, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(code.data()));
-    device.WaitIdle();
+    device.WaitIdle(VulkanDevice::IdleCause{.reason = "probe-float16-nan"});
     return {Output.begin(), Output.end()};
 }
 

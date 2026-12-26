@@ -38,7 +38,7 @@ void Submit(const Packet* packet, std::uint32_t queue) try {
 }
 
 void WaitIdle() {
-    DriverDetail::Driver::Get().WaitIdle();
+    DriverDetail::Driver::Get().WaitIdle("entry-wait-idle");
 }
 
 void Shutdown() {
@@ -370,7 +370,7 @@ extern "C" void AgcDriverGuestMemoryTransaction_nid_no_patch(void (*body)(void* 
     captureFailure(failure, [&] {
         if (AgcDriver::GuestMemory::GpuMutex().HeldByThisThread()) throw std::runtime_error("a guest memory transaction was entered with the GPU lock held; it waits for flushes that need that lock");
         auto& driver = AgcDriver::DriverDetail::Driver::Get();
-        driver.WaitIdle();
+        driver.WaitIdle("guest-memory-transaction");
         const auto idle = driver.SerialProgress().second;
         if (const auto hook = transactionHookForTest.load(std::memory_order_acquire)) hook();
         {
