@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/SnapshotDiagnostic.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/InlineList.hpp"
 #include "prx/libSceAgcDriver/Execution/include/HostStall.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ProfileOutput.hpp"
@@ -1109,6 +1110,11 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         const bool maskAfterEarlyTests = SampleMaskAfterEarlyTests(context, state, shaders);
         Require(!quantizeDepth16 || !maskAfterEarlyTests, "a sample mask applied in the pixel shader, from a pixel program with early depth or stencil tests that writes memory, is not implemented on a 16-bit depth target with stencil that the device stores in another depth format");
         const auto fitted = FitMeshInterface(context, shaders);
+        if (SnapshotDiagnostic::Enabled() && !shaders.empty() && shaders.front().stage == ShaderRecompiler::ShaderStage::Mesh) {
+            const auto before = MeshOutputBytes(shaders.front().program->spirv.Words());
+            const auto after = fitted ? MeshOutputBytes(fitted->mesh) : before;
+            SnapshotDiagnostic::Note(SnapshotDiagnostic::Event::Budget, SnapshotDiagnostic::BudgetFormat, SnapshotDiagnostic::Word(MeshOutputByteLimit(context.meshLimits.maxMeshOutputMemorySize)), SnapshotDiagnostic::Word(before), SnapshotDiagnostic::Word(after), int(bool(fitted)));
+        }
         const auto packedInputs = PackedVertexInputs(context, vertexInput);
         auto vertexAttributes = vertexInput.attributes;
         for (auto& attribute : vertexAttributes) {
@@ -1408,6 +1414,7 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         else {
             auto pipelineCacheLock = context.LockPipelineCacheForUse();
             const auto created = context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, pipelineCache, 1, &pipelineInfo, nullptr, &pipeline);
+            if (!shaders.empty() && shaders.front().stage == ShaderRecompiler::ShaderStage::Mesh) SnapshotDiagnostic::Note(SnapshotDiagnostic::Event::Pipeline, SnapshotDiagnostic::PipelineFormat, int(created));
             ReportRefusedPipeline(created, state, shaders);
             Check(created, "vkCreateGraphicsPipelines");
         }
@@ -1415,6 +1422,7 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
             blend.pAttachments = secondChannels.data();
             auto pipelineCacheLock = context.LockPipelineCacheForUse();
             const auto created = context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, pipelineCache, 1, &pipelineInfo, nullptr, &secondChannel);
+            if (!shaders.empty() && shaders.front().stage == ShaderRecompiler::ShaderStage::Mesh) SnapshotDiagnostic::Note(SnapshotDiagnostic::Event::Pipeline, SnapshotDiagnostic::PipelineFormat, int(created));
             ReportRefusedPipeline(created, state, shaders);
             Check(created, "vkCreateGraphicsPipelines");
         }
@@ -1422,6 +1430,7 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
             raster.cullMode = VK_CULL_MODE_FRONT_BIT;
             auto pipelineCacheLock = context.LockPipelineCacheForUse();
             const auto created = context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, pipelineCache, 1, &pipelineInfo, nullptr, &backFaces);
+            if (!shaders.empty() && shaders.front().stage == ShaderRecompiler::ShaderStage::Mesh) SnapshotDiagnostic::Note(SnapshotDiagnostic::Event::Pipeline, SnapshotDiagnostic::PipelineFormat, int(created));
             ReportRefusedPipeline(created, state, shaders);
             Check(created, "vkCreateGraphicsPipelines");
         }

@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/SnapshotDiagnostic.hpp"
 #include <stdexcept>
 #include "prx/libSceAgcDriver/Execution/include/AsyncLog.hpp"
 #include "prx/libc/include/HostThread.hpp"
@@ -5518,6 +5519,7 @@ void Recorder::Submit() {
         const auto idle = context.Function<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle")(context.device);
         if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST) std::terminate();
     }
+    if (batch->diagnosticMesh) SnapshotDiagnostic::Note(SnapshotDiagnostic::Event::Submit, SnapshotDiagnostic::SubmitFormat, SnapshotDiagnostic::Word(id), SnapshotDiagnostic::Word(submissions + 1), int(result));
     Check(result, "vkQueueSubmit recorder");
     if (batch->guestWork) LibcRunReportMilestone_nid_no_patch(2);
     batch->submitted = true;
@@ -6128,6 +6130,7 @@ void Recorder::finish(std::unique_ptr<Batch> batch, bool wait, int source, bool 
             Check(result, failedWait);
         }
     }
+    if (batch->diagnosticMesh) SnapshotDiagnostic::Note(SnapshotDiagnostic::Event::Done, SnapshotDiagnostic::CompleteFormat, SnapshotDiagnostic::Word(id), SnapshotDiagnostic::Word(batch->serial), int(wait));
     ::AgcDriver::SubmitRing::MarkDone(batch->ringSeq, wait ? ::AgcDriver::SubmitRing::How::Wait : ::AgcDriver::SubmitRing::How::Timeline);
     ::AgcDriver::SubmitRing::MarkDoneThrough(::AgcDriver::SubmitRing::Tag::Recorder, ::AgcDriver::SubmitRing::ComposeId(id, batch->serial));
     if (!publishActions || validationFailure != nullptr) {

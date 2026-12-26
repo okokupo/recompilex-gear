@@ -6435,6 +6435,7 @@ void GuestBufferMemory::addCopiedRange(const CopiedRange& range) {
     // cannot write them, so that equals a snapshot taken now without the extra copy. Reserved heaps
     // are registered whole while the guest commits pages on demand: committed pages only.
     region.hostBacked = !range.writable;
+    region.sourceKind = "copied";
     auto committed = GuestMemory::DescribeCommitted(range.begin, range.end - range.begin);
     if (!committed.whole) {
         region.sparse = true;
@@ -6562,6 +6563,7 @@ void GuestBufferMemory::addDescriptorRegion(std::uint64_t address, std::size_t b
     region.swept = swept;
     region.lastView = begin;
     region.overlay = overlay;
+    region.sourceKind = readOnly ? "readable" : "writable";
     auto committed = GuestMemory::DescribeCommitted(begin, static_cast<std::size_t>(end - begin));
     if (!committed.whole) {
         // A GPU heap bound whole while the guest commits its pages on demand, or a descriptor left
@@ -7046,6 +7048,8 @@ void GuestBufferMemory::AddSnapshot(const GuestMemorySnapshot& snapshot) {
         return;
     }
     regions.push_back({snapshot.address, end, false, {snapshot.bytes.begin(), snapshot.bytes.end()}, nullptr});
+    regions.back().sourceKind = "snapshot";
+    if (snapshot.origin) snapshotOrigin = snapshot.origin;
     regionsSorted = false;
 }
 
@@ -7459,6 +7463,46 @@ void GuestBufferMemory::resolveOverlays() {
     regions.erase(regions.begin() + static_cast<std::ptrdiff_t>(kept), regions.end());
 }
 
+// Read only scalar fields of the original regions: their owning members may have moved.
+void GuestBufferMemory::reportConflict(std::span<const std::uint32_t> order, std::uint32_t current) const noexcept {
+    using SnapshotDiagnostic::Word;
+    static std::atomic_flag once{};
+    if (!SnapshotDiagnostic::Enabled() || once.test_and_set()) return;
+    const auto origin = snapshotOrigin ? *snapshotOrigin : SnapshotDiagnostic::Origin{};
+    std::fprintf(stderr, "[snapshot] result=reject compare=unsafe-no-stable-lease queue=%x submission=%llu offset=%llu opcode=%x indirect=%d pc=%llx module=%016llx%016llx bdaStores=%d current=%u\n", origin.queue, origin.submission, origin.offset, origin.opcode, origin.indirect, origin.pc, origin.high, origin.low, addressStores, current);
+    try {
+        std::size_t first = 0;
+        Word high = 0;
+        bool found = false;
+        for (std::size_t i = 0; i < order.size(); ++i) {
+            const auto& r = regions[order[i]];
+            if (r.begin >= high) {
+                if (found) break;
+                first = i;
+            }
+            high = std::max(high, Word(r.end));
+            found = found || order[i] == current;
+        }
+        const auto& trigger = regions[current];
+        for (auto i = first; i < order.size() && regions[order[i]].begin < high; ++i) {
+            if (i - first == 64) {
+                std::fprintf(stderr, "[snapshot] truncated=1\n");
+                break;
+            }
+            const auto& r = regions[order[i]];
+            const auto size = static_cast<std::size_t>(r.end - r.begin);
+            const auto lo = std::max(r.begin, trigger.begin);
+            const auto hi = std::min(r.end, trigger.end);
+            const std::array<std::pair<std::uint64_t, std::uint64_t>, 1> range{{{r.begin,r.end}}};
+            std::fprintf(stderr, "[snapshot] id=%u kind=%s range=%llx-%llx intersection=%llx+%llx containsCurrent=%d insideCurrent=%d live=%d writes=%d atomic=%d swept=%d sparse=%d host=%d direct=%d mirror=%d overlay=%d pending=%d recorder=%d texture=%d shadow=%d\n",
+                order[i], r.sourceKind, Word(r.begin), Word(r.end), Word(lo), Word(hi > lo ? hi-lo : 0), r.begin <= trigger.begin && r.end >= trigger.end, trigger.begin <= r.begin && trigger.end >= r.end, r.writable, WritesOverlap(r.begin, size), r.atomic, r.swept, r.sparse, r.hostBacked, r.direct != nullptr, r.originalMirror, r.overlay, r.pending, Recorder::SnapshotWriteOverlaps(r.begin, size), StorageTexture::AnyPendingOverlaps(range), AnyShadowedOverlaps(r.begin,size));
+        }
+    } catch (...) {
+        std::fprintf(stderr, "[snapshot] metadata=unavailable\n");
+    }
+    std::fflush(stderr);
+}
+
 void GuestBufferMemory::UploadPrepare(bool addressable) {
     Require(!prepared && !uploaded, "guest memory was already uploaded");
     prepared = true;
@@ -7493,6 +7537,7 @@ void GuestBufferMemory::UploadPrepare(bool addressable) {
     merged.reserve(order.size());
     for (const auto index : order) {
         auto& region = regions[index];
+        region.originalMirror = region.mirror != nullptr;
         if (!merged.empty() && region.begin < merged.back().end) {
             auto& previous = merged.back();
             if (previous.mirror != nullptr || region.mirror != nullptr) {
@@ -7524,6 +7569,7 @@ void GuestBufferMemory::UploadPrepare(bool addressable) {
                 previous.end = std::max(previous.end, region.end);
                 continue;
             }
+            if (previous.writable != region.writable) reportConflict(order, index);
             Require(previous.writable == region.writable, "writable guest memory overlaps an immutable snapshot");
             if (!region.writable) {
                 const auto offset = static_cast<std::size_t>(region.begin - previous.begin);

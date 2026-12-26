@@ -1,3 +1,5 @@
+#include "prx/libSceAgcDriver/Graphics/include/SnapshotPixels.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/SnapshotDiagnostic.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MeshWorkGroupLimits.hpp"
 #include "prx/libSceAgcDriver/Graphics/shaders/SplitSelect_spv.h"
 #include "prx/libSceAgcDriver/Execution/include/HostStall.hpp"
@@ -969,6 +971,8 @@ struct VulkanDevice::State {
         std::uint32_t dumpWidth = 0;
         std::uint32_t dumpHeight = 0;
         std::uint32_t dumpScale = 1;
+        std::unique_ptr<Graphics::Buffer> diagnosticBuffer;
+        Graphics::SnapshotDiagnostic::Pixels diagnosticPixels{};
         bool dumpRecorded = false;
         bool dumpScreenshot = false;
         int dumpIndex = 0;
@@ -1003,6 +1007,8 @@ struct VulkanDevice::State {
     AgcDriver::Mutex presentMutex;
     // The presentation present() submitted and QueuePresent has not handed to the swapchain.
     bool queuePending = false;
+    bool diagnosticTransfer = false;
+    unsigned long long diagnosticFrame = 0;
     bool queueGuestFrame = false;
     bool presentingGuestFrame = false;
     std::uint32_t queueIndex = 0;
@@ -1244,6 +1250,10 @@ struct VulkanDevice::State {
     // and its statistics taken (under presentMutex).
     void RetireSlot(PresentSlot& slot) {
         slot.inFlight = false;
+        if (slot.diagnosticBuffer && slot.diagnosticPixels.frame) {
+            slot.diagnosticPixels.Report(slot.diagnosticBuffer->Bytes());
+            slot.diagnosticPixels = {};
+        }
         if (presentation) presentation->Release(static_cast<std::size_t>(&slot - presentSlots.data()));
         if (upscaler) upscaler->Release(static_cast<std::size_t>(&slot - presentSlots.data()));
         if (planePass) planePass->Release(static_cast<std::size_t>(&slot - presentSlots.data()));
@@ -3334,12 +3344,14 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
         swapchain.imageExtent = state->extent;
         swapchain.imageArrayLayers = 1;
         swapchain.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        if (Graphics::SnapshotDiagnostic::Enabled()) swapchain.imageUsage |= surface.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
         swapchain.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
         swapchain.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
         swapchain.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
         swapchain.presentMode = state->presentMode;
         swapchain.clipped = VK_FALSE;
         check(state->DeviceFunction<PFN_vkCreateSwapchainKHR>("vkCreateSwapchainKHR")(state->device, &swapchain, nullptr, &state->swapchain), "vkCreateSwapchainKHR");
+        state->diagnosticTransfer = (swapchain.imageUsage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
         std::uint32_t imageCount = 0;
         auto getImages = state->DeviceFunction<PFN_vkGetSwapchainImagesKHR>("vkGetSwapchainImagesKHR");
         check(getImages(state->device, state->swapchain, &imageCount, nullptr), "vkGetSwapchainImagesKHR");
@@ -4614,6 +4626,7 @@ void VulkanDevice::recreateSwapchain(std::uint32_t width, std::uint32_t height, 
     create.imageExtent = {width, height};
     create.imageArrayLayers = 1;
     create.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    if (Graphics::SnapshotDiagnostic::Enabled()) create.imageUsage |= surface.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     create.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     create.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     create.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
@@ -4625,6 +4638,7 @@ void VulkanDevice::recreateSwapchain(std::uint32_t width, std::uint32_t height, 
     if (state->metalFx != nullptr) state->metalFx->Invalidate();
     state->retiredSwapchains.push_back({state->swapchain, std::move(state->rendered)});
     state->swapchain = replacement;
+    state->diagnosticTransfer = (create.imageUsage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
     state->extent = create.imageExtent;
     auto getImages = state->DeviceFunction<PFN_vkGetSwapchainImagesKHR>("vkGetSwapchainImagesKHR");
     std::uint32_t count = 0;
@@ -5404,6 +5418,64 @@ bool VulkanDevice::present(std::uint32_t width, std::uint32_t height, bool opaqu
         pipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
         Graphics::Recorder::CountBarriers(CommandClass::PresentBlit);
     }
+    // Read only after the last image writer, in the existing fenced submission. MetalFX
+    // composes later, and therefore cannot be sampled here. Do not change its submission.
+    slot.diagnosticPixels = {};
+    if (Graphics::SnapshotDiagnostic::Enabled() && !metalfxFrame && !dumpFrame &&
+        Graphics::SnapshotDiagnostic::SampleFrame(state->diagnosticFrame + 1)) {
+        using namespace Graphics::SnapshotDiagnostic;
+        try {
+            if (!slot.diagnosticBuffer) slot.diagnosticBuffer = std::make_unique<Graphics::Buffer>(graphicsContext(), 64, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+            const auto copy = state->DeviceFunction<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer");
+            auto& probe = slot.diagnosticPixels;
+            probe.frame = state->diagnosticFrame + 1;
+            probe.pass = overlay ? "overlay" : padStatusShown ? "pad" : keyboard ? "keyboard" : plane ? "plane" : clearOnly ? "clear" : upscaled ? "upscale" : drawn ? "draw" : "blit";
+            if (!clearOnly && !upscaled && (direct || !resident)) {
+                const auto src = direct ? resident->Image() : scaler->SourceImage();
+                const auto fmt = direct ? resident->ImageFormat() : scaler->SourceFormat();
+                const auto w = direct ? width : scaler->SourceWidth();
+                const auto h = direct ? height : scaler->SourceHeight();
+                if (Supported(fmt) && w && h) {
+                    const auto layout = direct ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+                    const auto regions = Locations(w, h, direct ? residentLayer : 0, 0);
+                    VkImageMemoryBarrier sync{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+                    sync.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+                    sync.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+                    sync.srcQueueFamilyIndex = sync.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    sync.oldLayout = sync.newLayout = layout;
+                    sync.image = src;
+                    sync.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, direct ? residentLayer : 0, 1};
+                    pipelineBarrier(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &sync);
+                    copy(commands, src, layout, slot.diagnosticBuffer->Handle(), 5, regions.data());
+                    sync.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+                    sync.dstAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+                    pipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &sync);
+                    probe.source = fmt;
+                }
+            }
+            if (state->diagnosticTransfer && Supported(state->surfaceFormat) && state->extent.width && state->extent.height) {
+                auto sync = barrier;
+                sync.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+                sync.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+                sync.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+                sync.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+                pipelineBarrier(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &sync);
+                const auto regions = Locations(state->extent.width, state->extent.height, 0, 32);
+                copy(commands, sync.image, sync.newLayout, slot.diagnosticBuffer->Handle(), 5, regions.data());
+                std::swap(sync.oldLayout, sync.newLayout);
+                sync.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+                sync.dstAccessMask = 0;
+                pipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &sync);
+                probe.finalImage = state->surfaceFormat;
+            }
+            VkMemoryBarrier host{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            host.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            host.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+            pipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &host, 0, nullptr, 0, nullptr);
+        } catch (...) {
+            slot.diagnosticPixels = {};
+        }
+    }
     if (slot.blitTimed && slot.queries != VK_NULL_HANDLE) state->DeviceFunction<PFN_vkCmdWriteTimestamp>("vkCmdWriteTimestamp")(commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot.queries, 1);
     check(state->DeviceFunction<PFN_vkEndCommandBuffer>("vkEndCommandBuffer")(commands), "vkEndCommandBuffer");
     APS5_LOG_CHARS_OUT_DEBUG("Presentation command buffer recorded");
@@ -5469,6 +5541,8 @@ bool VulkanDevice::present(std::uint32_t width, std::uint32_t height, bool opaqu
         state->queuePending = true;
         state->queueGuestFrame = state->presentingGuestFrame;
         state->queueIndex = index;
+        ++state->diagnosticFrame;
+        Graphics::SnapshotDiagnostic::Note(Graphics::SnapshotDiagnostic::Event::Present, Graphics::SnapshotDiagnostic::FrameFormat, state->diagnosticFrame, index, Graphics::SnapshotDiagnostic::Word(display ? display->address : 0), width, height, int(resident != nullptr), int(uniform != nullptr), int(clearOnly), int(opaque), Graphics::SnapshotDiagnostic::Word(batchesAtBlit));
         ++presentCounters.presents;
         if (upscaled) upscaledPresents.fetch_add(1, std::memory_order_relaxed);
         if (plane != nullptr) ++presentCounters.planes;
@@ -5583,6 +5657,7 @@ void VulkanDevice::QueuePresent() {
     std::unique_lock presentQueueLock(state->presentQueueMutex, std::defer_lock);
     if (state->presentQueue != VK_NULL_HANDLE) presentQueueLock.lock();
     const auto presented = state->DeviceFunction<PFN_vkQueuePresentKHR>("vkQueuePresentKHR")(state->presentQueue != VK_NULL_HANDLE ? state->presentQueue : state->queue, &present);
+    Graphics::SnapshotDiagnostic::Note(Graphics::SnapshotDiagnostic::Event::Present, Graphics::SnapshotDiagnostic::PresentFormat, state->diagnosticFrame, index, int(presented));
     if (presented == VK_ERROR_OUT_OF_DATE_KHR) state->extent = {0, 0};
     else if (presented != VK_SUBOPTIMAL_KHR) check(presented, "vkQueuePresentKHR");
     if (state->queueGuestFrame && (presented == VK_SUCCESS || presented == VK_SUBOPTIMAL_KHR)) LibcRunReportFramePresented_nid_no_patch();

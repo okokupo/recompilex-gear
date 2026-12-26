@@ -3,6 +3,7 @@
 
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "BdaAbi.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/SnapshotDiagnostic.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include <algorithm>
 #include <array>
@@ -27,6 +28,7 @@ struct GuestMemorySnapshot {
     std::uint64_t address;
     std::span<const std::byte> bytes;
     bool compared = false;
+    std::shared_ptr<const SnapshotDiagnostic::Origin> origin{};
 };
 
 // A guest allocation imported with VK_EXT_external_memory_host, usable by the GPU in place.
@@ -638,6 +640,8 @@ private:
         bool unstaged = false;
         bool overlay = false;
         bool adaptiveInPlace = false;
+        const char* sourceKind = "registry";
+        bool originalMirror = false;
         bool sharedShadow = false;
         std::shared_ptr<void> passShadow;
     };
@@ -709,6 +713,8 @@ private:
     bool passStaging = false;
     bool addressStaging = true;
     bool adjustedRegions = false;
+    std::shared_ptr<const SnapshotDiagnostic::Origin> snapshotOrigin;
+    void reportConflict(std::span<const std::uint32_t> order, std::uint32_t current) const noexcept;
     bool addressStores = false;
     std::size_t declaredWrites = 0;
     std::optional<std::vector<std::pair<std::uint64_t, std::uint64_t>>> storedPages;

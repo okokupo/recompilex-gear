@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/Pipeline.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ProfileOutput.hpp"
 #include "SplitStateAbi.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PerformanceTimer.hpp"
@@ -949,9 +950,17 @@ void Driver::dispatch(QueueState& queue, std::span<const std::uint32_t> packet, 
     }
     phaseTiming.Phase(PhaseQueuedLabels);
     const auto& compiled = *compiledResult;
+    std::shared_ptr<const Graphics::SnapshotDiagnostic::Origin> captureOrigin;
+    if (Graphics::SnapshotDiagnostic::Enabled() && !captured.empty()) {
+        const auto pc = address;
+        const auto identity = Graphics::DescribedPipelineIdentity(compiled);
+        const auto at = currentPacketOffset();
+        const auto op = ((at < submission.commands.size() ? submission.commands[at] : packet[0]) >> 8u) & 0xffu;
+        captureOrigin = std::make_shared<Graphics::SnapshotDiagnostic::Origin>(Graphics::SnapshotDiagnostic::Origin{submission.serial, at, pc, identity.high, identity.low, submission.queue, op, op == 0x16 || indirectArguments != 0});
+    }
     std::vector<Graphics::GuestMemorySnapshot> snapshots;
     snapshots.reserve(captured.size());
-    for (const auto& region : captured) snapshots.push_back({region.guestAddress, region.bytes});
+    for (const auto& region : captured) snapshots.push_back({region.guestAddress, region.bytes, false, captureOrigin});
     std::array<std::uint32_t, 3> groups{packet[1], packet[2], packet[3]};
     if (indirectArguments == 0 && (packet[4] & 0x20u) != 0) {
 
