@@ -2,6 +2,7 @@
 #define CORE_LIBS_PRX_LIBKERNEL_UECOMMANDLINE_INCLUDE_UECOMMANDLINE_HPP
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <string_view>
@@ -32,10 +33,10 @@ inline bool KeepNanite(const char* keep) noexcept {
     return keep != nullptr && keep[0] != '\0' && std::strcmp(keep, "0") != 0;
 }
 
-// Nanite is turned off only for a game the UE allocator identified as Unreal Engine 5, on a host whose Vulkan library
-// is known to have no mesh shader, and when APS5_UE_KEEP_NANITE does not ask to keep it.
+// r29 holds the UE5 command line constant across Vulkan libraries. KEEP always wins.
 inline bool Inject(bool identifiedAsUnrealEngine5, bool hostHasNoMeshShader, const char* keep) noexcept {
-    return identifiedAsUnrealEngine5 && hostHasNoMeshShader && !KeepNanite(keep);
+    (void)hostHasNoMeshShader; // Capability is still reported by the caller, not used for the A/B policy.
+    return identifiedAsUnrealEngine5 && !KeepNanite(keep) && !KeepNanite(std::getenv("APS5_UE_NO_NANITE_OVERRIDE"));
 }
 
 // The command line with Nanite turned off: the original text without its trailing blanks, one space, the arguments.

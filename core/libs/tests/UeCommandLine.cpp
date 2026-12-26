@@ -26,7 +26,14 @@ std::size_t Count(std::string_view text, std::string_view part) {
 void PlainCase() {
     Require(UeCommandLine::Inject(true, true, nullptr), "an Unreal Engine 5 game on a host without mesh shaders gets Nanite turned off");
     Require(!UeCommandLine::Inject(false, true, nullptr), "a game not identified as Unreal Engine 5 keeps its command line");
-    Require(!UeCommandLine::Inject(true, false, nullptr), "a host with mesh shaders keeps Nanite");
+    Require(UeCommandLine::Inject(true, false, nullptr), "r29 pins the UE5 arguments even with mesh shaders");
+    Require(!UeCommandLine::Inject(true, false, "1"), "KEEP wins with mesh shaders");
+    setenv("APS5_UE_NO_NANITE_OVERRIDE", "1", 1);
+    Require(!UeCommandLine::Inject(true, true, nullptr), "opt out without mesh");
+    Require(!UeCommandLine::Inject(true, false, "0"), "opt out with mesh");
+    setenv("APS5_UE_NO_NANITE_OVERRIDE", "0", 1);
+    Require(UeCommandLine::Inject(true, false, "0"), "zero leaves pinning enabled");
+    unsetenv("APS5_UE_NO_NANITE_OVERRIDE");
     Require(!UeCommandLine::Inject(false, false, nullptr), "a game that is neither keeps its command line");
     Require(!UeCommandLine::Inject(true, true, "1"), "APS5_UE_KEEP_NANITE=1 keeps Nanite");
     Require(!UeCommandLine::Inject(true, true, "yes"), "any other value of APS5_UE_KEEP_NANITE keeps Nanite");
@@ -107,6 +114,7 @@ void ImageCase() {
 }
 
 int main(int argc, char** argv) {
+    unsetenv("APS5_UE_NO_NANITE_OVERRIDE");
     const std::string_view choice = argc > 1 ? argv[1] : "all";
     const auto all = choice == "all";
     if (all || choice == "plain") PlainCase();
