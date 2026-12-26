@@ -6,6 +6,7 @@
 #include "prx/libSceAgcDriver/Execution/include/Driver/Draw/DrawPipeline.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Memory/DrawWriteRanges.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Draw/DrawProgramTrace.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MeshPathPolicy.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Memory/DrawWriteRanges.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Synchronization/DeferredLabels.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
@@ -659,6 +660,16 @@ DrawVerdict Driver::draw(QueueState& queue, std::span<const std::uint32_t> packe
         throw;
     }
     const auto& graphics = decode->state;
+    // A geometry-path draw needs a host mesh shader (VK_EXT_mesh_shader); without one it can neither run nor be emulated,
+    // so it writes nothing and is skipped like a draw without instances (one [gpu] line per program pair, then a count).
+    static const bool skipUnsupportedMesh = AgcDriver::MeshPathPolicy::SkipUnsupported();
+    if (skipUnsupportedMesh && graphics.stages.path == Graphics::ShaderPath::Geometry && AgcDriver::MeshPathPolicy::Skip(true, localDevice->Target().mesh.has_value())) {
+        const auto kind = AgcDriver::MeshPathPolicy::KindOf(std::ranges::find(decode->roles, Role::GeometryBack) != decode->roles.end());
+        const auto front = decode->programs.empty() ? 0ull : decode->programs.front().binary.codeAddress;
+        const auto back = decode->programs.size() > 1 ? decode->programs[1].binary.codeAddress : 0ull;
+        AgcDriver::MeshPathPolicy::Note(kind, {front, back});
+        return DrawVerdict::Nothing;
+    }
     const auto writesMemory = [](const DrawProgram& program) { return ProgramWritesMemory(*program.snapshot, program.codeOffset) || (program.tailContinuation != nullptr && ProgramWritesMemory(*program.tailContinuation, 0)); };
     if (const auto targets = Graphics::LateTestMergeSplitTargets(queue.context, graphics, decode->pixel, localDevice->Target().supportedCapabilities); targets != 0 && std::ranges::none_of(decode->programs, writesMemory)) {
         split = {targets, graphics.renderExtent.width, graphics.renderExtent.height};
