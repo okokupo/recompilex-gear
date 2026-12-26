@@ -31,7 +31,7 @@ permissions:
 
 jobs:
   ios-libs:
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/build/r22-agc-20261225' || github.ref == 'refs/heads/build/r23-nidbridge-20261226' || github.ref == 'refs/heads/build/r24-submring-20261226'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/build/r22-agc-20261225' || github.ref == 'refs/heads/build/r23-nidbridge-20261226' || github.ref == 'refs/heads/build/r24-submring-20261226' || github.ref == 'refs/heads/build/r24-coherent-20261226'
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 360
     defaults:
