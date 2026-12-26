@@ -1,0 +1,36 @@
+#version 460
+#extension GL_EXT_mesh_shader : require
+layout(local_size_x=32) in;
+layout(triangles, max_vertices=CAP, max_primitives=1) out;
+layout(location=0) out vec4 color[];
+#if WIDE
+layout(location=1) out vec4 extra[][5];
+#endif
+#if SHARED
+shared vec4 positions[32];
+#endif
+const vec2 pos[3] = vec2[3](vec2(-.75,-.75),vec2(.75,-.75),vec2(0,.75));
+void main() {
+    uint i = gl_LocalInvocationIndex;
+#if SHARED
+    positions[i] = vec4(pos[(i+2)%3],.375,1);
+    barrier();
+#endif
+    SetMeshOutputsEXT(3,1);
+    if (i < 3) {
+#if SHARED
+        gl_MeshVerticesEXT[i].gl_Position = positions[i+1];
+#else
+        gl_MeshVerticesEXT[i].gl_Position = vec4(pos[i],.375,1);
+#endif
+#if BARY
+        color[i] = vec4(i==0 ? 1:0,i==1 ? 1:0,i==2 ? 1:0,1);
+#else
+        color[i] = vec4(.25,.5,.75,1);
+#endif
+#if WIDE
+        for (int j=0;j<5;++j) extra[i][j] = color[i] * float(j+1);
+#endif
+    }
+    if (i == 0) gl_PrimitiveTriangleIndicesEXT[0] = uvec3(0,1,2);
+}

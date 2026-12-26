@@ -1,0 +1,60 @@
+name: iOS mesh library and offline probe
+on:
+  push:
+    branches: [feat/mvk-r28-build]
+permissions:
+  contents: read
+concurrency:
+  group: mvk-r28
+  cancel-in-progress: false
+jobs:
+  ios:
+    if: github.event.repository.private == false && github.ref == 'refs/heads/feat/mvk-r28-build'
+    runs-on: macos-26
+    timeout-minutes: 160
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p results/first
+          python3 tools/ios/tests/test_localize_mesh_outputs.py
+          tools/ios/build-moltenvk.sh results/first "$RUNNER_TEMP/first" 2>&1 | tee results/build.txt
+          tools/ios/verify-moltenvk.sh results/first
+      - name: Package standalone probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v glslangValidator || brew install glslang
+          tools/ios/mesh-probe/package.sh "$RUNNER_TEMP/first/MoltenVK" "$PWD/results" "$RUNNER_TEMP/probe"
+      - name: Clean rebuild
+        if: always() && hashFiles('results/first/libMoltenVK.dylib') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools/ios/build-moltenvk.sh results/second "$RUNNER_TEMP/second" 2>&1 | tee results/rebuild.txt
+          tools/ios/verify-moltenvk.sh results/second
+          cd results
+          if cmp first/libMoltenVK.dylib second/libMoltenVK.dylib; then
+            echo identical > comparison.txt
+          else
+            cmp -l first/libMoltenVK.dylib second/libMoltenVK.dylib > comparison.txt || test $? = 1
+          fi
+      - name: Preserve build evidence
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p results
+          for i in first second; do
+            if test -f "$RUNNER_TEMP/$i/build.log"; then gzip -c "$RUNNER_TEMP/$i/build.log" > "results/$i.log.gz"; fi
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mvk-r28-${{ github.sha }}
+          path: results/
+          retention-days: 1
+          if-no-files-found: error
