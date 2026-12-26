@@ -8,7 +8,28 @@ concurrency:
   group: mvk-r28
   cancel-in-progress: false
 jobs:
+  shaders:
+    if: github.event.repository.private == false && github.ref == 'refs/heads/feat/mvk-r28-build'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile and validate SPIR-V
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y glslang-tools spirv-tools
+          glslangValidator --version
+          tools/ios/mesh-probe/shaders.sh "$PWD/shaders"
+          cd shaders && sha256sum *.spv > shaders.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shaders-${{ github.sha }}
+          path: shaders/
+          retention-days: 1
   ios:
+    needs: shaders
     if: github.event.repository.private == false && github.ref == 'refs/heads/feat/mvk-r28-build'
     runs-on: macos-26-intel
     timeout-minutes: 160
@@ -24,12 +45,15 @@ jobs:
           python3 tools/ios/tests/test_localize_mesh_outputs.py
           tools/ios/build-moltenvk.sh results/first "$RUNNER_TEMP/first" 2>&1 | tee results/build.txt
           tools/ios/verify-moltenvk.sh results/first
+      - uses: actions/download-artifact@v4
+        with:
+          name: shaders-${{ github.sha }}
+          path: shaders
       - name: Package standalone probe
         shell: bash
         run: |
           set -euo pipefail
-          command -v glslangValidator || brew install glslang
-          tools/ios/mesh-probe/package.sh "$RUNNER_TEMP/first/MoltenVK" "$PWD/results" "$RUNNER_TEMP/probe"
+          tools/ios/mesh-probe/package.sh "$RUNNER_TEMP/first/MoltenVK" "$PWD/results" "$RUNNER_TEMP/probe" "$PWD/shaders"
       - name: Clean rebuild
         if: always() && hashFiles('results/first/libMoltenVK.dylib') != ''
         shell: bash

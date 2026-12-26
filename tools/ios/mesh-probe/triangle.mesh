@@ -24,12 +24,13 @@ void main() {
         gl_MeshVerticesEXT[i].gl_Position = vec4(pos[i],.375,1);
 #endif
 #if BARY
-        color[i] = vec4(i==0 ? 1:0,i==1 ? 1:0,i==2 ? 1:0,1);
+        vec4 value = vec4(i==0 ? 1:0,i==1 ? 1:0,i==2 ? 1:0,1);
 #else
-        color[i] = vec4(.25,.5,.75,1);
+        vec4 value = vec4(.25,.5,.75,1);
 #endif
+        color[i] = value;
 #if WIDE
-        for (int j=0;j<5;++j) extra[i][j] = color[i] * float(j+1);
+        for (int j=0;j<5;++j) extra[i][j] = value * float(j+1);
 #endif
     }
     if (i == 0) gl_PrimitiveTriangleIndicesEXT[0] = uvec3(0,1,2);

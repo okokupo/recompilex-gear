@@ -99,6 +99,7 @@ for name in VK_EXT_mesh_shader vkCmdDrawMeshTasksEXT "gl_LocalInvocationIndex + 
     LC_ALL=C grep -aqF "$name" "$built" || { echo "$built has no $name" >&2; exit 1; }
 done
 cp "$built" "$library.new"
+install_name_tool -id @rpath/libMoltenVK.dylib "$library.new"
 mv "$library.new" "$library"
 printf '%s\n' "$key" > "$marker"
 printf '%s\n' "$library"

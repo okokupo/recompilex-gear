@@ -9,7 +9,12 @@ lib="$out/first/libMoltenVK.dylib"
 mkdir -p "$app/Frameworks"
 cp "$lib" "$app/Frameworks/"
 shasum -a 256 "$lib" | awk '{print $1}' > "$app/library.sha256"
-./shaders.sh "$app"
+if [ -n "${4:-}" ]; then
+    cp "$4"/*.spv "$app/"
+    (cd "$app" && shasum -a 256 -c "$4/shaders.sha256")
+else
+    ./shaders.sh "$app"
+fi
 python3 - "$app/Info.plist" <<'PY'
 import plistlib, sys
 with open(sys.argv[1], 'wb') as f:
@@ -21,9 +26,8 @@ with open(sys.argv[1], 'wb') as f:
         UILaunchScreen={}, UIRequiresFullScreen=True), f)
 PY
 plutil -lint "$app/Info.plist"
-headers=$(find -L "$mvk/External" -path '*/vulkan/vulkan.h' -print -quit)
-test -n "$headers"
-include=${headers%/vulkan/vulkan.h}
+include="$mvk/External/Vulkan-Headers/include"
+test -f "$include/vulkan/vulkan.h"
 test "$(otool -D "$lib" | tail -1)" = '@rpath/libMoltenVK.dylib'
 sdk=$(xcrun --sdk iphoneos --show-sdk-path)
 xcrun --sdk iphoneos clang++ -std=c++17 -fobjc-arc -target arm64-apple-ios16.0 -isysroot "$sdk" \
