@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <mutex>
@@ -113,6 +114,8 @@ void Draw(const Context& context, AgcDriver::VulkanDevice& device, const Shaders
 }
 
 int main() {
+    // The pass order measured here is the merged one; merging is off by default since r25.
+    ::setenv("APS5_MERGE_BARRIERS", "1", 1);
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;

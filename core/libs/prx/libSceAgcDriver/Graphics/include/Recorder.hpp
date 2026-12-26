@@ -784,8 +784,8 @@ public:
     std::uint32_t BeginGpuTiming(CommandClass which) { return BeginGpuTiming(ClassKey(which)); }
     static void CountBarriers(CommandClass which, std::uint32_t count = 1);
     // A leading barrier a command left out because the previous trailing barrier covered its
-    // accesses (see Commands), on the [barriers] line as 'merged'. Debug aid: APS5_FULL_BARRIERS=1
-    // (or APS5_NO_BARRIER_ELISION=1) records every leading barrier, as before.
+    // accesses (see Commands), on the [barriers] line as 'merged'. Off by default: APS5_MERGE_BARRIERS=1
+    // merges again, APS5_FULL_BARRIERS=1 (or APS5_NO_BARRIER_ELISION=1) records every barrier regardless.
     static bool MergeBarriers();
     static void CountMerged(CommandClass which);
     static bool BarrierBatch();
