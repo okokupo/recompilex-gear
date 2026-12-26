@@ -2,6 +2,9 @@
 
 #include "prx/libc/include/general/LogMacros.hpp"
 #include <atomic>
+#include <chrono>
+#include <functional>
+#include <thread>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -18,6 +21,14 @@ inline bool Enabled() {
 }
 
 using Word = unsigned long long;
+inline Word MonotonicUs() noexcept {
+    return static_cast<Word>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+inline Word ThreadTag() noexcept {
+    return static_cast<Word>(std::hash<std::thread::id>{}(std::this_thread::get_id()));
+}
+
 struct Origin {
     Word submission, offset, pc, high, low;
     unsigned queue, opcode;
@@ -45,7 +56,7 @@ void Note(Event event, const char* format, Args... args) noexcept {
     try {
         char text[512]{};
         std::snprintf(text, sizeof(text), format, args...);
-        WriteLogLine(stderr, "[snapshot] %s\n", text);
+        WriteLogLine(stderr, "[snapshot] %s mono_us=%llu tid=%llu\n", text, MonotonicUs(), ThreadTag());
     } catch (...) {
         // Diagnostics cannot change the result of a wait or a submission.
     }
