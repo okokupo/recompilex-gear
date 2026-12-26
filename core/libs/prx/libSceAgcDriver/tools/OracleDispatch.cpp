@@ -93,7 +93,7 @@ std::vector<std::byte> RunOracleKernel(AgcDriver::VulkanDevice& device, const Or
     request.useCache = false;
     const auto result = ShaderRecompiler::Recompile(request);
     device.Dispatch(result, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(code.data()));
-    device.WaitIdle();
+    device.WaitIdle(AgcDriver::VulkanDevice::IdleCause{.reason = "oracle"});
     std::vector<std::byte> output(outputBytes);
     std::memcpy(output.data(), guest.Data() + outputOffset, outputBytes);
     return output;

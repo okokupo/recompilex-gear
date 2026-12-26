@@ -386,7 +386,7 @@ Driver::Driver() {
     PerformanceOverlay::SetDriverCounters([] { return Driver::Get().OverlayCounters(); });
 }
 
-void Driver::WaitIdle() {
+void Driver::WaitIdle(const char* reason) {
     require(!onWorkerThread(), "worker cannot wait for itself");
     {
         std::unique_lock lock(mutex);
@@ -402,7 +402,7 @@ void Driver::WaitIdle() {
         std::lock_guard gpuLock(GuestMemory::GpuMutex());
         if (const auto localDevice = device.Load()) {
             try {
-                localDevice->WaitIdle();
+                localDevice->WaitIdle(VulkanDevice::IdleCause{.reason = reason});
             } catch (...) {
                 waitFailure = std::current_exception();
             }
@@ -418,7 +418,7 @@ void Driver::WaitIdle() {
 }
 
 void Driver::WaitDeviceIdle() {
-    if (const auto localDevice = device.Load()) localDevice->WaitIdle();
+    if (const auto localDevice = device.Load()) localDevice->WaitIdle(VulkanDevice::IdleCause{.reason = "guest-memory-transaction"});
 }
 
 bool Driver::WaitIdleFor(std::chrono::milliseconds timeout) {

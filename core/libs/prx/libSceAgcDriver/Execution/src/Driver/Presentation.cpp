@@ -167,7 +167,7 @@ void Driver::Present(const PresentationWindow& window, const DisplayBuffer* buff
             timing.Mark("gpu_mutex_wait");
             if (buffer != nullptr) {
                 if (syncFlip) {
-                    presenting->WaitIdle();
+                    presenting->WaitIdle(VulkanDevice::IdleCause{.reason = "sync-flip"});
                     timing.Mark("device_idle_wait");
                 }
                 submitted = presenting->PresentDisplayBuffer(*buffer, plane);

@@ -253,7 +253,7 @@ void Driver::execute(Submission& submission) {
             const auto localDevice = device.Load();
             recordDeferredLabels(localDevice.get(), submission.queue);
             if (localDevice != nullptr) {
-                if (suspendDrain) localDevice->WaitIdle();
+                if (suspendDrain) localDevice->WaitIdle(VulkanDevice::IdleCause{.reason = "suspend"});
                 else localDevice->SubmitRecorded(submission.queue == 0);
             }
             ++costs.suspends;

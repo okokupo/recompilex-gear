@@ -298,7 +298,7 @@ bool Driver::preparePacketMemory(const Submission& submission, QueueState& queue
             if (draining != nullptr) {
                 static_cast<void>(Graphics::StorageTexture::StoreDrawnLinear("drain"));
                 if (unlockedDrain && draining->CanWaitUnlocked()) epoch = draining->SubmitAndEpoch();
-                else draining->WaitIdle();
+                else draining->WaitIdle(VulkanDevice::IdleCause{.reason = "packet-drain"});
             }
             if (epoch == 0) draining.reset();
         }
@@ -355,7 +355,7 @@ bool Driver::enqueueSampleDumpPacket(std::span<const std::uint32_t> packet, std:
             if (const auto localDevice = device.Load()) {
                 recordDeferredLabels(localDevice.get(), queue);
                 wrote = localDevice->DumpSamplesOnGpu(address, blocks);
-                if (!wrote) localDevice->WaitIdle();
+                if (!wrote) localDevice->WaitIdle(VulkanDevice::IdleCause{.reason = "sample-dump"});
             }
         }
         if (!wrote) dumpSampleCounters(address, blocks);
@@ -498,7 +498,7 @@ void Driver::commitStore(std::uint32_t queue, std::uint64_t address, std::span<c
         if (reason == 0) ++storesOnGpu;
         else ++storesBehindCompletions;
     } else {
-        if (reason != 1 && reason != 7 && localDevice != nullptr) localDevice->WaitIdle();
+        if (reason != 1 && reason != 7 && localDevice != nullptr) localDevice->WaitIdle(VulkanDevice::IdleCause{.reason = "label-store"});
         GuestMemory::Write(address, bytes, 1);
         noteLabelStore(address, bytes, stamp != 0 ? stamp : ++eventSerial, queue, false);
         if (reason == 7) ++storesSyncedUnimported;
@@ -576,7 +576,7 @@ void Driver::commitLabel(std::uint32_t queue, std::uint64_t address, std::span<c
         if (localDevice != nullptr && queue == 0 && Graphics::StorageTexture::StoreDrawnLinear("label") != 0) workOpen = true;
         reason = localDevice != nullptr ? localDevice->WriteLabelOnGpu(address, bytes, stamp, queue) : 4;
         if (reason != 0 && reason != 5 && reason != 6) {
-            if (reason != 1 && reason != 7 && localDevice != nullptr) localDevice->WaitIdle();
+            if (reason != 1 && reason != 7 && localDevice != nullptr) localDevice->WaitIdle(VulkanDevice::IdleCause{.reason = "label"});
             GuestMemory::Write(address, bytes, 4);
             KernelWakeSleepers_nid_no_patch();
         }

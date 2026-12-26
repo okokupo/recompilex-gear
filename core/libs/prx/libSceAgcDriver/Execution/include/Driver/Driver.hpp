@@ -73,7 +73,8 @@ public:
     static std::uint64_t GpuMapImportThreads();
     ~Driver();
     void Shutdown();
-    void WaitIdle();
+    // `reason` names the caller in the `[gpu] wait-idle` line.
+    void WaitIdle(const char* reason = "driver-idle");
     // The translated SPIR-V and guest words of the compute programs at `addresses` that the dispatch cache still holds (the device-lost dump, see HangDump.hpp).
     [[nodiscard]] std::vector<AgcDriver::HangDump::Program> HangDumpPrograms(std::span<const std::uint64_t> addresses, std::size_t maxPrograms);
     std::uint64_t DispatchesAdoptedAhead() const;
