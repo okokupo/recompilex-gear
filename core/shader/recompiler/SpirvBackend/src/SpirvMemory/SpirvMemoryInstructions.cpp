@@ -5,6 +5,7 @@
 #include "SpirvBackend/SpirvBufferFormat.hpp"
 #include "RdnaDecoder/RdnaInstructionDecoder.hpp"
 #include "RdnaDecoder/DiagnosticSink.hpp"
+#include "Recompiler.hpp"
 #include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <array>
@@ -81,7 +82,7 @@ std::uint32_t LoadWordInBounds(SpirvValueEmitContext& ctx, const MemoryResourceA
     const auto load = [&](std::uint32_t element) {
         const auto pointer = EmitMemoryElementPointer(state, resource, element);
         const auto value = state.module.AllocateId();
-        static const bool atomicLoads = std::getenv("APS5_COHERENT_ATOMIC_LOADS") != nullptr;
+        static const bool atomicLoads = CoherentAtomicLoads();
         if (resource.memoryAccess != 0u && atomicLoads) state.module.AddFunction(spv::OpAtomicLoad, TypeU32(state), value, pointer, ConstantU32(state, spv::ScopeDevice), ConstantU32(state, 0u));
         else if (resource.memoryAccess != 0u) state.module.AddFunction(spv::OpLoad, TypeU32(state), value, pointer, resource.memoryAccess);
         else state.module.AddFunction(spv::OpLoad, TypeU32(state), value, pointer);
