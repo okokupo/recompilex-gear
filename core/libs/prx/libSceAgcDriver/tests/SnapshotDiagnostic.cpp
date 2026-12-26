@@ -48,7 +48,12 @@ int main() {
         "present frame=2 image=3 result=-2", "pixels frame=2 side=source pass=blit format=44 centerRGBA=2,1,0,3 cornerMeanRGBA=12,11,10,13",
         "pixels frame=2 side=final pass=blit format=37 centerRGBA=32,33,34,35 cornerMeanRGBA=42,43,44,45",
         "pixels frame=3 side=source pass=unknown unavailable=1", "pixels frame=3 side=final pass=unknown unavailable=1"}) {
-        Require(output.find(std::string("[snapshot] ") + line + "\n") != std::string::npos);
+        const auto prefix = std::string("[snapshot] ") + line + " mono_us=";
+        const auto at = output.find(prefix);
+        Require(at != std::string::npos);
+        unsigned long long mono = 0, tid = 0;
+        Require(std::sscanf(output.c_str() + at + prefix.size(), "%llu tid=%llu", &mono, &tid) == 2);
+        Require(mono <= MonotonicUs() && tid == ThreadTag());
     }
     const auto r = Locations(12, 6, 3, 32);
     Require(r[0].imageOffset.x == 6 && r[0].imageOffset.y == 3 && r[4].imageOffset.x == 11 && r[4].imageOffset.y == 5);

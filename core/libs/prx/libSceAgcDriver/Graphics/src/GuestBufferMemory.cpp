@@ -7468,8 +7468,10 @@ void GuestBufferMemory::reportConflict(std::span<const std::uint32_t> order, std
     using SnapshotDiagnostic::Word;
     static std::atomic_flag once{};
     if (!SnapshotDiagnostic::Enabled() || once.test_and_set()) return;
+    const auto mono = SnapshotDiagnostic::MonotonicUs();
+    const auto tid = SnapshotDiagnostic::ThreadTag();
     const auto origin = snapshotOrigin ? *snapshotOrigin : SnapshotDiagnostic::Origin{};
-    std::fprintf(stderr, "[snapshot] result=reject compare=unsafe-no-stable-lease queue=%x submission=%llu offset=%llu opcode=%x indirect=%d pc=%llx module=%016llx%016llx bdaStores=%d current=%u\n", origin.queue, origin.submission, origin.offset, origin.opcode, origin.indirect, origin.pc, origin.high, origin.low, addressStores, current);
+    std::fprintf(stderr, "[snapshot] result=reject compare=unsafe-no-stable-lease queue=%x submission=%llu offset=%llu opcode=%x indirect=%d pc=%llx module=%016llx%016llx bdaStores=%d current=%u mono_us=%llu tid=%llu\n", origin.queue, origin.submission, origin.offset, origin.opcode, origin.indirect, origin.pc, origin.high, origin.low, addressStores, current, mono, tid);
     try {
         std::size_t first = 0;
         Word high = 0;
@@ -7486,7 +7488,7 @@ void GuestBufferMemory::reportConflict(std::span<const std::uint32_t> order, std
         const auto& trigger = regions[current];
         for (auto i = first; i < order.size() && regions[order[i]].begin < high; ++i) {
             if (i - first == 64) {
-                std::fprintf(stderr, "[snapshot] truncated=1\n");
+                std::fprintf(stderr, "[snapshot] truncated=1 mono_us=%llu tid=%llu\n", mono, tid);
                 break;
             }
             const auto& r = regions[order[i]];
@@ -7494,11 +7496,11 @@ void GuestBufferMemory::reportConflict(std::span<const std::uint32_t> order, std
             const auto lo = std::max(r.begin, trigger.begin);
             const auto hi = std::min(r.end, trigger.end);
             const std::array<std::pair<std::uint64_t, std::uint64_t>, 1> range{{{r.begin,r.end}}};
-            std::fprintf(stderr, "[snapshot] id=%u kind=%s range=%llx-%llx intersection=%llx+%llx containsCurrent=%d insideCurrent=%d live=%d writes=%d atomic=%d swept=%d sparse=%d host=%d direct=%d mirror=%d overlay=%d pending=%d recorder=%d texture=%d shadow=%d\n",
-                order[i], r.sourceKind, Word(r.begin), Word(r.end), Word(lo), Word(hi > lo ? hi-lo : 0), r.begin <= trigger.begin && r.end >= trigger.end, trigger.begin <= r.begin && trigger.end >= r.end, r.writable, WritesOverlap(r.begin, size), r.atomic, r.swept, r.sparse, r.hostBacked, r.direct != nullptr, r.originalMirror, r.overlay, r.pending, Recorder::SnapshotWriteOverlaps(r.begin, size), StorageTexture::AnyPendingOverlaps(range), AnyShadowedOverlaps(r.begin,size));
+            std::fprintf(stderr, "[snapshot] id=%u kind=%s range=%llx-%llx intersection=%llx+%llx containsCurrent=%d insideCurrent=%d live=%d writes=%d atomic=%d swept=%d sparse=%d host=%d direct=%d mirror=%d overlay=%d pending=%d recorder=%d texture=%d shadow=%d mono_us=%llu tid=%llu\n",
+                order[i], r.sourceKind, Word(r.begin), Word(r.end), Word(lo), Word(hi > lo ? hi-lo : 0), r.begin <= trigger.begin && r.end >= trigger.end, trigger.begin <= r.begin && trigger.end >= r.end, r.writable, WritesOverlap(r.begin, size), r.atomic, r.swept, r.sparse, r.hostBacked, r.direct != nullptr, r.originalMirror, r.overlay, r.pending, Recorder::SnapshotWriteOverlaps(r.begin, size), StorageTexture::AnyPendingOverlaps(range), AnyShadowedOverlaps(r.begin,size), mono, tid);
         }
     } catch (...) {
-        std::fprintf(stderr, "[snapshot] metadata=unavailable\n");
+        std::fprintf(stderr, "[snapshot] metadata=unavailable mono_us=%llu tid=%llu\n", mono, tid);
     }
     std::fflush(stderr);
 }
