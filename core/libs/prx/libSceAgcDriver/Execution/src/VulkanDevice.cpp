@@ -84,6 +84,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/TextureCache.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PipelineCache.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
+#include "prx/libSceAgcDriver/Execution/include/AsyncLog.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GuestBufferMemory.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
@@ -5419,8 +5420,8 @@ bool VulkanDevice::present(std::uint32_t width, std::uint32_t height, bool opaqu
     // The slot's fence signaled (retired above) or was never used: the reset cannot block.
     check(state->DeviceFunction<PFN_vkResetFences>("vkResetFences")(state->device, 1, &slot.fence), "vkResetFences present");
     const std::uint64_t ringSeq = ::AgcDriver::SubmitRing::Record(
-        ::AgcDriver::SubmitRing::Tag::Present, static_cast<unsigned long long>(state->presentCounters.presents + 1),
-        "frame=%llu img=%u clear=%u scaled=%u metalfx=%u drawn=%u plane=%u overlay=%u batches=%llu", static_cast<unsigned long long>(state->presentCounters.presents + 1), static_cast<unsigned>(index),
+        ::AgcDriver::SubmitRing::Tag::Present, static_cast<unsigned long long>(presentCounters.presents + 1),
+        "frame=%llu img=%u clear=%u scaled=%u metalfx=%u drawn=%u plane=%u overlay=%u batches=%llu", static_cast<unsigned long long>(presentCounters.presents + 1), static_cast<unsigned>(index),
         clearOnly ? 1u : 0u, upscaled ? 1u : 0u, metalfxFrame ? 1u : 0u, drawn ? 1u : 0u, plane != nullptr ? 1u : 0u, overlay ? 1u : 0u, static_cast<unsigned long long>(batchesAtBlit));
     const auto presentSubmit = state->DeviceFunction<PFN_vkQueueSubmit>("vkQueueSubmit")(state->queue, 1, &submit, slot.fence);
     if (presentSubmit != VK_SUCCESS) ::AgcDriver::SubmitRing::NoteResult(ringSeq, static_cast<std::int32_t>(presentSubmit));
