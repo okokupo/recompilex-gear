@@ -8,6 +8,7 @@
 #include "prx/libc/include/HostThreadLocal.hpp"
 #include "prx/libc/include/HostThreadSlot.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ThreadScratch.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/BarrierPolicy.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/CommandCheckpoints.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DrawStageTimingKeys.hpp"
@@ -2863,8 +2864,7 @@ void Recorder::CountBarriers(CommandClass which, std::uint32_t count) {
 }
 
 bool Recorder::MergeBarriers() {
-    static const bool merge = std::getenv("APS5_FULL_BARRIERS") == nullptr && std::getenv("APS5_NO_BARRIER_ELISION") == nullptr;
-    return merge;
+    return ::AgcDriver::BarrierPolicy::Merge();
 }
 
 bool Recorder::BarrierBatch() {
