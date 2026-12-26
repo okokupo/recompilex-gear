@@ -69,6 +69,8 @@ struct PathAliases {
     std::vector<std::pair<std::string, std::string>> entries;
     std::vector<std::string> blocked;
     std::vector<std::pair<std::string, PathProvider>> providers;
+    // Path overrides: asked before the host file is looked at, so a guest path can be served by another file (or none).
+    std::vector<std::pair<std::string, PathProvider>> overrides;
     std::atomic<std::uint64_t> generation{0};
 };
 
@@ -383,12 +385,21 @@ WorkingDirectory& Directories() {
 std::optional<std::filesystem::path> ProvidedPath(const WorkingDirectory& state, const std::vector<std::string>& names) {
     const auto relative = TrimSlashes(JoinNames(names).c_str());
     PathProvider provide = nullptr;
+    PathProvider override = nullptr;
     {
         auto& aliases = Aliases();
         std::lock_guard lock(aliases.mutex);
         for (const auto& [path, provider] : aliases.providers) {
             if (SameName(relative, path)) provide = provider;
         }
+        for (const auto& [path, provider] : aliases.overrides) {
+            if (SameName(relative, path)) override = provider;
+        }
+    }
+    // An override wins over the host file whenever it names one; it is asked before the file is checked.
+    if (override != nullptr) {
+        auto replaced = override(state.root);
+        if (!replaced.empty()) return replaced.make_preferred();
     }
     if (provide == nullptr) return std::nullopt;
     const auto supplied = ResolveHostPath(state.root, names);
@@ -899,6 +910,24 @@ extern "C" void AddPathProvider_nid_no_patch(const char* guestPath, PathProvider
         }
     }
     aliases.providers.emplace_back(path, provide);
+}
+
+extern "C" void AddPathOverride_nid_no_patch(const char* guestPath, PathProvider provide) {
+    if (guestPath == nullptr || provide == nullptr) {
+        APS5_INVALID_ARG_EX;
+    }
+    const auto path = TrimSlashes(guestPath);
+    if (path.empty()) { APS5_INVALID_ARG_EX; }
+    auto& aliases = Aliases();
+    std::lock_guard lock(aliases.mutex);
+    aliases.generation.fetch_add(1, std::memory_order_release);
+    for (auto& entry : aliases.overrides) {
+        if (SameName(entry.first, path)) {
+            entry.second = provide;
+            return;
+        }
+    }
+    aliases.overrides.emplace_back(path, provide);
 }
 
 extern "C" void RemovePathAlias_nid_no_patch(const char* guestPrefix) {

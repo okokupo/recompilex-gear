@@ -1,0 +1,7 @@
+if(BUILD_TESTING)
+    add_test_executable(ue_command_line_tests ${LIBS_INCLUDE_DIR}/tests/UeCommandLine.cpp)
+    target_include_directories(ue_command_line_tests PRIVATE ${LIBS_INCLUDE_DIR})
+    target_compile_features(ue_command_line_tests PRIVATE cxx_std_20)
+    add_test(NAME ue_command_line COMMAND ue_command_line_tests all)
+    set_tests_properties(ue_command_line PROPERTIES TIMEOUT 20)
+endif()

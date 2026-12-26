@@ -72,6 +72,8 @@ extern "C" void RemovePathAlias_nid_no_patch(const char* guestPrefix);
 extern "C" std::uint64_t PathAliasGeneration_nid_no_patch();
 using PathProvider = std::filesystem::path (*)(const std::filesystem::path& root);
 extern "C" void AddPathProvider_nid_no_patch(const char* guestPath, PathProvider provide);
+// Path override: asked before the host file is looked at, for a guest path that is to be served by another file.
+extern "C" void AddPathOverride_nid_no_patch(const char* guestPath, PathProvider provide);
 extern "C" void RecordWrittenPath_nid_no_patch(const std::filesystem::path& path);
 extern "C" std::vector<std::filesystem::path> WrittenPaths_nid_no_patch();
 extern "C" void SyncWrittenPaths_nid_no_patch();

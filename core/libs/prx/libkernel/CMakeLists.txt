@@ -35,6 +35,7 @@ add_library(libkernel SHARED EXCLUDE_FROM_ALL
         ${CMAKE_CURRENT_SOURCE_DIR}/DirectMemory/MemoryPoolExport.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/UeAllocator/UeAllocator.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/UeAllocator/Diagnostics.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/UeCommandLine/UeCommandLine.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Pthread/src/Mutex.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Pthread/src/LibcxxMutexForwards.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Pthread/src/LibcxxThreadForwards.cpp
