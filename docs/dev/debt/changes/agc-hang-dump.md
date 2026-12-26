@@ -1,0 +1,5 @@
+# libSceAgcDriver
+
+## add Functional
+
+- [Device-lost shader dump](../../../core/libs/prx/libSceAgcDriver/Graphics/include/HangDump.hpp) (libSceAgcDriver) - when the device is lost, the translated SPIR-V and the guest words of the compute programs that the submit ring's dispatch batches named in the last 30 s are written under `gpu-hang/<Unix seconds>/` of the game data directory (derived from the launcher's `ShaderCache/<game>` directory, or `APS5_HANG_DUMP_DIR`), each with a `[gpu] hang-dump` line naming its bytes and SHA-256, before the presenter's `std::terminate`. The program source comes from the dispatch cache at the time of the loss, so a program evicted from it is not dumped, the pipeline handle and module identity are not matched to the variant that ran (the first variant with a module is taken), the guest words are the dispatch's cached shader words rather than the exact bytes the hung dispatch read, and nothing has been dumped from a device yet. Closes when: a device log shows the files written and their digests, and the dumped SPIR-V reproduces the hang.

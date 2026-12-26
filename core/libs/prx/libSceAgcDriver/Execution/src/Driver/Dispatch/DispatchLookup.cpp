@@ -1,9 +1,43 @@
 #include "prx/libSceAgcDriver/Execution/include/Driver/Driver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/Pipeline.hpp"
 #include "Optimization/ResourceProgram.hpp"
 #include <cstdlib>
+#include <utility>
+#include <vector>
 
 namespace AgcDriver::DriverDetail {
+
+std::vector<AgcDriver::HangDump::Program> Driver::HangDumpPrograms(std::span<const std::uint64_t> addresses, std::size_t maxPrograms) {
+    std::vector<std::pair<std::uint64_t, std::shared_ptr<const DispatchVariant>>> found;
+    {
+        std::lock_guard held(dispatchCacheMutex);
+        for (const auto address : addresses) {
+            if (found.size() >= maxPrograms) break;
+            const auto entry = dispatchCache.find(address);
+            if (entry == dispatchCache.end() || entry->second == nullptr) continue;
+            for (const auto& variant : entry->second->variants) {
+                if (variant == nullptr || !variant->compiled || variant->compiled->spirv.Words().empty()) continue;
+                found.emplace_back(address, variant);
+                break;
+            }
+        }
+    }
+    std::vector<AgcDriver::HangDump::Program> programs;
+    for (const auto& [address, variant] : found) {
+        if (programs.size() >= maxPrograms) break;
+        AgcDriver::HangDump::Program program;
+        program.program = address;
+        const auto words = variant->compiled->spirv.Words();
+        program.spirv.assign(words.begin(), words.end());
+        program.guest = variant->words;
+        const auto identity = Graphics::DescribedPipelineIdentity(*variant->compiled);
+        program.moduleHigh = identity.high;
+        program.moduleLow = identity.low;
+        programs.push_back(std::move(program));
+    }
+    return programs;
+}
 
 void Driver::lookupDispatch(std::uint64_t address, const Submission& submission, std::uint64_t key, bool noDispatchCache, bool traceCache, bool profile, std::span<const ShaderRecompiler::MemoryRegion> memory, DispatchPhaseTiming& phaseTiming, std::array<double, DriverPhaseCount>& phaseMs, std::shared_ptr<const ShaderRecompiler::RecompileResult>& compiledResult, std::shared_ptr<DispatchVariant>& keepVariant, std::vector<ShaderRecompiler::MemoryRegion>& captured, std::vector<std::uint32_t>& liveWords, bool& dataHit, bool& cached, bool& validated, std::shared_ptr<DispatchEntry>& missedEntry, bool& missedDiffering) {
     if (!noDispatchCache) {

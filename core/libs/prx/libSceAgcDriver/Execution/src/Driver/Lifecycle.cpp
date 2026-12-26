@@ -15,9 +15,11 @@
 #include "prx/libSceAgcDriver/Graphics/include/ParallelCompare.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PipelineLibrary.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/HangDump.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "prx/libc/include/GuestArena.hpp"
 #include "ShaderDiskCache.hpp"
+#include "ShaderCacheDirectory.hpp"
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include <atomic>
@@ -321,7 +323,22 @@ void Driver::stop() {
     stopped = true;
 }
 
+namespace {
+
+// The device-lost dump asks the driver for the programs the submit ring named (see HangDump.hpp).
+std::vector<AgcDriver::HangDump::Program> HangDumpProgramsFor(std::span<const std::uint64_t> addresses, std::size_t maxPrograms) noexcept {
+    try {
+        return Driver::Get().HangDumpPrograms(addresses, maxPrograms);
+    } catch (...) {
+        return {};
+    }
+}
+
+}
+
 Driver::Driver() {
+    ::AgcDriver::HangDump::SetProvider(&HangDumpProgramsFor);
+    ::AgcDriver::HangDump::SetCacheDirectoryProvider(&ShaderRecompiler::ShaderCacheDirectory);
     startProfileDumps();
     InstallAsyncLog_nid_no_patch();
     static const bool driverMemory = (MapDriverMemory(), true);

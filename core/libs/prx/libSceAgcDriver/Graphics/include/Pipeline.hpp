@@ -13,9 +13,11 @@ class CommandState;
 void LogPipelineStatistics_nid_no_patch(const Context& context, VkPipeline pipeline, std::span<const CompiledShader> shaders = {});
 [[nodiscard]] bool PipelineBuildStartLogging();
 [[nodiscard]] std::string PipelineBuildStartLine(std::uint64_t thread, std::string_view kind, std::span<const CompiledShader> shaders);
-[[nodiscard]] std::string ComputePipelineBuildStartLine(std::uint64_t thread, const ShaderRecompiler::RecompileResult& shader);
+[[nodiscard]] std::string ComputePipelineBuildStartLine(std::uint64_t thread, const ShaderRecompiler::RecompileResult& shader, std::uint64_t programAddress = 0);
 void LogPipelineBuildStart(std::string_view kind, std::span<const CompiledShader> shaders);
-void LogComputePipelineBuildStart(const ShaderRecompiler::RecompileResult& shader);
+void LogComputePipelineBuildStart(const ShaderRecompiler::RecompileResult& shader, std::uint64_t programAddress = 0);
+// The flushed `[pipecache] built compute` line: the guest program address, the pipeline handle, the module identity of the build start line and the SPIR-V size, so a submit ring entry's `prog=` names its module.
+void LogComputePipelineBuilt(std::uint64_t programAddress, std::uintptr_t pipeline, const ShaderRecompiler::RecompileResult& shader, const char* kind);
 
 // The attachments of one render pass instance. Work recorded with it references the handle until
 // the batch completes, so a recorded draw keeps the object (Recorder::Keep) like its pipeline.
