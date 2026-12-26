@@ -10,7 +10,7 @@ concurrency:
 jobs:
   ios:
     if: github.event.repository.private == false && github.ref == 'refs/heads/feat/mvk-r28-build'
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 160
     steps:
       - uses: actions/checkout@v4
