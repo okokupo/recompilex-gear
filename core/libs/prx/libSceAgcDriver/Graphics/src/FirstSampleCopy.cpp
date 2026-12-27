@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Execution/include/PipelineFailure.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/FirstSampleCopy.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
@@ -182,7 +183,7 @@ FirstSampleCopy::FirstSampleCopy(const Context& context, VkFormat format, VkExte
         pipelineInfo.pColorBlendState = &blend;
         pipelineInfo.layout = pipelineLayout;
         pipelineInfo.renderPass = renderPass;
-        Check(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline), "vkCreateGraphicsPipelines first sample");
+        Check(PipelineFailure::Counted(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines"))(context.device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline), "vkCreateGraphicsPipelines first sample");
     } catch (...) {
         release();
         throw;

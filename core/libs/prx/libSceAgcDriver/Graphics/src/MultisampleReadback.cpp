@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Execution/include/PipelineFailure.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureDetiler.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Graphics/shaders/MultisampleReadbackUint_spv.h"
@@ -62,7 +63,7 @@ VkPipeline TextureDetiler::multisampleReadbackPipeline(std::uint32_t elementByte
     VkPipeline result = VK_NULL_HANDLE;
     {
         auto pipelineCacheLock = context.LockPipelineCacheForUse();
-        Check(context.Function<PFN_vkCreateComputePipelines>("vkCreateComputePipelines")(context.device, context.pipelineCache, 1u, &info, nullptr, &result), "vkCreateComputePipelines multisample readback");
+        Check(PipelineFailure::Counted(context.Function<PFN_vkCreateComputePipelines>("vkCreateComputePipelines"))(context.device, context.pipelineCache, 1u, &info, nullptr, &result), "vkCreateComputePipelines multisample readback");
     }
     readbackPipelines.emplace_back(key, result);
     return result;

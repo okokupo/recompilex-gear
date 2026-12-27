@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Execution/include/PipelineFailure.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/SampleOrder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DepthSurface.hpp"
@@ -369,7 +370,7 @@ private:
         VkResult created;
         {
             auto pipelineCacheLock = context.LockPipelineCacheForUse();
-            created = context.Function<PFN_vkCreateComputePipelines>("vkCreateComputePipelines")(context.device, context.pipelineCache, 1, &info, nullptr, &storagePipelines[index]);
+            created = PipelineFailure::Counted(context.Function<PFN_vkCreateComputePipelines>("vkCreateComputePipelines"))(context.device, context.pipelineCache, 1, &info, nullptr, &storagePipelines[index]);
         }
         destroyModule(shader);
         Check(created, "vkCreateComputePipelines sample order");
@@ -472,7 +473,7 @@ private:
                 VkResult created;
                 {
                     auto pipelineCacheLock = context.LockPipelineCacheForUse();
-                    created = context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, context.pipelineCache, 1, &info, nullptr, &pipeline);
+                    created = PipelineFailure::Counted(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines"))(context.device, context.pipelineCache, 1, &info, nullptr, &pipeline);
                 }
                 destroyModule(fragment);
                 destroyModule(vertex);

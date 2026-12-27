@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Execution/include/PipelineFailure.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Driver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/HostStall.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Queues/SubmissionRing.hpp"
@@ -432,7 +433,8 @@ void Driver::run(std::uint32_t id) noexcept {
         submission = Submission{};
     } catch (...) {
         const auto error = std::current_exception();
-        for (const auto& [offset, flip] : submission.flips) flip->Fail(error);
+        const auto cancellation = PipelineFailure::Cancellation(error);
+        for (const auto& [offset, flip] : submission.flips) flip->Fail(cancellation);
         ReportFailure(error);
     }
 }

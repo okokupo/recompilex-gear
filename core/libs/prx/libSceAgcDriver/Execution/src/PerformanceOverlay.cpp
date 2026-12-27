@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Execution/include/PipelineFailure.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PerformanceOverlay.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Diagnostics.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Shaders/ShaderRegistry.hpp"
@@ -1144,7 +1145,7 @@ VkPipeline PerformanceOverlay::pipeline(VkRenderPass compatible) {
     info.layout = pipelineLayout;
     info.renderPass = compatible;
     VkPipeline created = VK_NULL_HANDLE;
-    Graphics::Check(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, VK_NULL_HANDLE, 1, &info, nullptr, &created), "vkCreateGraphicsPipelines performance overlay");
+    Graphics::Check(PipelineFailure::Counted(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines"))(context.device, VK_NULL_HANDLE, 1, &info, nullptr, &created), "vkCreateGraphicsPipelines performance overlay");
     return pipelines.emplace(compatible, created).first->second;
 }
 

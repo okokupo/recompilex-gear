@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Execution/include/PipelineFailure.hpp"
 #include "prx/libc/include/general/LogMacros.hpp"
 #include "prx/libSceAgcDriver/Execution/include/HostStall.hpp"
 #include "prx/libc/include/HostThread.hpp"
@@ -2920,7 +2921,12 @@ void PrioritizeLibraryPrebuilds(std::span<const std::uint64_t> programs) {
 }
 
 void SubmitComputePrebuild(std::function<void()> task) {
-    RegistrationPreparePool::Prebuild().Submit(std::move(task), nullptr, true);
+    auto ticket = std::make_shared<PipelineFailure::Waiting>();
+    RegistrationPreparePool::Prebuild().Submit([ticket, source = PipelineFailure::current, task = std::move(task)] {
+        ticket->Start();
+        const PipelineFailure::Origin origin(source);
+        task();
+    }, nullptr, true);
 }
 
 void AwaitLibraryPrebuilds() {

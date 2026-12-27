@@ -463,8 +463,13 @@ public:
     bool DumpSamples(VkDeviceAddress target, std::uint64_t address = 0, std::uint32_t blocks = 0xffffu);
     void NoteSampledDraw(VkCommandBuffer commands);
     void NoteDrawTraceToken(std::uint64_t token) noexcept;
-    void NoteRingDraw() noexcept {
-        if (open != nullptr) ++open->ringDraws;
+    void NoteRingDraw(std::uint64_t target = 0, unsigned width = 0, unsigned height = 0, unsigned partialMask = 0) noexcept {
+        if (open == nullptr) return;
+        ++open->ringDraws;
+        open->lastTarget = target;
+        open->lastWidth = width;
+        open->lastHeight = height;
+        open->lastPartialMask = partialMask;
     }
     static constexpr std::size_t RingDispatchSlots = 4;
     void NoteRingDispatch(std::uint32_t x, std::uint32_t y, std::uint32_t z, std::uint64_t program, std::uintptr_t pipeline, bool indirect) noexcept {
@@ -478,6 +483,10 @@ public:
             slot.pipeline = pipeline;
             slot.indirect = indirect;
         }
+        open->lastProgram = program;
+        open->lastX = x;
+        open->lastY = y;
+        open->lastZ = z;
         ++open->ringDispatches;
     }
     void NoteFaultToken(AgcDriver::FaultToken token) noexcept;
@@ -964,6 +973,8 @@ private:
         };
         RingDispatch ringDispatch[RingDispatchSlots];
         bool diagnosticMesh = false;
+        std::uint64_t lastTarget = 0, lastProgram = 0;
+        unsigned lastWidth = 0, lastHeight = 0, lastPartialMask = 0, lastX = 0, lastY = 0, lastZ = 0;
         std::uint64_t ringSeq = 0;
         // The ranges of the completion labels also stored on the GPU, and whether each entered the
         // pending count (NoteWrittenBack counts one the first time a write-back overlaps it).

@@ -3124,7 +3124,13 @@ bool recordDrawCommandsImpl(const Context& context, VkCommandBuffer commands, co
     bool emitted = false;
     if (context.recorder != nullptr) context.recorder->NoteSampledDraw(commands);
     const auto recorded = [&](std::uint32_t index) {
-        if (context.recorder != nullptr) context.recorder->NoteRingDraw();
+        if (context.recorder != nullptr) {
+            if (state.colors.empty()) context.recorder->NoteRingDraw();
+            else {
+                const auto& target = state.colors.front();
+                context.recorder->NoteRingDraw(target.address, target.extent.width, target.extent.height, target.partialWriteMask);
+            }
+        }
         if (state.stages.mesh && context.recorder && SnapshotDiagnostic::Enabled()) {
             context.recorder->NoteDiagnosticMesh();
             SnapshotDiagnostic::Note(SnapshotDiagnostic::Event::Mesh, SnapshotDiagnostic::MeshFormat, SnapshotDiagnostic::Word(context.recorder->Id()), SnapshotDiagnostic::Word(context.recorder->OpenSerial()), int((indirect && indirect->args) || state.tessellationCapture), index);

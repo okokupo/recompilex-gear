@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Execution/include/PipelineFailure.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureDetiler.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
@@ -172,7 +173,7 @@ void createColorUploadPipeline(ColorUpload& upload, VkExtent2D extent, VkSampleC
     pipeline.layout = upload.layout;
     pipeline.renderPass = upload.renderPass;
     auto cache = context.LockPipelineCacheForUse();
-    Check(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, context.pipelineCache, 1, &pipeline, nullptr, &upload.pipeline), "vkCreateGraphicsPipelines multisample color upload");
+    Check(PipelineFailure::Counted(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines"))(context.device, context.pipelineCache, 1, &pipeline, nullptr, &upload.pipeline), "vkCreateGraphicsPipelines multisample color upload");
 }
 
 }
@@ -238,7 +239,7 @@ VkPipeline TextureDetiler::multisampleUploadPipeline(std::uint32_t elementBytes)
     VkPipeline result = VK_NULL_HANDLE;
     {
         auto pipelineCacheLock = context.LockPipelineCacheForUse();
-        Check(context.Function<PFN_vkCreateComputePipelines>("vkCreateComputePipelines")(context.device, context.pipelineCache, 1u, &info, nullptr, &result), "vkCreateComputePipelines multisample upload");
+        Check(PipelineFailure::Counted(context.Function<PFN_vkCreateComputePipelines>("vkCreateComputePipelines"))(context.device, context.pipelineCache, 1u, &info, nullptr, &result), "vkCreateComputePipelines multisample upload");
     }
     pipelines.emplace_back(key, result);
     return result;

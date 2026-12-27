@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Execution/include/PipelineFailure.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/SnapshotDiagnostic.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/InlineList.hpp"
 #include "prx/libSceAgcDriver/Execution/include/HostStall.hpp"
@@ -18,6 +19,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/RenderOverride.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BindlessTable.hpp"
 #include "BindlessImageAbi.hpp"
+#include "ShaderDiskCache.hpp"
 #include "prx/libc/include/HostThreadLocal.hpp"
 #include "SpirvBackend/SpirvVertexLayer.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Mutex.hpp"
@@ -1413,7 +1415,7 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         if (libraries) pipeline = LinkPipelineFromLibraries(context, pipelineInfo, rendering, layoutInfo, keys, &optimized, false, _modules);
         else {
             auto pipelineCacheLock = context.LockPipelineCacheForUse();
-            const auto created = context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, pipelineCache, 1, &pipelineInfo, nullptr, &pipeline);
+            const auto created = PipelineFailure::Counted(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines"))(context.device, pipelineCache, 1, &pipelineInfo, nullptr, &pipeline);
             if (!shaders.empty() && shaders.front().stage == ShaderRecompiler::ShaderStage::Mesh) SnapshotDiagnostic::Note(SnapshotDiagnostic::Event::Pipeline, SnapshotDiagnostic::PipelineFormat, int(created));
             ReportRefusedPipeline(created, state, shaders);
             Check(created, "vkCreateGraphicsPipelines");
@@ -1421,7 +1423,7 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         if (alternateAlpha) {
             blend.pAttachments = secondChannels.data();
             auto pipelineCacheLock = context.LockPipelineCacheForUse();
-            const auto created = context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, pipelineCache, 1, &pipelineInfo, nullptr, &secondChannel);
+            const auto created = PipelineFailure::Counted(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines"))(context.device, pipelineCache, 1, &pipelineInfo, nullptr, &secondChannel);
             if (!shaders.empty() && shaders.front().stage == ShaderRecompiler::ShaderStage::Mesh) SnapshotDiagnostic::Note(SnapshotDiagnostic::Event::Pipeline, SnapshotDiagnostic::PipelineFormat, int(created));
             ReportRefusedPipeline(created, state, shaders);
             Check(created, "vkCreateGraphicsPipelines");
@@ -1429,7 +1431,7 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         if (state.depthBiasPerFace) {
             raster.cullMode = VK_CULL_MODE_FRONT_BIT;
             auto pipelineCacheLock = context.LockPipelineCacheForUse();
-            const auto created = context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, pipelineCache, 1, &pipelineInfo, nullptr, &backFaces);
+            const auto created = PipelineFailure::Counted(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines"))(context.device, pipelineCache, 1, &pipelineInfo, nullptr, &backFaces);
             if (!shaders.empty() && shaders.front().stage == ShaderRecompiler::ShaderStage::Mesh) SnapshotDiagnostic::Note(SnapshotDiagnostic::Event::Pipeline, SnapshotDiagnostic::PipelineFormat, int(created));
             ReportRefusedPipeline(created, state, shaders);
             Check(created, "vkCreateGraphicsPipelines");
@@ -1442,6 +1444,23 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         CountPipelineLibraryPath(context.device, libraryPath);
     } catch (...) {
         release();
+        try { throw; } catch (const std::exception& error) {
+            if (!shaders.empty() && PipelineFailure::Creation(error.what())) {
+                const auto& first = shaders.front();
+                const auto id = DescribedPipelineIdentity(*first.program);
+                PipelineFailure::Record({"graphics", unsigned(first.stage), id.high, id.low, 0, first.program->spirv.Words(), "stage-set"}, PipelineJournalReplaying(), [&](PipelineFailure::Archive& out) {
+                    if (shaders.size() > 8) throw std::runtime_error("stage limit");
+                    const auto recipe = MakeGraphicsPipelineRecipe(state, vertexInput, resources, shaders, attachmentLayout);
+                    out.Save("graphics.recipe", EncodeGraphicsPipelineRecipe(recipe));
+                    for (std::size_t i = 0; i < shaders.size(); ++i) {
+                        std::vector<std::byte> encoded;
+                        if (shaders[i].program->spirv.size() > ComputePipelineCapture::MaxSpirvWords) throw std::runtime_error("graphics stage limit");
+                        ShaderRecompiler::ShaderDiskCache::EncodeResult(*shaders[i].program, encoded);
+                        out.Save("stage-" + std::to_string(i) + ".module", encoded);
+                    }
+                });
+            }
+        } catch (...) {}
         throw;
     }
 }
@@ -2243,6 +2262,7 @@ void runDeferredBuilds() {
             builds.wake.wait(lock, [&] { return !builds.queue.empty(); });
             job = std::move(builds.queue.front());
             builds.queue.pop_front();
+            --PipelineFailure::queued;
             ++builds.running;
         }
         bool failed = false;
@@ -2277,6 +2297,7 @@ void awaitDeferredBuilds(VkDevice device) {
         }
         builds.pending.erase((*it)->hash);
         it = builds.queue.erase(it);
+        --PipelineFailure::queued;
     }
     builds.idle.wait(lock, [&] { return builds.running == 0; });
     builds.failed.clear();
@@ -2339,6 +2360,7 @@ std::shared_ptr<Pipeline> ResidentPipelineOrDeferredBuild(const Context& context
         std::lock_guard lock(builds.mutex);
         if (!builds.pending.insert(hash).second) return nullptr;
         builds.queue.push_back(std::move(job));
+        ++PipelineFailure::queued;
         if (!builds.started) {
             builds.started = true;
             const auto workers = std::max(2u, std::thread::hardware_concurrency() / 4u);

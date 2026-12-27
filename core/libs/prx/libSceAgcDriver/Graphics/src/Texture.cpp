@@ -2358,6 +2358,7 @@ StorageTexture::StorageTexture(const Context& context, TextureDetiler& detiler, 
         if (rawUINTViewFormat != VK_FORMAT_UNDEFINED && imageFormat != rawUINTViewFormat) {
             Require(StorageImageFitsWithUsage(context, rawUINTViewFormat, descriptor, VK_IMAGE_USAGE_STORAGE_BIT), "raw depth storage has no usable R16_UINT view");
         }
+        diagnosticUsage = imageInfo.usage;
         Check(context.Function<PFN_vkCreateImage>("vkCreateImage")(context.device, &imageInfo, nullptr, &image), "vkCreateImage storage");
         imageAllocation = AllocateImageMemory(context, image, imageInfo, "vkAllocateMemory storage texture", true, true);
         memoryBytes = imageAllocation.Size();

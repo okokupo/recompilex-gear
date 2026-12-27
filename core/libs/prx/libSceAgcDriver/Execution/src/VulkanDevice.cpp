@@ -1,3 +1,5 @@
+#include "prx/libSceAgcDriver/Graphics/include/SceneEvidence.hpp"
+#include "prx/libSceAgcDriver/Execution/include/PipelineFailure.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/SnapshotPixels.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/SnapshotDiagnostic.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MeshWorkGroupLimits.hpp"
@@ -455,7 +457,7 @@ void CreateComputePipeline(VkDevice device, PFN_vkCreateComputePipelines create,
     if (subgroupSize != 0) info.stage.pNext = &subgroup;
     info.layout = layout;
     auto cacheLock = synchronization != nullptr ? synchronization->LockForPipelineUse() : Graphics::PipelineCacheSynchronization::PipelineUseLock{};
-    check(create(device, cache, 1, &info, nullptr, pipeline), "vkCreateComputePipelines");
+    check(PipelineFailure::Counted(create)(device, cache, 1, &info, nullptr, pipeline), "vkCreateComputePipelines");
     PerformanceCounters::CountPipeline();
 }
 
@@ -574,6 +576,8 @@ struct ComputePipelineObjects {
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
     VkDescriptorSetLayout resourcesLayout = VK_NULL_HANDLE;
+    std::vector<std::uint32_t> diagnosticLayout;
+    VkShaderStageFlags diagnosticPush = 0;
     bool storePages = false;
     std::mutex splitMutex;
     std::map<std::array<std::uint32_t, 4>, VkPipeline> splitPipelines;
@@ -972,7 +976,7 @@ struct VulkanDevice::State {
         std::uint32_t dumpHeight = 0;
         std::uint32_t dumpScale = 1;
         std::unique_ptr<Graphics::Buffer> diagnosticBuffer;
-        Graphics::SnapshotDiagnostic::Pixels diagnosticPixels{};
+        Graphics::SnapshotDiagnostic::SceneProbe diagnosticPixels{};
         bool dumpRecorded = false;
         bool dumpScreenshot = false;
         int dumpIndex = 0;
@@ -1009,6 +1013,10 @@ struct VulkanDevice::State {
     bool queuePending = false;
     bool diagnosticTransfer = false;
     unsigned long long diagnosticFrame = 0;
+    Graphics::SnapshotDiagnostic::Selector probeSelector;
+    Graphics::SnapshotDiagnostic::Activity lastActivity;
+    std::array<std::atomic<unsigned long long>, 64> probeResults{};
+    int probePending = -1, probeRefresh = -1;
     bool queueGuestFrame = false;
     bool presentingGuestFrame = false;
     std::uint32_t queueIndex = 0;
@@ -1251,7 +1259,11 @@ struct VulkanDevice::State {
     void RetireSlot(PresentSlot& slot) {
         slot.inFlight = false;
         if (slot.diagnosticBuffer && slot.diagnosticPixels.frame) {
-            slot.diagnosticPixels.Report(slot.diagnosticBuffer->Bytes());
+            auto& probe = slot.diagnosticPixels;
+            const auto stamp = probeResults[probe.frame % probeResults.size()].load();
+            if ((stamp >> 32) == probe.frame) probe.present = static_cast<int>(stamp & 0xffffffffu);
+            probe.Report(slot.diagnosticBuffer->Bytes(), probeSelector, lastActivity);
+            if (probe.fullFinal || probe.fullSource) slot.diagnosticBuffer.reset();
             slot.diagnosticPixels = {};
         }
         if (presentation) presentation->Release(static_cast<std::size_t>(&slot - presentSlots.data()));
@@ -5013,9 +5025,11 @@ bool VulkanDevice::PresentDisplayBuffer(const DisplayBuffer& buffer, const Displ
     VkFilter filter = VK_FILTER_LINEAR;
     bool convert = false;
     std::uint32_t layer = 0;
+    state->probePending = state->probeRefresh = -1;
     if (!NoResidentPresent()) {
         bool pending = false;
         resident = PresentableResident(graphicsContext(), buffer, filter, pending, convert, layer);
+        state->probePending = pending;
         if (resident != nullptr && buffer.dccAddress != 0 && !ResidentServesDisplay(*resident, buffer)) {
             resident.reset();
             convert = false;
@@ -5025,7 +5039,8 @@ bool VulkanDevice::PresentDisplayBuffer(const DisplayBuffer& buffer, const Displ
         } else if (resident == nullptr) {
             ++unsuitable;
         } else {
-            if (RefreshPresented(*resident, buffer, layer)) ++refreshedPresents;
+            state->probeRefresh = RefreshPresented(*resident, buffer, layer);
+            if (state->probeRefresh) ++refreshedPresents;
             ++residentPresents;
         }
     }
@@ -5421,52 +5436,107 @@ bool VulkanDevice::present(std::uint32_t width, std::uint32_t height, bool opaqu
     // Read only after the last image writer, in the existing fenced submission. MetalFX
     // composes later, and therefore cannot be sampled here. Do not change its submission.
     slot.diagnosticPixels = {};
-    if (Graphics::SnapshotDiagnostic::Enabled() && !metalfxFrame && !dumpFrame &&
-        Graphics::SnapshotDiagnostic::SampleFrame(state->diagnosticFrame + 1)) {
+    if (Graphics::SnapshotDiagnostic::Enabled() && !metalfxFrame && !dumpFrame) {
         using namespace Graphics::SnapshotDiagnostic;
         try {
-            if (!slot.diagnosticBuffer) slot.diagnosticBuffer = std::make_unique<Graphics::Buffer>(graphicsContext(), 64, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
             const auto copy = state->DeviceFunction<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer");
             auto& probe = slot.diagnosticPixels;
             probe.frame = state->diagnosticFrame + 1;
+            probe.time = MonotonicUs();
+            probe.index = index;
+            probe.slot = static_cast<unsigned>(&slot - state->presentSlots.data());
             probe.pass = overlay ? "overlay" : padStatusShown ? "pad" : keyboard ? "keyboard" : plane ? "plane" : clearOnly ? "clear" : upscaled ? "upscale" : drawn ? "draw" : "blit";
-            if (!clearOnly && !upscaled && (direct || !resident)) {
-                const auto src = direct ? resident->Image() : scaler->SourceImage();
-                const auto fmt = direct ? resident->ImageFormat() : scaler->SourceFormat();
-                const auto w = direct ? width : scaler->SourceWidth();
-                const auto h = direct ? height : scaler->SourceHeight();
-                if (Supported(fmt) && w && h) {
-                    const auto layout = direct ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-                    const auto regions = Locations(w, h, direct ? residentLayer : 0, 0);
-                    VkImageMemoryBarrier sync{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-                    sync.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-                    sync.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-                    sync.srcQueueFamilyIndex = sync.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                    sync.oldLayout = sync.newLayout = layout;
-                    sync.image = src;
-                    sync.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, direct ? residentLayer : 0, 1};
-                    pipelineBarrier(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &sync);
-                    copy(commands, src, layout, slot.diagnosticBuffer->Handle(), 5, regions.data());
-                    sync.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-                    sync.dstAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-                    pipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &sync);
+            probe.activity = CurrentActivity();
+            probe.width = state->extent.width;
+            probe.height = state->extent.height;
+            probe.box = clearOnly ? AspectFitRect{0, 0, probe.width, probe.height} : ComputePresentationRect_nid_postfix(width, height, probe.width, probe.height);
+            if (probe.box.x < 0 || probe.box.y < 0 || !probe.box.width || !probe.box.height ||
+                probe.box.width + Word(probe.box.x) > probe.width || probe.box.height + Word(probe.box.y) > probe.height) probe.box = {0, 0, probe.width, probe.height};
+            if (display) {
+                probe.address = display->address;
+                probe.dcc = display->dccAddress;
+                probe.pixelFormat = display->pixelFormat;
+                probe.pending = state->probePending;
+                probe.refresh = state->probeRefresh;
+                probe.mode = (DisplayTenBit(display->pixelFormat) ? 1u : 0u) | (DisplayRedLow(display->pixelFormat) ? 2u : 0u) | (DisplayPq(display->pixelFormat) ? 16u : 0u);
+            }
+            probe.nits = whiteNits;
+            probe.layer = resident ? residentLayer : 0;
+            if (resident) {
+                probe.version = resident->Version();
+                probe.generation = resident->Generation();
+                probe.usage = resident->ImageUsage();
+            }
+            const auto key = probe.address ^ (probe.generation * 31u) ^ probe.mode ^ (Word(drawn) << 62);
+            probe.selection = state->probeSelector.Choose(probe.time, !clearOnly && !upscaled && !drawn, drawn && !upscaled, key, probe.activity);
+            const bool finalSafe = state->diagnosticTransfer && Supported(state->surfaceFormat) && probe.width && probe.height;
+            if (finalSafe) probe.finalImage = state->surfaceFormat;
+            VkImage src = VK_NULL_HANDLE;
+            if (!clearOnly && !upscaled && (direct || drawn || !resident)) {
+                src = resident ? resident->Image() : scaler->SourceImage();
+                const auto fmt = resident ? resident->ImageFormat() : scaler->SourceFormat();
+                probe.sourceWidth = resident ? width : scaler->SourceWidth();
+                probe.sourceHeight = resident ? height : scaler->SourceHeight();
+                const bool packed = fmt == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || fmt == VK_FORMAT_A2R10G10B10_UNORM_PACK32;
+                probe.ten = drawn ? (probe.mode & 1u) != 0 : packed;
+                if (!src || !probe.sourceWidth || !probe.sourceHeight) probe.reason = "unknown-image";
+                else if (resident && (!(probe.usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) || resident->ImageDepth() != 1 || residentLayer >= resident->ImageLayers() ||
+                    width > resident->Descriptor().width || height > resident->Descriptor().height)) probe.reason = "unknown-geometry-or-usage";
+                else if (!Supported(fmt) && !packed && !(drawn && (fmt == VK_FORMAT_R32_UINT || fmt == VK_FORMAT_R8G8B8A8_UINT))) probe.reason = "unknown-format";
+                else {
                     probe.source = fmt;
+                    probe.reason = resident ? "resident-raw" : "scaler-raw";
                 }
             }
-            if (state->diagnosticTransfer && Supported(state->surfaceFormat) && state->extent.width && state->extent.height) {
+            if (probe.selection.full && finalSafe && Word(probe.width) * probe.height <= MaxFull / 4) {
+                probe.fullFinal = probe.width * probe.height * 4;
+                if (probe.source != VK_FORMAT_UNDEFINED && Word(probe.sourceWidth) * probe.sourceHeight <= MaxFull / 4)
+                    probe.fullSource = probe.sourceWidth * probe.sourceHeight * 4;
+                try {
+                    slot.diagnosticBuffer = std::make_unique<Graphics::Buffer>(graphicsContext(), GridBytes + probe.fullFinal + probe.fullSource, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+                } catch (...) {
+                    probe.fullFinal = probe.fullSource = 0;
+                }
+            }
+            if (!slot.diagnosticBuffer) slot.diagnosticBuffer = std::make_unique<Graphics::Buffer>(graphicsContext(), GridBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+            const auto record = [&](VkImage image, VkImageLayout layout, unsigned w, unsigned h, unsigned layer, AspectFitRect box, unsigned offset, unsigned fullOffset) {
+                const auto regions = Grid(w, h, box, layer, offset);
+                copy(commands, image, layout, slot.diagnosticBuffer->Handle(), unsigned(regions.size()), regions.data());
+                if (fullOffset) {
+                    VkBufferImageCopy full{};
+                    full.bufferOffset = fullOffset;
+                    full.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, layer, 1};
+                    full.imageExtent = {w, h, 1};
+                    copy(commands, image, layout, slot.diagnosticBuffer->Handle(), 1, &full);
+                }
+            };
+            if (probe.source != VK_FORMAT_UNDEFINED) {
+                const auto layout = resident ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+                VkImageMemoryBarrier sync{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+                sync.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+                sync.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+                sync.srcQueueFamilyIndex = sync.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                sync.oldLayout = sync.newLayout = layout;
+                sync.image = src;
+                sync.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, probe.layer, 1};
+                pipelineBarrier(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &sync);
+                record(src, layout, probe.sourceWidth, probe.sourceHeight, probe.layer, {0, 0, probe.sourceWidth, probe.sourceHeight}, 0, probe.fullSource ? GridBytes + probe.fullFinal : 0);
+                sync.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+                sync.dstAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+                pipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &sync);
+            }
+            if (finalSafe) {
                 auto sync = barrier;
                 sync.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
                 sync.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
                 sync.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
                 sync.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
                 pipelineBarrier(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &sync);
-                const auto regions = Locations(state->extent.width, state->extent.height, 0, 32);
-                copy(commands, sync.image, sync.newLayout, slot.diagnosticBuffer->Handle(), 5, regions.data());
+                record(sync.image, sync.newLayout, probe.width, probe.height, 0, probe.box, SideStride, probe.fullFinal ? GridBytes : 0);
                 std::swap(sync.oldLayout, sync.newLayout);
                 sync.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
                 sync.dstAccessMask = 0;
                 pipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &sync);
-                probe.finalImage = state->surfaceFormat;
             }
             VkMemoryBarrier host{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
             host.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -5474,6 +5544,7 @@ bool VulkanDevice::present(std::uint32_t width, std::uint32_t height, bool opaqu
             pipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &host, 0, nullptr, 0, nullptr);
         } catch (...) {
             slot.diagnosticPixels = {};
+            Graphics::SnapshotDiagnostic::Note(Graphics::SnapshotDiagnostic::Event::Scene, "probe unavailable frame=%llu", state->diagnosticFrame + 1);
         }
     }
     if (slot.blitTimed && slot.queries != VK_NULL_HANDLE) state->DeviceFunction<PFN_vkCmdWriteTimestamp>("vkCmdWriteTimestamp")(commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot.queries, 1);
@@ -5542,6 +5613,7 @@ bool VulkanDevice::present(std::uint32_t width, std::uint32_t height, bool opaqu
         state->queueGuestFrame = state->presentingGuestFrame;
         state->queueIndex = index;
         ++state->diagnosticFrame;
+        Graphics::SnapshotDiagnostic::latestFlip = state->diagnosticFrame;
         Graphics::SnapshotDiagnostic::Note(Graphics::SnapshotDiagnostic::Event::Present, Graphics::SnapshotDiagnostic::FrameFormat, state->diagnosticFrame, index, Graphics::SnapshotDiagnostic::Word(display ? display->address : 0), width, height, int(resident != nullptr), int(uniform != nullptr), int(clearOnly), int(opaque), Graphics::SnapshotDiagnostic::Word(batchesAtBlit));
         ++presentCounters.presents;
         if (upscaled) upscaledPresents.fetch_add(1, std::memory_order_relaxed);
@@ -5657,6 +5729,7 @@ void VulkanDevice::QueuePresent() {
     std::unique_lock presentQueueLock(state->presentQueueMutex, std::defer_lock);
     if (state->presentQueue != VK_NULL_HANDLE) presentQueueLock.lock();
     const auto presented = state->DeviceFunction<PFN_vkQueuePresentKHR>("vkQueuePresentKHR")(state->presentQueue != VK_NULL_HANDLE ? state->presentQueue : state->queue, &present);
+    state->probeResults[state->diagnosticFrame % state->probeResults.size()].store((state->diagnosticFrame << 32) | static_cast<unsigned>(presented));
     Graphics::SnapshotDiagnostic::Note(Graphics::SnapshotDiagnostic::Event::Present, Graphics::SnapshotDiagnostic::PresentFormat, state->diagnosticFrame, index, int(presented));
     if (presented == VK_ERROR_OUT_OF_DATE_KHR) state->extent = {0, 0};
     else if (presented != VK_SUBOPTIMAL_KHR) check(presented, "vkQueuePresentKHR");
@@ -7096,7 +7169,7 @@ void VulkanDevice::recordSplitSelect(const Graphics::Context& context, VkCommand
         pipelineInfo.stage.module = module;
         pipelineInfo.stage.pName = "main";
         pipelineInfo.layout = state->splitSelectLayout;
-        const auto created = context.Function<PFN_vkCreateComputePipelines>("vkCreateComputePipelines")(context.device, context.pipelineCache, 1, &pipelineInfo, nullptr, &state->splitSelectPipeline);
+        const auto created = PipelineFailure::Counted(context.Function<PFN_vkCreateComputePipelines>("vkCreateComputePipelines"))(context.device, context.pipelineCache, 1, &pipelineInfo, nullptr, &state->splitSelectPipeline);
         context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(context.device, module, nullptr);
         Graphics::Check(created, "vkCreateComputePipelines split select");
     }
@@ -7602,60 +7675,74 @@ std::shared_ptr<ComputePipelineObjects> VulkanDevice::createComputePipeline(cons
     objects->destroyModule = state->DeviceFunction<PFN_vkDestroyShaderModule>("vkDestroyShaderModule");
     objects->destroyLayout = state->DeviceFunction<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout");
     objects->destroyPipeline = state->DeviceFunction<PFN_vkDestroyPipeline>("vkDestroyPipeline");
-    objects->module = Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, shader.spirv.data(), shader.spirv.size() * sizeof(std::uint32_t), "vkCreateShaderModule");
-    objects->resourcesLayout = setLayout;
-    const auto words = shader.spirv.Words();
-    for (std::size_t cursor = 5; cursor < words.size() && (words[cursor] >> 16u) != 0u && (words[cursor] & 0xffffu) != spv::OpFunction; cursor += words[cursor] >> 16u) {
-        if ((words[cursor] & 0xffffu) == spv::OpDecorate && (words[cursor] >> 16u) == 4u && cursor + 3u < words.size() && words[cursor + 2u] == spv::DecorationSpecId && words[cursor + 3u] == ShaderRecompiler::PipelineSpecialization::StorePages) objects->storePages = true;
-    }
-    const bool scratchPool = shader.scratchPoolSlotDwords != 0;
-    const bool split = shader.splitStateLanes != 0;
-    const auto extraSet = [&](bool used) { return used || split ? state->workgroupMemoryLayout : VK_NULL_HANDLE; };
-    static_assert(ShaderRecompiler::BindlessImageAbi::HeapDescriptorSet > ShaderRecompiler::SplitStateAbi::DescriptorSet);
-    std::array<VkDescriptorSetLayout, ShaderRecompiler::BindlessImageAbi::HeapDescriptorSet + 1u> setLayouts{setLayout, extraSet(shader.workgroupMemoryDwords != 0 || scratchPool), extraSet(scratchPool), extraSet(false), VK_NULL_HANDLE};
-    const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, Graphics::ComputePushConstantBytes};
-    VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    layoutInfo.setLayoutCount = split ? ShaderRecompiler::SplitStateAbi::DescriptorSet + 1 : scratchPool ? ShaderRecompiler::ScratchPoolDescriptorSet + 1 : shader.workgroupMemoryDwords != 0 ? ShaderRecompiler::WorkgroupMemoryDescriptorSet + 1 : 1;
-    if (shader.bindlessHeap) {
-        require(state->bindlessTable != nullptr, "a bindless image program needs the device's descriptor heap (APS5_BINDLESS_IMAGES=1 on a device that supports it)");
-        auto& heap = state->bindlessTable->Heap();
-        for (auto& layout : setLayouts) {
-            if (layout == VK_NULL_HANDLE) layout = heap.EmptyLayout();
+    try {
+        objects->module = Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, shader.spirv.data(), shader.spirv.size() * sizeof(std::uint32_t), "vkCreateShaderModule");
+        objects->resourcesLayout = setLayout;
+        objects->diagnosticPush = pushStages;
+        if (layoutKey.size() <= 16385) objects->diagnosticLayout.assign(layoutKey.begin(), layoutKey.end());
+        const auto words = shader.spirv.Words();
+        for (std::size_t cursor = 5; cursor < words.size() && (words[cursor] >> 16u) != 0u && (words[cursor] & 0xffffu) != spv::OpFunction; cursor += words[cursor] >> 16u) {
+            if ((words[cursor] & 0xffffu) == spv::OpDecorate && (words[cursor] >> 16u) == 4u && cursor + 3u < words.size() && words[cursor + 2u] == spv::DecorationSpecId && words[cursor + 3u] == ShaderRecompiler::PipelineSpecialization::StorePages) objects->storePages = true;
         }
-        setLayouts[ShaderRecompiler::BindlessImageAbi::HeapDescriptorSet] = heap.Layout(VK_SHADER_STAGE_COMPUTE_BIT);
-        layoutInfo.setLayoutCount = ShaderRecompiler::BindlessImageAbi::HeapDescriptorSet + 1u;
-    }
-    layoutInfo.pSetLayouts = setLayouts.data();
-    layoutInfo.pushConstantRangeCount = pushStages != 0 ? 1 : 0;
-    layoutInfo.pPushConstantRanges = pushStages != 0 ? &push : nullptr;
-    check(state->DeviceFunction<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(state->device, &layoutInfo, nullptr, &objects->layout), "vkCreatePipelineLayout");
-    const VkPipelineCreateFlags pipelineFlags = computePipelineFlags();
-    const Graphics::PipelineSpecialization specialization(shader, context.atomicLockTable);
-    const auto subgroupSize = computeSubgroupSize(shader);
-    const auto stageFlags = computeStageFlags(shader);
-    if (const auto* directory = ComputePipelineDumpDirectory(); directory != nullptr && *directory != 0 && !state->probingFloatControls && ComputePipelineCapture::OptionalEnabled() && CaptureComputePipeline(shader.spirv.size())) {
-        const auto bindingFlags = context.descriptorCache != nullptr ? context.descriptorCache->BindingFlags(setLayout) : std::nullopt;
-        if (!bindingFlags.has_value()) {
-            std::fprintf(stderr, "[compute-capture] skipped compute pipeline capture: its descriptor set layout did not come from the descriptor cache, so its binding flags are unknown\n");
-        } else {
-            const auto path = computePipelineCapture(shader, layoutKey, *bindingFlags, pushStages).WriteOptional(directory);
-            if (!path.empty()) std::fprintf(stderr, "[compute-capture] %s\n", path.string().c_str());
+        const bool scratchPool = shader.scratchPoolSlotDwords != 0;
+        const bool split = shader.splitStateLanes != 0;
+        const auto extraSet = [&](bool used) { return used || split ? state->workgroupMemoryLayout : VK_NULL_HANDLE; };
+        static_assert(ShaderRecompiler::BindlessImageAbi::HeapDescriptorSet > ShaderRecompiler::SplitStateAbi::DescriptorSet);
+        std::array<VkDescriptorSetLayout, ShaderRecompiler::BindlessImageAbi::HeapDescriptorSet + 1u> setLayouts{setLayout, extraSet(shader.workgroupMemoryDwords != 0 || scratchPool), extraSet(scratchPool), extraSet(false), VK_NULL_HANDLE};
+        const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, Graphics::ComputePushConstantBytes};
+        VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        layoutInfo.setLayoutCount = split ? ShaderRecompiler::SplitStateAbi::DescriptorSet + 1 : scratchPool ? ShaderRecompiler::ScratchPoolDescriptorSet + 1 : shader.workgroupMemoryDwords != 0 ? ShaderRecompiler::WorkgroupMemoryDescriptorSet + 1 : 1;
+        if (shader.bindlessHeap) {
+            require(state->bindlessTable != nullptr, "a bindless image program needs the device's descriptor heap (APS5_BINDLESS_IMAGES=1 on a device that supports it)");
+            auto& heap = state->bindlessTable->Heap();
+            for (auto& layout : setLayouts) {
+                if (layout == VK_NULL_HANDLE) layout = heap.EmptyLayout();
+            }
+            setLayouts[ShaderRecompiler::BindlessImageAbi::HeapDescriptorSet] = heap.Layout(VK_SHADER_STAGE_COMPUTE_BIT);
+            layoutInfo.setLayoutCount = ShaderRecompiler::BindlessImageAbi::HeapDescriptorSet + 1u;
         }
+        layoutInfo.pSetLayouts = setLayouts.data();
+        layoutInfo.pushConstantRangeCount = pushStages != 0 ? 1 : 0;
+        layoutInfo.pPushConstantRanges = pushStages != 0 ? &push : nullptr;
+        check(state->DeviceFunction<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(state->device, &layoutInfo, nullptr, &objects->layout), "vkCreatePipelineLayout");
+        const VkPipelineCreateFlags pipelineFlags = computePipelineFlags();
+        const Graphics::PipelineSpecialization specialization(shader, context.atomicLockTable);
+        const auto subgroupSize = computeSubgroupSize(shader);
+        const auto stageFlags = computeStageFlags(shader);
+        if (const auto* directory = ComputePipelineDumpDirectory(); directory != nullptr && *directory != 0 && !state->probingFloatControls && ComputePipelineCapture::OptionalEnabled() && CaptureComputePipeline(shader.spirv.size())) {
+            const auto bindingFlags = context.descriptorCache != nullptr ? context.descriptorCache->BindingFlags(setLayout) : std::nullopt;
+            if (!bindingFlags.has_value()) {
+                std::fprintf(stderr, "[compute-capture] skipped compute pipeline capture: its descriptor set layout did not come from the descriptor cache, so its binding flags are unknown\n");
+            } else {
+                const auto path = computePipelineCapture(shader, layoutKey, *bindingFlags, pushStages).WriteOptional(directory);
+                if (!path.empty()) std::fprintf(stderr, "[compute-capture] %s\n", path.string().c_str());
+            }
+        }
+        if (profile && shader.spirv.size() > 100000) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] creating a pipeline for %zu SPIR-V words (program 0x%llx)\n", shader.spirv.size(), static_cast<unsigned long long>(programAddress));
+        if (Graphics::PipelineBuildStartLogging()) Graphics::LogComputePipelineBuildStart(shader, programAddress);
+        CreateComputePipeline(state->device, state->DeviceFunction<PFN_vkCreateComputePipelines>("vkCreateComputePipelines"), context.pipelineCache, objects->module, objects->layout, pipelineFlags, stageFlags, specialization.Info(), subgroupSize, &objects->pipeline, context.pipelineCacheSynchronization);
+        objects->destroyModule(objects->device, objects->module, nullptr);
+        objects->module = VK_NULL_HANDLE;
+        if (Graphics::PipelineBuildStartLogging()) Graphics::LogComputePipelineBuilt(programAddress, reinterpret_cast<std::uintptr_t>(objects->pipeline), shader, "");
+        if (!state->probingFloatControls) {
+            computePipelinesCreated.fetch_add(1, std::memory_order_relaxed);
+            state->computePipelinesCreated.fetch_add(1, std::memory_order_relaxed);
+            if (GuestMemory::GpuMutex().HeldByThisThread()) computePipelinesCreatedLocked.fetch_add(1, std::memory_order_relaxed);
+            if (buildingAhead) computePipelinesCreatedAhead.fetch_add(1, std::memory_order_relaxed);
+        }
+        Graphics::LogPipelineStatistics_nid_no_patch(context, objects->pipeline);
+        if (profile && shader.spirv.size() > 100000) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] created a pipeline for %zu SPIR-V words in %.0f ms (%s)\n", shader.spirv.size(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(), ComputePipelineBuildDetails(programAddress, origin, DescribeSpirvShape(shader.spirv.Words())).c_str());
+    } catch (const std::exception& error) {
+        if (PipelineFailure::Creation(error.what())) {
+            const auto identity = Graphics::DescribedPipelineIdentity(shader);
+            const char* source = origin == ComputeBuildOrigin::Ahead ? "ahead" : origin == ComputeBuildOrigin::JournalReplay ? "journal" : "use";
+            PipelineFailure::Compute({"compute", 0, identity.high, identity.low, programAddress, shader.spirv.Words(), source}, origin != ComputeBuildOrigin::AtUse, [&] {
+                const auto binding = context.descriptorCache ? context.descriptorCache->BindingFlags(setLayout) : std::nullopt;
+                return computePipelineCapture(shader, layoutKey, binding ? std::span<const VkDescriptorBindingFlags>(*binding) : std::span<const VkDescriptorBindingFlags>{}, pushStages);
+            });
+        }
+        throw;
     }
-    if (profile && shader.spirv.size() > 100000) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] creating a pipeline for %zu SPIR-V words (program 0x%llx)\n", shader.spirv.size(), static_cast<unsigned long long>(programAddress));
-    if (Graphics::PipelineBuildStartLogging()) Graphics::LogComputePipelineBuildStart(shader, programAddress);
-    CreateComputePipeline(state->device, state->DeviceFunction<PFN_vkCreateComputePipelines>("vkCreateComputePipelines"), context.pipelineCache, objects->module, objects->layout, pipelineFlags, stageFlags, specialization.Info(), subgroupSize, &objects->pipeline, context.pipelineCacheSynchronization);
-    objects->destroyModule(objects->device, objects->module, nullptr);
-    objects->module = VK_NULL_HANDLE;
-    if (Graphics::PipelineBuildStartLogging()) Graphics::LogComputePipelineBuilt(programAddress, reinterpret_cast<std::uintptr_t>(objects->pipeline), shader, "");
-    if (!state->probingFloatControls) {
-        computePipelinesCreated.fetch_add(1, std::memory_order_relaxed);
-        state->computePipelinesCreated.fetch_add(1, std::memory_order_relaxed);
-        if (GuestMemory::GpuMutex().HeldByThisThread()) computePipelinesCreatedLocked.fetch_add(1, std::memory_order_relaxed);
-        if (buildingAhead) computePipelinesCreatedAhead.fetch_add(1, std::memory_order_relaxed);
-    }
-    Graphics::LogPipelineStatistics_nid_no_patch(context, objects->pipeline);
-    if (profile && shader.spirv.size() > 100000) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] created a pipeline for %zu SPIR-V words in %.0f ms (%s)\n", shader.spirv.size(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(), ComputePipelineBuildDetails(programAddress, origin, DescribeSpirvShape(shader.spirv.Words())).c_str());
     return objects;
 }
 
@@ -7671,13 +7758,25 @@ VkPipeline VulkanDevice::specializedComputePipeline(const Graphics::Context& con
     const bool reported = profile && shader.spirv.size() > 100000;
     const auto start = std::chrono::steady_clock::now();
     if (reported) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] creating a pipeline variant for %zu SPIR-V words (program 0x%llx, workgroup base %u %u %u%s)\n", shader.spirv.size(), static_cast<unsigned long long>(programAddress), base[0], base[1], base[2], storePages ? ", store pages" : "");
-    VkShaderModule module = Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, shader.spirv.data(), shader.spirv.size() * sizeof(std::uint32_t), "vkCreateShaderModule");
+    VkShaderModule module = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
     try {
+        module = Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, shader.spirv.data(), shader.spirv.size() * sizeof(std::uint32_t), "vkCreateShaderModule");
         if (Graphics::PipelineBuildStartLogging()) Graphics::LogComputePipelineBuildStart(shader, programAddress);
         CreateComputePipeline(state->device, state->DeviceFunction<PFN_vkCreateComputePipelines>("vkCreateComputePipelines"), context.pipelineCache, module, objects.layout, computePipelineFlags(), computeStageFlags(shader), specialization.Info(), computeSubgroupSize(shader), &pipeline, context.pipelineCacheSynchronization);
     } catch (...) {
-        objects.destroyModule(objects.device, module, nullptr);
+        if (module) objects.destroyModule(objects.device, module, nullptr);
+        try { throw; } catch (const std::exception& error) {
+            if (PipelineFailure::Creation(error.what())) {
+                const auto identity = Graphics::DescribedPipelineIdentity(shader);
+                PipelineFailure::Compute({"compute", 0, identity.high, identity.low, programAddress, shader.spirv.Words(), "variant"}, false, [&] {
+                    const auto binding = context.descriptorCache ? context.descriptorCache->BindingFlags(objects.resourcesLayout) : std::nullopt;
+                    auto capture = computePipelineCapture(shader, objects.diagnosticLayout, binding ? std::span<const VkDescriptorBindingFlags>(*binding) : std::span<const VkDescriptorBindingFlags>{}, objects.diagnosticPush);
+                    for (auto& value : capture.specialization) for (const auto& extra : replaced) if (value.id == extra.id) value.value = extra.value;
+                    return capture;
+                });
+            }
+        } catch (...) {}
         throw;
     }
     objects.destroyModule(objects.device, module, nullptr);

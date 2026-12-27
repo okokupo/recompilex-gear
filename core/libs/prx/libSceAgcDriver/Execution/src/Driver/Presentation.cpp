@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Execution/include/PipelineFailure.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ProfileOutput.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Driver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Synchronization/LabelLedger.hpp"
@@ -225,8 +226,9 @@ void Driver::Present(const PresentationWindow& window, const DisplayBuffer* buff
     } catch (const ProcessShutdown&) {
         throw;
     } catch (...) {
-        ReportFailure(std::current_exception());
-        throw;
+        const auto error = std::current_exception();
+        ReportFailure(error);
+        std::rethrow_exception(PipelineFailure::Cancellation(error));
     }
 }
 

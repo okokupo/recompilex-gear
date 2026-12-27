@@ -648,6 +648,7 @@ public:
     std::uint32_t ImageLayers() const { return geometry.imageLayers; }
     std::uint32_t ImageDepth() const { return geometry.imageDepth; }
     VkFormat ImageFormat() const { return imageFormat; }
+    VkImageUsageFlags ImageUsage() const { return diagnosticUsage; }
     bool AllowsViewFormat(VkFormat format) const;
     bool AllowsSampledFormat(std::uint32_t guestFormat) const;
     // Content version: advances when the image is re-uploaded or a shader wrote it. Together with
@@ -1076,6 +1077,7 @@ private:
     ImageAllocation proxyAllocation;
     VkImageView proxyView = VK_NULL_HANDLE;
     VkFormat storageFormat = VK_FORMAT_UNDEFINED;
+    VkImageUsageFlags diagnosticUsage = 0;
     VkFormat imageFormat = VK_FORMAT_UNDEFINED;
     VkFormat guestTypedStorageViewFormat = VK_FORMAT_UNDEFINED;
     VkFormat rawUINTViewFormat = VK_FORMAT_UNDEFINED;

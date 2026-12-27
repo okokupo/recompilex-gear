@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Execution/include/PipelineFailure.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureDetiler.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ImageMemory.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
@@ -60,7 +61,7 @@ VkShaderModule ShaderModule(const Context& context, const std::uint32_t* code, s
     info.codeSize = bytes;
     info.pCode = code;
     VkShaderModule module = VK_NULL_HANDLE;
-    Check(context.Function<PFN_vkCreateShaderModule>("vkCreateShaderModule")(context.device, &info, nullptr, &module), operation);
+    Check(PipelineFailure::Counted(context.Function<PFN_vkCreateShaderModule>("vkCreateShaderModule"))(context.device, &info, nullptr, &module), operation);
     return module;
 }
 
@@ -164,7 +165,7 @@ void TextureDetiler::PrepareD16S8D24Lookup() {
         pipelineInfo.layout = layout;
         pipelineInfo.renderPass = renderPass;
         auto cacheLock = context.LockPipelineCacheForUse();
-        Check(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, context.pipelineCache, 1u, &pipelineInfo, nullptr, &pipeline), "vkCreateGraphicsPipelines D16S8 D24 lookup");
+        Check(PipelineFailure::Counted(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines"))(context.device, context.pipelineCache, 1u, &pipelineInfo, nullptr, &pipeline), "vkCreateGraphicsPipelines D16S8 D24 lookup");
     } catch (...) {
         ReleasePipelineResources(context, pipeline, layout, vertex, fragment, framebuffer, renderPass);
         throw;

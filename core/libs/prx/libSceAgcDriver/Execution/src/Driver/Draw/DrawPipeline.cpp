@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Execution/include/PipelineFailure.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Draw/DrawPipeline.hpp"
 #include "prx/libSceAgcDriver/Execution/include/HostStall.hpp"
 #include "prx/libc/include/HostThread.hpp"
@@ -677,7 +678,10 @@ void DrawPipeline::run() {
         const auto spent = timed ? static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(commitClock(timed) - start).count()) : 0u;
         if (fatal != nullptr && !stopped) {
             stopped = true;
-            if (!shutdown) Driver::Get().ReportFailure(fatal);
+            if (!shutdown) {
+                Driver::Get().ReportFailure(fatal);
+                fatal = PipelineFailure::Cancellation(fatal);
+            }
         }
         bool emptied = false;
         {

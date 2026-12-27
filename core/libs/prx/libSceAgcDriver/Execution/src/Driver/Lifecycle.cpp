@@ -1,3 +1,5 @@
+#include "prx/libSceAgcDriver/Graphics/include/SceneEvidence.hpp"
+#include "prx/libSceAgcDriver/Execution/include/PipelineFailure.hpp"
 #include "prx/libSceAgcDriver/Execution/include/AsyncLog.hpp"
 #include "prx/libSceAgcDriver/Execution/include/CaptureTrace.hpp"
 #include "prx/libc/include/HostThread.hpp"
@@ -599,10 +601,11 @@ void Driver::ReportFailure(std::exception_ptr error) {
             std::lock_guard tails(tailsMutex);
             unreadTails.clear();
         }
-        for (const auto& [handle, output] : outputs) output->Fail(failure);
+        const auto cancellation = PipelineFailure::Cancellation(failure);
+        for (const auto& [handle, output] : outputs) output->Fail(cancellation);
         for (auto& [queue, worker] : workers) {
             for (const auto& item : worker.pending) {
-                for (const auto& [offset, flip] : item.flips) flip->Fail(failure);
+                for (const auto& [offset, flip] : item.flips) flip->Fail(cancellation);
             }
             worker.pending.clear();
             worker.unfinishedWrites.clear();
@@ -611,11 +614,13 @@ void Driver::ReportFailure(std::exception_ptr error) {
         if (first) PrintFailure(error);
     }
     changed.notify_all();
+    if (first) Graphics::SnapshotDiagnostic::Summary();
+    if (first && PipelineFailure::Controlled(error)) PipelineFailure::ReturnToHost();
 }
 
 void Driver::rethrowFailure() const {
     if (failure != nullptr) {
-        std::rethrow_exception(failure);
+        std::rethrow_exception(PipelineFailure::Cancellation(failure));
     }
 }
 

@@ -4,6 +4,7 @@
 #ifndef VK_NO_PROTOTYPES
 #define VK_NO_PROTOTYPES
 #endif
+#include "prx/libSceAgcDriver/Execution/include/PipelineFailure.hpp"
 #include <mutex>
 #include <vulkan/vulkan.h>
 #include "prx/libc/include/PrimedSharedMutex.hpp"
@@ -18,6 +19,7 @@
 #include <cstdio>
 #include <functional>
 #include <memory>
+#include "prx/libSceAgcDriver/Execution/include/PipelineFailure.hpp"
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
@@ -96,7 +98,7 @@ inline VkShaderModule CreateShaderModule(PFN_vkCreateShaderModule create, VkDevi
     info.codeSize = keyed.size() * sizeof(std::uint32_t);
     info.pCode = keyed.data();
     VkShaderModule module = VK_NULL_HANDLE;
-    Check(create(device, &info, nullptr, &module), operation);
+    Check(PipelineFailure::Counted(create)(device, &info, nullptr, &module), operation);
     return module;
 }
 
