@@ -7185,21 +7185,54 @@ VkDevice StorageTexture::Device() const {
 }
 
 std::shared_ptr<StorageTexture> StorageTexture::FindPendingSlice(std::uint64_t address, std::uint64_t bytes) {
-    if (auto whole = FindPending(address, bytes)) return whole;
     auto& pending = Pending();
     std::lock_guard lock(pending.mutex);
+    const bool units = RuntimeSwitches::Set(RuntimeSwitch::ProvenOverwrite);
+    const auto plainArray = [](const StorageTexture& texture) {
+        return texture.geometry.imageLayers > 1 && !texture.geometry.thick && !texture.geometry.levelMajor && texture.ImageDepth() == 1 &&
+            texture.descriptor.mipCount == 1 && !texture.descriptor.dccAddress && !texture.anyUnmapped.load(std::memory_order_acquire);
+    };
+    StorageTexture* whole = nullptr;
     StorageTexture* found = nullptr;
+    StorageTexture* conflict = nullptr;
+    StorageTexture* owner = nullptr;
+    StorageTexture* array = nullptr;
+    bool mixed = false;
     for (auto* texture : pending.textures) {
         const auto base = texture->descriptor.baseAddress;
-        const auto layers = texture->geometry.imageLayers;
-        if (texture->geometry.thick || layers <= 1 || bytes == 0 || address <= base || texture->guestBytes % layers != 0 || texture->guestBytes / layers != bytes) continue;
-        if ((address - base) % bytes != 0 || (address - base) / bytes >= layers) continue;
-        if (found != nullptr) {
-            char message[256];
-            std::snprintf(message, sizeof(message), "AGC graphics: 0x%llx+0x%llx is a slice of the pending array images 0x%llx and 0x%llx: which one holds its results is not modeled", static_cast<unsigned long long>(address), static_cast<unsigned long long>(bytes), static_cast<unsigned long long>(found->descriptor.baseAddress), static_cast<unsigned long long>(base));
-            throw std::runtime_error(message);
+        if (base == address && texture->guestBytes >= bytes && (!units || texture->pendingUnitsOverlap(address, bytes))) {
+            if (texture->guestBytes == bytes) return texture->weak_from_this().lock();
+            if (whole == nullptr) whole = texture;
         }
-        found = texture;
+        const auto layers = texture->geometry.imageLayers;
+        if (bytes == 0) continue;
+        if (texture->geometry.thick || layers <= 1 || address < base || texture->guestBytes % layers != 0 || texture->guestBytes / layers != bytes || (address - base) % bytes != 0 || (address - base) / bytes >= layers) {
+            if (address < base ? base - address < bytes : address - base < texture->guestBytes) mixed = true;
+            continue;
+        }
+        const auto offset = address - base;
+        if (offset != 0) {
+            if (found == nullptr) found = texture;
+            else conflict = texture;
+        }
+        if (mixed) continue;
+        const auto unit = texture->trackedLayerBytes;
+        if ((array && array->descriptor.baseAddress != base) || !plainArray(*texture) || !unit || offset % unit || bytes % unit ||
+            offset / unit > texture->layerPending.size() || bytes / unit > texture->layerPending.size() - offset / unit) {
+            mixed = true;
+            continue;
+        }
+        array = texture;
+        if (!texture->layerPending.AnyIn(offset / unit, bytes / unit)) continue;
+        if (owner || !texture->layerPending.AllIn(offset / unit, bytes / unit)) mixed = true;
+        owner = texture;
+    }
+    if (owner && !mixed) return owner->weak_from_this().lock();
+    if (whole) return whole->weak_from_this().lock();
+    if (conflict != nullptr) {
+        char message[256];
+        std::snprintf(message, sizeof(message), "AGC graphics: 0x%llx+0x%llx is a slice of the pending array images 0x%llx and 0x%llx: which one holds its results is not modeled", static_cast<unsigned long long>(address), static_cast<unsigned long long>(bytes), static_cast<unsigned long long>(found->descriptor.baseAddress), static_cast<unsigned long long>(conflict->descriptor.baseAddress));
+        throw std::runtime_error(message);
     }
     return found != nullptr ? found->weak_from_this().lock() : nullptr;
 }

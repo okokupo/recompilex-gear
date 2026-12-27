@@ -18914,6 +18914,43 @@ void sliceDirtyTests(const Device& device, Recorder& recorder) {
             device.WaitQueue();
             recorder.Sync();
         }
+        if (tileMode == TextureTileMode::kR64KBX) {
+            struct ClearArrays {
+                Recorder& recorder;
+                const Context& context;
+                ~ClearArrays() { recorder.Sync(); ClearCachedTextures(context.device); }
+            } clearArrays{recorder, context};
+            auto large = resource;
+            large.depthOrLastArray = 2;
+            const auto drawSlice = [&](const GuestTextureResource& desc, std::uint32_t layer, VkClearColorValue value) {
+                auto target = CachedStorageLayers(context, desc, layer, 1);
+                const auto commands = recorder.Commands();
+                recorder.Keep(target);
+                RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+                const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, layer, 1};
+                context.Function<PFN_vkCmdClearColorImage>("vkCmdClearColorImage")(commands, target->Image(), VK_IMAGE_LAYOUT_GENERAL, &value, 1, &range);
+                RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+                target->MarkSliceDirty(layer);
+                return target;
+            };
+            const auto outer = drawSlice(large, 2, VkClearColorValue{{0, 0, 0, 1}});
+            const auto inner = drawSlice(resource, 0, VkClearColorValue{{0, 1, 0, 1}});
+            Require(outer != inner && outer->Dirty() && inner->Dirty(), "disjoint array layers did not remain pending");
+            Require(StorageTexture::FindPendingSlice(address, sliceBytes) == inner, "display layer zero came from an array pending only on layer two");
+            Require(StorageTexture::FindPendingSlice(address + 2 * sliceBytes, sliceBytes) == outer, "the pending outer layer was lost");
+            Require(drawSlice(resource, 1, VkClearColorValue{{0, 0, 0, 1}}) == inner, "the cached inner array was lost");
+            Require(StorageTexture::FindPendingSlice(address + sliceBytes, sliceBytes) == inner, "an unrelated pending layer made the displayed slice ambiguous");
+            recorder.Submit();
+            device.WaitQueue();
+            recorder.Sync();
+            Require(StorageTexture::FindPendingSlice(address, sliceBytes) == inner, "submission changed the pending display owner");
+            inner->WriteBack();
+            outer->WriteBack();
+            recorder.Submit();
+            device.WaitQueue();
+            recorder.Sync();
+            Require(stored(0, {0, 255, 0, 255}) && stored(1, {0, 0, 0, 255}), "a clear or an unrelated layer replaced the displayed slice");
+        }
         recorder.Sync();
     }
     std::cout << "slice dirty marking: ok\n";
