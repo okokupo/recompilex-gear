@@ -260,9 +260,11 @@ does not declare PRT apertures.
   material pixel shaders or what they read, and not shadows or the barycentrics of mesh draws. This is not
   certain: the title uses the memory of these targets again later in the frame, and the report reads them
   at its end. The report left these shaders out, because two others took its space.
-- *Change.* MoltenVK now encodes on a thread of its own (`APS5_ASYNC_SUBMITS`). The question about pending stores
-  is answered from a list with its own lock. The comparison of snapshots is off on Apple devices
-  (`APS5_SNAPSHOT_CHECK`). Submitted work may hold a quarter of the free memory in upload buffers instead of an eighth.
+- *Change.* MoltenVK is asked to encode on a thread of its own by default (`APS5_ASYNC_SUBMITS`), except with
+  MetalFX, which requires synchronous submits. The question about pending stores is answered from a list with
+  its own lock. Live snapshot comparison stays on by default on Apple devices too (`APS5_SNAPSHOT_CHECK`);
+  set `APS5_NO_SNAPSHOT_CHECK` to disable it. Submitted work may hold a quarter of the free memory in upload
+  buffers instead of an eighth.
 - *Change.* The player turns on the draw pipeline that the project recommends (`APS5_DRAW_PIPELINE` with its three
   companions): a second thread prepares draws, and dispatches queue behind draws instead of waiting for them. The
   library has a switch for it, "Draw on more cores".

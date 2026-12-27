@@ -1809,7 +1809,10 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
 #ifdef __APPLE__
     optionalInstanceExtensions.emplace_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
     const char* const asyncSubmits = std::getenv("APS5_ASYNC_SUBMITS");
-    const VkBool32 synchronousSubmits = asyncSubmits != nullptr && *asyncSubmits == '0' ? VK_TRUE : VK_FALSE;
+    // Match the launcher's forced MoltenVK setting: MetalFX needs in-order commits on the submitting thread.
+    const char* const requestedUpscale = std::getenv("ANYPS5_UPSCALE");
+    const bool metalFxRequested = requestedUpscale != nullptr && std::strcmp(requestedUpscale, "metalfx") == 0;
+    const VkBool32 synchronousSubmits = (metalFxRequested || (asyncSubmits != nullptr && *asyncSubmits == '0')) ? VK_TRUE : VK_FALSE;
     const VkLayerSettingEXT submitSetting{"MoltenVK", "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &synchronousSubmits};
     const VkLayerSettingsCreateInfoEXT layerSettings{VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT, nullptr, 1, &submitSetting};
     optionalInstanceExtensions.emplace_back(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
