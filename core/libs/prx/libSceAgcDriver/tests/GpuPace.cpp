@@ -115,7 +115,8 @@ void LostDeviceNamesTheBatchThatRanLongest() {
     const auto at = [&](int milliseconds) { return start + std::chrono::milliseconds(milliseconds); };
     std::uint64_t serial = 0;
     for (int batch = 0; batch < 6; ++batch) {
-        pace.Submitted(++serial, {{0x100u + serial, 1, 1, 1}}, 0, at(batch));
+        ++serial;
+        pace.Submitted(serial, {{0x100u + serial, 1, 1, 1}}, 0, at(batch));
         pace.Completed(serial, at(batch + 1));
     }
     GpuWork spinning{0xabc, 0, 0, 0, true, 77};

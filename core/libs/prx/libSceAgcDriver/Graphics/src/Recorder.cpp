@@ -1521,10 +1521,19 @@ struct Recorder::ProgressWatcher {
         thread = std::thread([this, device, timeline, waitSemaphores, counterValue] {
             CpuTopology::PinHelperThread("GPU progress watcher");
             std::uint64_t seen = 0;
+            std::uint64_t paced = 0;
+            const auto account = [&](std::uint64_t published) {
+                const auto ready = std::min(seen, published);
+                if (pace == nullptr || ready <= paced) return;
+                pace->Completed(ready, GpuPace::Clock::now());
+                paced = ready;
+            };
             for (;;) {
                 const auto token = wakes.load(std::memory_order_acquire);
                 if (stop.load(std::memory_order_acquire)) return;
-                if (submitted.load(std::memory_order_acquire) <= seen) {
+                const auto published = submitted.load(std::memory_order_acquire);
+                if (paced < seen) account(published);
+                if (published <= seen) {
                     wakes.wait(token, std::memory_order_acquire);
                     continue;
                 }
@@ -1544,7 +1553,7 @@ struct Recorder::ProgressWatcher {
                 std::uint64_t value = target;
                 if (counterValue(device, timeline, &value) != VK_SUCCESS) value = target;
                 seen = std::max(target, value);
-                if (pace != nullptr) pace->Completed(seen, GpuPace::Clock::now());
+                if (pace != nullptr) account(submitted.load(std::memory_order_acquire));
                 reached.store(seen, std::memory_order_release);
                 KernelWakeSleepers_nid_no_patch();
             }
