@@ -11,7 +11,9 @@ namespace AgcDriver::Graphics::SnapshotDiagnostic {
 struct Activity {
     Word recorder = 0, serial = 0, completedRecorder = 0, completed = 0;
     Word meshRecorder = 0, meshSerial = 0, meshDoneRecorder = 0, meshDone = 0;
-    Word target = 0;
+    Word target = 0, targetRecorder = 0, targetSerial = 0, dispatchRecorder = 0, dispatchSerial = 0;
+    Word blitRecorder = 0, blitThrough = 0, targetVaSerial = 0;
+    int targetVaDoneAtRecord = -1;
     unsigned targetWidth = 0, targetHeight = 0, partialMask = 0;
     Word draws = 0, dispatches = 0, meshes = 0, program = 0;
     unsigned x = 0, y = 0, z = 0;
@@ -19,9 +21,28 @@ struct Activity {
 inline Activity activity{};
 inline std::mutex activityMutex;
 inline std::atomic<Word> latestFlip{0}, lastMeshSubmitFlip{0}, lastMeshDoneFlip{0};
-inline Activity CurrentActivity() {
+struct DrawHint {
+    Word recorder = 0, serial = 0, address = 0;
+    unsigned width = 0, height = 0;
+    bool done = false;
+};
+inline std::array<DrawHint, 16> recentTargets{};
+inline unsigned targetCursor = 0;
+inline Activity CurrentActivity(Word recorder = 0, Word through = 0, Word address = 0, unsigned width = 0, unsigned height = 0) {
     std::lock_guard lock(activityMutex);
-    return activity;
+    Activity snapshot = activity;
+    snapshot.blitRecorder = recorder;
+    snapshot.blitThrough = through;
+    if (address && width && height) {
+        for (const auto& hint : recentTargets) {
+            if (hint.recorder != recorder || hint.serial > through || hint.address != address || hint.width != width || hint.height != height) continue;
+            if (hint.serial > snapshot.targetVaSerial) {
+                snapshot.targetVaSerial = hint.serial;
+                snapshot.targetVaDoneAtRecord = hint.done ? 1 : 0;
+            }
+        }
+    }
+    return snapshot;
 }
 inline void Submitted(Word recorder, Word serial, bool mesh, unsigned draws, unsigned dispatches, Word program, unsigned x, unsigned y, unsigned z, Word target, unsigned w, unsigned h, unsigned mask) {
     if (!Enabled() || (!mesh && !draws && !dispatches)) return;
@@ -30,6 +51,9 @@ inline void Submitted(Word recorder, Word serial, bool mesh, unsigned draws, uns
     activity.serial = serial;
     activity.draws += draws;
     if (draws) {
+        recentTargets[targetCursor++ % recentTargets.size()] = {recorder, serial, target, w, h};
+        activity.targetRecorder = recorder;
+        activity.targetSerial = serial;
         activity.target = target;
         activity.targetWidth = w;
         activity.targetHeight = h;
@@ -37,6 +61,8 @@ inline void Submitted(Word recorder, Word serial, bool mesh, unsigned draws, uns
     }
     activity.dispatches += dispatches;
     if (dispatches) {
+        activity.dispatchRecorder = recorder;
+        activity.dispatchSerial = serial;
         activity.program = program;
         activity.x = x;
         activity.y = y;
@@ -52,6 +78,9 @@ inline void Submitted(Word recorder, Word serial, bool mesh, unsigned draws, uns
 inline void Completed(Word recorder, Word serial, bool mesh) {
     if (!Enabled()) return;
     std::lock_guard lock(activityMutex);
+    for (auto& hint : recentTargets) {
+        if (hint.recorder == recorder && hint.serial == serial) hint.done = true;
+    }
     activity.completedRecorder = recorder;
     activity.completed = serial;
     if (mesh) {
@@ -92,7 +121,7 @@ struct Survey {
         const auto bits = ten ? 10u : 8u;
         const auto mask = (1u << bits) - 1;
         const unsigned r = pixel & mask, g = (pixel >> bits) & mask, b = (pixel >> (bits * 2)) & mask;
-        const auto alpha = ten ? 255u : pixel >> 24;
+        const auto alpha = ten ? (pixel >> 30) * 85u : pixel >> 24;
         alphaMin = std::min(alphaMin, alpha);
         alphaMax = std::max(alphaMax, alpha);
         ++samples;
@@ -121,7 +150,18 @@ struct Selector {
     bool firstBlit = true, firstDraw = true;
     unsigned submits = 3, completions = 3, switches = 4, seconds = 8, rises = 2, falls = 2;
     Word previousKey = 0, tick = 0, observed = 0;
-    int level = -1;
+    int level = -1, sourceLevel = -1;
+    unsigned rgbEdges = 4, periodicOrRgb = 8;
+    bool Take(unsigned trigger) {
+        if (trigger & (1u | 2u | 4u | 8u | 16u | 64u | 128u)) return true;
+        if (!trigger || !periodicOrRgb) return false;
+        if (!(trigger & 32u) && (trigger & 0xf00u)) {
+            if (!rgbEdges) return false;
+            --rgbEdges;
+        }
+        --periodicOrRgb;
+        return true;
+    }
     Selection Choose(Word now, bool blit, bool draw, Word key, Activity a) {
         Selection select;
         if (blit && firstBlit) { firstBlit = false; select.triggers |= 1; }
@@ -138,12 +178,21 @@ struct Selector {
         if (seconds && now >= tick + 1000000) { tick = now; --seconds; select.triggers |= 32; }
         return select;
     }
-    unsigned Transition(Word frame, int next) {
-        if (next < 0 || frame <= observed) return 0;
+    unsigned Transition(Word frame, int next, int source = -1) {
+        if (frame <= observed) return 0;
         observed = frame;
         const auto before = std::exchange(level, next);
+        const auto priorSource = std::exchange(sourceLevel, source);
         if (before >= 0 && before != 2 && next == 2 && rises) { --rises; return 64; }
-        if (before == 2 && next != 2 && falls) { --falls; return 128; }
+        if (before == 2 && next >= 0 && next != 2 && falls) { --falls; return 128; }
+        if (rgbEdges) {
+            unsigned edges = 0;
+            if (priorSource == 0 && source > 0) edges |= 0x100;
+            if (priorSource > 0 && source == 0) edges |= 0x200;
+            if (before == 0 && next > 0) edges |= 0x400;
+            if (before > 0 && next == 0) edges |= 0x800;
+            if (edges) return edges;
+        }
         return 0;
     }
 };
@@ -177,17 +226,18 @@ struct SceneProbe {
                 if (i >= 5) contentGrid.Add(i, 0, pixel, false);
             }
         }
-        const auto trigger = selection.triggers | selector.Transition(frame, contentGrid.Level());
-        if (!trigger) return;
+        const auto trigger = selection.triggers | selector.Transition(frame, contentGrid.Level(), src.Level());
+        if (!selector.Take(trigger)) return;
         Note(Event::Scene, "scene frame=%llu trigger=%x transition=%s pass=%s recorded_us=%llu slot=%u image=%u present=%d rect=%d,%d,%u,%u recorder=%llu serial=%llu done=%llu:%llu meshSubmit=%llu:%llu meshComplete=%llu:%llu",
-             frame, trigger, trigger & 64 ? "to-white" : trigger & 128 ? "from-white" : "none", pass, time, slot, index, present, box.x, box.y, box.width, box.height,
+             frame, trigger, trigger & 64 ? "to-white" : trigger & 128 ? "from-white" : trigger & 0xf00 ? "grid-rgb" : "none", pass, time, slot, index, present, box.x, box.y, box.width, box.height,
              activity.recorder, activity.serial, activity.completedRecorder, activity.completed, activity.meshRecorder, activity.meshSerial, activity.meshDoneRecorder, activity.meshDone);
         Note(Event::Scene, "source frame=%llu va=%llx dcc=%llx gen=%llu version=%llu format=%d usage=%x layer=%u pixelFormat=%llx mode=%x nits=%.2f pending=%d refresh=%d size=%ux%u status=%s finalFormat=%d gridCenterRaw=%08x:%08x",
              frame, address, dcc, generation, version, int(source), usage, layer, pixelFormat, mode, double(nits), pending, refresh, sourceWidth, sourceHeight, reason, int(finalImage),
              src.samples ? Load(bytes, 0) : 0u, finalGrid.samples ? Load(bytes, SideStride) : 0u);
         if (activity.draws >= previous.draws && activity.dispatches >= previous.dispatches && activity.meshes >= previous.meshes) {
-            Note(Event::Scene, "work frame=%llu drawDelta=%llu dispatchDelta=%llu meshBatchDelta=%llu prog=%llx xyz=%u,%u,%u target0=%llx dimensions=%ux%u partialMask=%x", frame,
-                 activity.draws - previous.draws, activity.dispatches - previous.dispatches, activity.meshes - previous.meshes, activity.program, activity.x, activity.y, activity.z, activity.target, activity.targetWidth, activity.targetHeight, activity.partialMask);
+            Note(Event::Scene, "work frame=%llu drawDelta=%llu dispatchDelta=%llu meshBatchDelta=%llu prog=%llx xyz=%u,%u,%u target0=%llx dimensions=%ux%u partialMask=%x targetBatch=%llu:%llu dispatchBatch=%llu:%llu blitThrough=%llu:%llu targetVaSerial=%llu targetVaDoneAtRecord=%d", frame,
+                 activity.draws - previous.draws, activity.dispatches - previous.dispatches, activity.meshes - previous.meshes, activity.program, activity.x, activity.y, activity.z, activity.target, activity.targetWidth, activity.targetHeight, activity.partialMask,
+                 activity.targetRecorder, activity.targetSerial, activity.dispatchRecorder, activity.dispatchSerial, activity.blitRecorder, activity.blitThrough, activity.targetVaSerial, activity.targetVaDoneAtRecord);
             previous = activity;
         }
         src.Print(frame, "source-grid");

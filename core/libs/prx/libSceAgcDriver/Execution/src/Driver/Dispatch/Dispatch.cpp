@@ -316,6 +316,7 @@ void Driver::dispatchSplitTableCall(QueueState& queue, std::span<const std::uint
             current.listed = listed;
             if (select != nullptr) current.selectTargets = *select;
             current.selectBegin = selectBegin;
+            const DispatchEvidence::Source evidence(&compiled, address, 0, request.shader.code);
             localDevice->SetSplitSlice(current);
             try {
                 if (indirectArguments != 0) {
@@ -953,6 +954,7 @@ void Driver::dispatch(QueueState& queue, std::span<const std::uint32_t> packet, 
     }
     phaseTiming.Phase(PhaseQueuedLabels);
     const auto& compiled = *compiledResult;
+    const DispatchEvidence::Source evidence(&compiled, address, key, request.shader.code);
     std::shared_ptr<const Graphics::SnapshotDiagnostic::Origin> captureOrigin;
     if (Graphics::SnapshotDiagnostic::Enabled() && !captured.empty()) {
         const auto pc = address;
@@ -1059,12 +1061,13 @@ void Driver::dispatch(QueueState& queue, std::span<const std::uint32_t> packet, 
         const auto epoch = DrawPipeline::EpochToken().load(std::memory_order_relaxed);
         const auto queueId = submission.queue;
         itemCommits.fetch_add(1, std::memory_order_relaxed);
-        DrawPipeline::Queue0().Enqueue(DrawPipeline::CommitKind::Dispatch, [this, sourceId, localDevice = std::move(localDevice), result = compiledResult, capture, registeredViews, borderColorTable, snapshots = std::move(snapshots), liveWords = std::move(liveWords), groups, address, queueId, recipe, keepVariant, attach, prepareThreads, dataHit, epoch, htileClearCompletion, htileMask, shaderMemory, registeredShader] {
+        DrawPipeline::Queue0().Enqueue(DrawPipeline::CommitKind::Dispatch, [this, sourceId, localDevice = std::move(localDevice), result = compiledResult, capture, registeredViews, borderColorTable, snapshots = std::move(snapshots), liveWords = std::move(liveWords), groups, address, key, codeOffset, queueId, recipe, keepVariant, attach, prepareThreads, dataHit, epoch, htileClearCompletion, htileMask, shaderMemory, registeredShader] {
             const PipelineFailure::Origin itemOrigin(sourceId);
             DrawPipeline::FollowEpoch(epoch);
             GuestMemory::SetCurrentPacket(0x15, queueId);
             if (const auto hook = dispatchItemHook.load(std::memory_order_acquire)) hook(snapshots);
             const auto& compiledCommit = *result;
+            const DispatchEvidence::Source evidence(&compiledCommit, address, key, std::span(registeredShader->code).subspan(codeOffset));
             const bool noteWrites = writeEvidenceEnabled() || traceCapSync();
             try {
                 std::shared_ptr<RecipeHit> recipeHit = htileClearCompletion.has_value() ? nullptr : localDevice->PrepareRecipe(recipe, false);

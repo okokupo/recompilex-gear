@@ -713,6 +713,7 @@ DrawVerdict Driver::draw(QueueState& queue, std::span<const std::uint32_t> packe
             const bool any = std::any_of(records.begin(), records.end(), recordDraws);
             if (!any) {
                 if (profile) Graphics::CountEmptyIndirectDraw(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - readStart).count());
+                Graphics::SnapshotDiagnostic::Note(Graphics::SnapshotDiagnostic::Event::ProducerSkip, "producer-skip reason=empty-indirect mesh=%d checked=%zu submission=%llu offset=%zu", int(graphics.stages.mesh.has_value()), records.size(), Graphics::SnapshotDiagnostic::Word(submission.serial), std::size_t(packetOffset));
                 timing.Mark("empty_indirect_skipped");
                 return drawn();
             }

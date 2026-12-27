@@ -1,6 +1,7 @@
 #ifndef CORE_LIBS_PRX_LIBSCEAGCDRIVER_GRAPHICS_INCLUDE_SUBMITRING_HPP
 #define CORE_LIBS_PRX_LIBSCEAGCDRIVER_GRAPHICS_INCLUDE_SUBMITRING_HPP
 
+#include "prx/libSceAgcDriver/Graphics/include/DispatchEvidence.hpp"
 #include <atomic>
 #include <chrono>
 #include <cstdarg>
@@ -76,6 +77,7 @@ struct Dispatch {
     std::uint64_t program = 0;
     std::uintptr_t pipeline = 0;
     bool indirect = false;
+    DispatchEvidence::Binding evidence{};
 };
 
 struct Entry {
@@ -91,7 +93,7 @@ struct Entry {
     bool returned = false;
     Dispatch dispatches[DispatchSlots];
     std::uint8_t dispatchCount = 0;
-    std::uint8_t dispatchTotal = 0;
+    std::uint32_t dispatchTotal = 0;
     char summary[SummaryBytes] = {};
 };
 
@@ -128,11 +130,21 @@ inline void NoteLost() noexcept {
     lost.compare_exchange_strong(expected, NowUs());
 }
 
-[[gnu::format(printf, 3, 4)]] inline std::uint64_t Record(Tag tag, std::uint64_t id, const char* format, ...) noexcept {
+inline void Attach(Entry& entry, std::span<const Dispatch> dispatches, std::uint32_t total) noexcept {
+    entry.dispatchCount = 0;
+    entry.dispatchTotal = total;
+    for (auto& slot : entry.dispatches) {
+        if (entry.dispatchCount < dispatches.size()) slot = dispatches[entry.dispatchCount++];
+        else slot = {};
+    }
+}
+
+inline std::uint64_t RecordImpl(Tag tag, std::uint64_t id, std::span<const Dispatch> dispatches, std::uint32_t total, const char* format, va_list arguments) noexcept {
     if (!Enabled()) return 0;
     try {
         State& state = Get();
         std::lock_guard<std::mutex> lock(state.mutex);
+        if (state.lostAtUs.load(std::memory_order_acquire) != 0) return 0;
         const std::uint64_t seq = state.next++;
         Entry& entry = state.entries[(seq - 1) % Capacity];
         entry.seq = seq;
@@ -145,16 +157,28 @@ inline void NoteLost() noexcept {
         entry.waiting = 0;
         entry.how = How::None;
         entry.doneAtUs = 0;
-        entry.dispatchCount = 0;
-        entry.dispatchTotal = 0;
-        va_list arguments;
-        va_start(arguments, format);
+        Attach(entry, dispatches, total);
         std::vsnprintf(entry.summary, sizeof(entry.summary), format, arguments);
-        va_end(arguments);
         return seq;
     } catch (...) {
         return 0;
     }
+}
+
+[[gnu::format(printf, 3, 4)]] inline std::uint64_t Record(Tag tag, std::uint64_t id, const char* format, ...) noexcept {
+    va_list args;
+    va_start(args, format);
+    const auto seq = RecordImpl(tag, id, {}, 0, format, args);
+    va_end(args);
+    return seq;
+}
+
+[[gnu::format(printf, 4, 5)]] inline std::uint64_t RecordBatch(std::uint64_t id, std::span<const Dispatch> dispatches, std::uint32_t total, const char* format, ...) noexcept {
+    va_list args;
+    va_start(args, format);
+    const auto seq = RecordImpl(Tag::Recorder, id, dispatches, total, format, args);
+    va_end(args);
+    return seq;
 }
 
 inline void NoteDispatches(std::uint64_t seq, std::span<const Dispatch> dispatches) noexcept {
@@ -164,12 +188,7 @@ inline void NoteDispatches(std::uint64_t seq, std::span<const Dispatch> dispatch
         std::lock_guard<std::mutex> lock(state.mutex);
         Entry& entry = state.entries[(seq - 1) % Capacity];
         if (entry.seq != seq) return;
-        entry.dispatchTotal = dispatches.size() > 255 ? 255 : static_cast<std::uint8_t>(dispatches.size());
-        entry.dispatchCount = 0;
-        for (const auto& dispatch : dispatches) {
-            if (entry.dispatchCount >= DispatchSlots) break;
-            entry.dispatches[entry.dispatchCount++] = dispatch;
-        }
+        Attach(entry, dispatches, static_cast<std::uint32_t>(dispatches.size()));
     } catch (...) {
     }
 }
@@ -265,6 +284,20 @@ inline std::size_t ProgramsForHang(std::int64_t withinUs, std::uint64_t* out, st
     }
 }
 
+struct Snapshot {
+    std::array<Entry, Capacity> entries;
+    std::uint64_t total = 0;
+};
+
+inline bool ReadSnapshot(Snapshot& out) {
+    auto& state = Get();
+    std::unique_lock lock(state.mutex, std::try_to_lock);
+    if (!lock) return false;
+    out.total = state.next - 1;
+    for (std::size_t i = 0; i < Capacity; ++i) out.entries[i] = state.entries[i];
+    return true;
+}
+
 inline bool Print(const char* reason, std::FILE* out = stderr) noexcept {
     if (!Enabled() || out == nullptr) return false;
     State& state = Get();
@@ -273,8 +306,12 @@ inline bool Print(const char* reason, std::FILE* out = stderr) noexcept {
     try {
         const std::int64_t now = NowUs();
         const std::int64_t lostAt = state.lostAtUs.load(std::memory_order_acquire);
-        std::lock_guard<std::mutex> lock(state.mutex);
-        const std::uint64_t total = state.next - 1;
+        auto snapshot = std::make_unique<Snapshot>();
+        if (!ReadSnapshot(*snapshot)) {
+            std::fprintf(out, "[gpu] submit-ring unavailable: busy\n");
+            return false;
+        }
+        const std::uint64_t total = snapshot->total;
         const std::uint64_t kept = total < Capacity ? total : Capacity;
         char line[768];
         auto write = [&](int size) {
@@ -287,7 +324,7 @@ inline bool Print(const char* reason, std::FILE* out = stderr) noexcept {
                             static_cast<long long>(lostAt == 0 ? -1 : now - lostAt)));
         for (std::uint64_t count = 0; count < kept; ++count) {
             const std::uint64_t seq = total - count;
-            const Entry& entry = state.entries[(seq - 1) % Capacity];
+            const Entry& entry = snapshot->entries[(seq - 1) % Capacity];
             if (entry.seq != seq) continue;
             const char done = entry.done == 1 ? '1' : entry.done == 0 ? '0' : '?';
             const std::int64_t age = now - entry.atUs;

@@ -1,4 +1,4 @@
-#include "prx/libSceAgcDriver/Graphics/include/SnapshotDiagnostic.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/SceneEvidence.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/InlineList.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/RuntimeSwitches.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
@@ -3147,20 +3147,20 @@ void CompactIndirectListRestart(const Context& context, const Pm4::DrawParameter
 
 // The draw commands of one draw: the vertex and index buffer binds, then the direct draw, the
 // GPU-side indirect draw from `argumentBuffer` or the CPU-read records with the driver's rules.
-bool recordDrawCommandsImpl(const Context& context, VkCommandBuffer commands, const State& state, const Pm4::DrawParameters& draw, const DrawInputs& inputs, const IndirectRecord* indirect, VkBuffer argumentBuffer, VkDeviceSize argumentOffset, const DrawTraceContext* trace, std::uint32_t& subdraw, std::optional<std::uint32_t> pieceFirstIndex = std::nullopt) {
+bool recordDrawCommandsImpl(const Context& context, Recorder* owner, VkCommandBuffer commands, const State& state, const Pm4::DrawParameters& draw, const DrawInputs& inputs, const IndirectRecord* indirect, VkBuffer argumentBuffer, VkDeviceSize argumentOffset, const DrawTraceContext* trace, std::uint32_t& subdraw, std::optional<std::uint32_t> pieceFirstIndex = std::nullopt) {
     bool emitted = false;
     if (context.recorder != nullptr) context.recorder->NoteSampledDraw(commands);
     const auto recorded = [&](std::uint32_t index) {
-        if (context.recorder != nullptr) {
-            if (state.colors.empty()) context.recorder->NoteRingDraw();
+        if (owner != nullptr) {
+            if (state.colors.empty()) owner->NoteRingDraw();
             else {
                 const auto& target = state.colors.front();
-                context.recorder->NoteRingDraw(target.address, target.extent.width, target.extent.height, target.partialWriteMask);
+                owner->NoteRingDraw(target.address, target.extent.width, target.extent.height, target.partialWriteMask);
             }
         }
-        if (state.stages.mesh && context.recorder && SnapshotDiagnostic::Enabled()) {
-            context.recorder->NoteDiagnosticMesh();
-            SnapshotDiagnostic::Note(SnapshotDiagnostic::Event::Mesh, SnapshotDiagnostic::MeshFormat, SnapshotDiagnostic::Word(context.recorder->Id()), SnapshotDiagnostic::Word(context.recorder->OpenSerial()), int((indirect && indirect->args) || state.tessellationCapture), index);
+        if (state.stages.mesh && owner && SnapshotDiagnostic::Enabled()) {
+            owner->NoteDiagnosticMesh();
+            SnapshotDiagnostic::Note(SnapshotDiagnostic::Event::Mesh, SnapshotDiagnostic::MeshFormat, SnapshotDiagnostic::Word(owner->Id()), SnapshotDiagnostic::Word(owner->OpenSerial()), int((indirect && indirect->args) || state.tessellationCapture), index);
         }
         if (trace != nullptr && context.recorder != nullptr) {
             context.recorder->NoteDrawTraceToken(trace->token);
@@ -3188,6 +3188,7 @@ bool recordDrawCommandsImpl(const Context& context, VkCommandBuffer commands, co
         context.Resolved(&DeviceFunctions::cmdBindIndexBuffer, "vkCmdBindIndexBuffer")(commands, inputs.indexHandle, inputs.indexOffset, VK_INDEX_TYPE_UINT32);
         CountVkDraw(VkDrawKind::Indexed);
         context.Resolved(&DeviceFunctions::cmdDrawIndexed, "vkCmdDrawIndexed")(commands, inputs.expandedIndexCount, draw.instanceCount, 0, static_cast<std::int32_t>(draw.firstVertex), draw.firstInstance);
+        recorded(subdraw++);
         emitted = true;
         return true;
     }
@@ -3210,16 +3211,19 @@ bool recordDrawCommandsImpl(const Context& context, VkCommandBuffer commands, co
             CountVkDraw(VkDrawKind::Indirect);
             if (draw.indexed) context.Function<PFN_vkCmdDrawIndexedIndirectCountKHR>("vkCmdDrawIndexedIndirectCountKHR")(commands, argumentBuffer, argumentOffset, indirect->countImport->buffer, HostImportOffset(*indirect->countImport, args->countAddress), args->count, args->stride);
             else context.Function<PFN_vkCmdDrawIndirectCountKHR>("vkCmdDrawIndirectCountKHR")(commands, argumentBuffer, argumentOffset, indirect->countImport->buffer, HostImportOffset(*indirect->countImport, args->countAddress), args->count, args->stride);
+            recorded(subdraw++);
         } else if (args->count <= 1 || context.multiDrawIndirect) {
             CountVkDraw(VkDrawKind::Indirect);
             if (draw.indexed) context.Resolved(&DeviceFunctions::cmdDrawIndexedIndirect, "vkCmdDrawIndexedIndirect")(commands, argumentBuffer, argumentOffset, args->count, args->stride);
             else context.Resolved(&DeviceFunctions::cmdDrawIndirect, "vkCmdDrawIndirect")(commands, argumentBuffer, argumentOffset, args->count, args->stride);
+            recorded(subdraw++);
         } else {
             for (std::uint32_t record = 0; record < args->count; ++record) {
                 const auto offset = argumentOffset + static_cast<VkDeviceSize>(record) * args->stride;
                 CountVkDraw(VkDrawKind::Indirect);
                 if (draw.indexed) context.Resolved(&DeviceFunctions::cmdDrawIndexedIndirect, "vkCmdDrawIndexedIndirect")(commands, argumentBuffer, offset, 1, args->stride);
                 else context.Resolved(&DeviceFunctions::cmdDrawIndirect, "vkCmdDrawIndirect")(commands, argumentBuffer, offset, 1, args->stride);
+                recorded(subdraw++);
             }
         }
     } else {
@@ -3236,6 +3240,7 @@ bool recordDrawCommandsImpl(const Context& context, VkCommandBuffer commands, co
                 CountVkDraw(VkDrawKind::Direct);
                 context.Resolved(&DeviceFunctions::cmdDraw, "vkCmdDraw")(commands, resolved->count, resolved->instances, resolved->first, resolved->firstInstance);
             }
+            recorded(subdraw++);
         }
     }
     return emitted;
@@ -3249,8 +3254,56 @@ void NoteGuestWorkIn(const Context& context, VkCommandBuffer commands) {
     NoteGuestWorkOnCommandBuffer(commands);
 }
 
-void recordDrawCommands(const Context& context, VkCommandBuffer commands, const State& state, const Pm4::DrawParameters& draw, const DrawInputs& inputs, const IndirectRecord* indirect, VkBuffer argumentBuffer, VkDeviceSize argumentOffset, const DrawTraceContext* trace, std::uint32_t& subdraw, std::optional<std::uint32_t> pieceFirstIndex = std::nullopt) {
-    if (recordDrawCommandsImpl(context, commands, state, draw, inputs, indirect, argumentBuffer, argumentOffset, trace, subdraw, pieceFirstIndex)) NoteGuestWorkIn(context, commands);
+struct ProducerDraw {
+    Recorder* owner;
+    const State* masked;
+    const Pipeline& pipeline;
+    std::span<const CompiledShader> shaders;
+    const char* pass;
+};
+
+void noteProducer(const ProducerDraw& producer, const State& state, const Pm4::DrawParameters& draw, const DrawInputs& inputs, const IndirectRecord* indirect, unsigned issued) noexcept {
+    using namespace SnapshotDiagnostic;
+    if (!SnapshotDiagnostic::Enabled()) return;
+    const auto* args = indirect != nullptr ? indirect->args : nullptr;
+    const bool mesh = state.stages.mesh.has_value();
+    const bool sparse = state.blends.size() != state.colors.size();
+    const auto& filtered = producer.masked != nullptr ? producer.masked->blends : state.blends;
+    static ProducerQuota quota;
+    const bool alternate = sparse && std::ranges::any_of(state.colors, [](const ColorTarget& color) { return color.componentMapping == 0xecu; });
+    const auto seq = quota.Select(mesh, alternate, producer.masked != nullptr || state.rasterizerDiscard || sparse, args != nullptr || inputs.expandedIndexCount != 0, state.depth.has_value(), producer.owner == nullptr);
+    if (seq == 0u) return;
+    const auto desc = describeDraw(producer.shaders, draw, args);
+    const auto& vp = state.viewport;
+    const auto& sc = state.scissor;
+    if (producer.owner) producer.owner->NoteDiagnosticProducer(seq);
+    Note(Event::Producer, "producer n=%u flipBefore=%llu batch=%llu:%llu pass=%s dyn=%d path=%u mesh=%d issued=%u count=%u inst=%u args=%llx expanded=%u groups=%u,%u v=%llx p=%llx frag=%x discard=%d cull=%x front=%u vp=%g,%g,%g,%g,%g,%g sc=%d,%d,%u,%u depth=%d,%d,%u stencil=%d",
+         seq, latestFlip.load(std::memory_order_relaxed), Word(producer.owner ? producer.owner->Id() : 0), Word(producer.owner ? producer.owner->OpenBatchSerial() : 0), producer.pass,
+         int(producer.pipeline.DynamicRendering()), unsigned(state.stages.path), int(mesh), issued, unsigned(desc.count), unsigned(desc.instances), Word(desc.arguments), inputs.expandedIndexCount, inputs.meshGroups, inputs.meshLayers,
+         Word(desc.vertex), Word(desc.pixel), inputs.fragmentOutputs, int(state.rasterizerDiscard), unsigned(state.cullMode), unsigned(state.frontFace), double(vp.x), double(vp.y), double(vp.width), double(vp.height), double(vp.minDepth), double(vp.maxDepth),
+         sc.offset.x, sc.offset.y, sc.extent.width, sc.extent.height, int(state.depth.has_value()), int(state.depthTest), unsigned(state.depthCompare), int(state.stencilTest));
+    char targets[400]{};
+    std::size_t used = 0;
+    bool truncated = false;
+    for (const auto& color : state.colors) {
+        const auto i = color.exportIndex;
+        if (i >= state.blends.size() || i >= filtered.size()) { truncated = true; break; }
+        const auto& b = state.blends[i];
+        const bool separate = b.srcColorBlendFactor != b.srcAlphaBlendFactor || b.dstColorBlendFactor != b.dstAlphaBlendFactor || b.colorBlendOp != b.alphaBlendOp;
+        const int n = std::snprintf(targets + used, sizeof(targets) - used, " %u:%u:%llx:%u:%ux%u:%u:%x:%x:%x:%x:%d:%d", color.slot, i, Word(color.MemoryAddress()), unsigned(color.format), color.extent.width, color.extent.height, color.arraySlice,
+                                    unsigned(color.componentMapping), unsigned(b.colorWriteMask), unsigned(filtered[i].colorWriteMask), unsigned(color.partialWriteMask), int(b.blendEnable), int(separate));
+        if (n < 0 || std::size_t(n) >= sizeof(targets) - used) { targets[used] = 0; truncated = true; break; }
+        used += std::size_t(n);
+    }
+    Note(Event::ProducerTargets, "producer-rt n=%u sparse=%d split=%d clipped=%d targets=%zu%s", seq, int(sparse), int(producer.pipeline.SplitsSecondChannel()), int(truncated), state.colors.size(), targets);
+}
+
+void recordDrawCommands(const Context& context, const ProducerDraw& producer, VkCommandBuffer commands, const State& state, const Pm4::DrawParameters& draw, const DrawInputs& inputs, const IndirectRecord* indirect, VkBuffer argumentBuffer, VkDeviceSize argumentOffset, const DrawTraceContext* trace, std::uint32_t& subdraw, std::optional<std::uint32_t> pieceFirstIndex = std::nullopt) {
+    const auto before = subdraw;
+    if (recordDrawCommandsImpl(context, producer.owner, commands, state, draw, inputs, indirect, argumentBuffer, argumentOffset, trace, subdraw, pieceFirstIndex)) {
+        NoteGuestWorkIn(context, commands);
+        noteProducer(producer, state, draw, inputs, indirect, subdraw - before);
+    }
 }
 
 // The GPU-side records of an indirect draw, recorded outside the render pass: the stores that
@@ -3443,6 +3496,20 @@ void keepRecordedDraw(Recorder& recorder, const std::shared_ptr<ShaderResources>
         else if (index < slices.size()) residents[index]->MarkSliceDirty(slices[index].first, slices[index].second);
         else residents[index]->MarkDirty();
     }
+    if (const auto seq = recorder.TakeProducerMark()) {
+        char marks[400]{};
+        std::size_t used = 0;
+        bool truncated = false;
+        for (std::size_t index = 0; index < residents.size(); ++index) {
+            const auto& target = residents[index];
+            if (!target) continue;
+            const int n = std::snprintf(marks + used, sizeof(marks) - used, " %zu:%llx:%llu:%llu:%u", index, SnapshotDiagnostic::Word(target->Descriptor().baseAddress),
+                                        SnapshotDiagnostic::Word(target->Generation()), SnapshotDiagnostic::Word(target->Version()), index < slices.size() ? slices[index].first : 0u);
+            if (n < 0 || std::size_t(n) >= sizeof(marks) - used) { marks[used] = 0; truncated = true; break; }
+            used += std::size_t(n);
+        }
+        SnapshotDiagnostic::Note(SnapshotDiagnostic::Event::ProducerMark, "producer-mark n=%u clipped=%d residents=%zu%s", seq, int(truncated), residents.size(), marks);
+    }
     for (std::size_t index = 0; index < residents.size(); ++index) {
         if (storeNow[index]) StorageTexture::FlushPending(residents[index]->Descriptor().baseAddress, static_cast<std::size_t>(residents[index]->GuestBytes()), nullptr, "linear target");
     }
@@ -3554,7 +3621,7 @@ std::vector<StencilReplayPass> StencilReplayPasses(const State& state, const Pip
     return passes;
 }
 
-void recordStencilReplay(const Context& context, CommandState& recording, const State& state, const State* masked, const Pm4::DrawParameters& draw, const DrawInputs& inputs, const IndirectRecord* indirect, std::span<const std::pair<std::uint32_t, std::shared_ptr<Pipeline>>> replay, std::span<const CompiledShader> shaders, const ShaderResources& resources, const std::array<std::byte, PipelinePushConstantBytes>* bytes = nullptr, VkShaderStageFlags stages = 0) {
+void recordStencilReplay(const Context& context, Recorder* owner, CommandState& recording, const State& state, const State* masked, const Pm4::DrawParameters& draw, const DrawInputs& inputs, const IndirectRecord* indirect, std::span<const std::pair<std::uint32_t, std::shared_ptr<Pipeline>>> replay, std::span<const CompiledShader> shaders, const ShaderResources& resources, const std::array<std::byte, PipelinePushConstantBytes>* bytes = nullptr, VkShaderStageFlags stages = 0) {
     const auto commands = recording.Commands();
     State selected = state;
     auto block = bytes != nullptr ? *bytes : AssemblePushConstants(shaders);
@@ -3583,7 +3650,7 @@ void recordStencilReplay(const Context& context, CommandState& recording, const 
             recording.SetStencilReference(context, VK_STENCIL_FACE_FRONT_AND_BACK, pass.reference);
             std::memcpy(block.data() + referenceOffset, &pass.word, sizeof(pass.word));
             pipeline.PushConstants(commands, stages, block);
-            recordDrawCommands(context, commands, selected, piece, inputs, nullptr, VK_NULL_HANDLE, 0, nullptr, unusedSubdraw, firstIndex);
+            recordDrawCommands(context, {owner, masked, pipeline, shaders, pass.colorAndDepth ? "stencil" : "stencilOnly"}, commands, selected, piece, inputs, nullptr, VK_NULL_HANDLE, 0, nullptr, unusedSubdraw, firstIndex);
         }
     };
     std::vector<std::pair<Pm4::DrawParameters, std::optional<std::uint32_t>>> spans;
@@ -4009,18 +4076,18 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
         }
     }
     noteDrawFaultToken(context, *recorder, cb, shaders, draw, static_cast<std::uint32_t>(state.stages.mesh.has_value() ? AgcDriver::FaultStage::mesh : AgcDriver::FaultStage::graphics), record.indirect != nullptr ? record.indirect->args : nullptr);
-    if (record.stencilReplay.empty()) recordDrawCommands(context, cb, state, draw, inputs, record.indirect, argumentBuffer, argumentOffset, trace, subdraw);
+    if (record.stencilReplay.empty()) recordDrawCommands(context, {recorder, record.masked, *record.pipeline, shaders, "draw"}, cb, state, draw, inputs, record.indirect, argumentBuffer, argumentOffset, trace, subdraw);
     else {
-        recordStencilReplay(context, rec, state, record.masked, draw, inputs, record.indirect, record.stencilReplay, shaders, resources, pushBytes, pushStages);
+        recordStencilReplay(context, recorder, rec, state, record.masked, draw, inputs, record.indirect, record.stencilReplay, shaders, resources, pushBytes, pushStages);
         for (const auto& [reference, pipeline] : record.stencilReplay) recorder->Keep(pipeline);
     }
     if (record.pipeline->SplitsFaces()) {
         record.pipeline->ContinueBackFaces(rec, state, record.masked);
-        recordDrawCommands(context, cb, state, draw, inputs, record.indirect, argumentBuffer, argumentOffset, trace, subdraw);
+        recordDrawCommands(context, {recorder, record.masked, *record.pipeline, shaders, "back"}, cb, state, draw, inputs, record.indirect, argumentBuffer, argumentOffset, trace, subdraw);
     }
     if (record.pipeline->SplitsSecondChannel()) {
         record.pipeline->ContinueSecondChannel(rec, state, record.masked);
-        recordDrawCommands(context, cb, state, draw, inputs, record.indirect, argumentBuffer, argumentOffset, trace, subdraw);
+        recordDrawCommands(context, {recorder, record.masked, *record.pipeline, shaders, "alpha"}, cb, state, draw, inputs, record.indirect, argumentBuffer, argumentOffset, trace, subdraw);
     }
     };
     if (parallelThis) {
@@ -4838,6 +4905,10 @@ const char* targetObligation(const Context& context, const State& state, std::sp
     return repeatedDepth ? DepthTargetObligation(context, *state.depth, state.depthWrite) : nullptr;
 }
 
+void noteUnissued(const State& state, const Pm4::DrawParameters& draw, const char* reason) noexcept {
+    SnapshotDiagnostic::Note(SnapshotDiagnostic::Event::ProducerSkip, "producer-skip reason=%s mesh=%d count=%u instances=%u indirect=%d target=%llx", reason, int(state.stages.mesh.has_value()), draw.indexCount, draw.instanceCount, int(draw.indirect.has_value()), SnapshotDiagnostic::Word(state.colors.empty() ? 0 : state.colors.front().MemoryAddress()));
+}
+
 bool prepareDraw(const Context& context, const State& state, const Pm4::DrawParameters& draw, std::span<const CompiledShader> shaders, std::span<const GuestMemorySnapshot> snapshots, DrawWork& prepared) {
     auto*& recipeOut = prepared.recipeOut;
     auto& stencilReferences = prepared.stencilReferences;
@@ -4888,10 +4959,16 @@ bool prepareDraw(const Context& context, const State& state, const Pm4::DrawPara
     const DrawPlan& plan = takePlan(context, state, draw, shaders, prepared.preparedDraw, inlinePlan, outcome, timer);
     const auto planSource = inlinePlan.has_value() ? PlanSource::Inline : PlanSource::Prepared;
     if (VerifyDrawPlan()) requireDrawPlanTaken(context, state, draw, shaders, plan, planSource);
-    if (plan.nothing) return false;
+    if (plan.nothing) {
+        noteUnissued(state, draw, "empty-plan");
+        return false;
+    }
     inputs = prepareDrawInputs(context, state, draw, shaders, plan, timer, timing);
     if (inputs.result == DrawResult::NeedsIndividualRecords) return false;
-    if (inputs.nothing) return false;
+    if (inputs.nothing) {
+        noteUnissued(state, draw, "empty-inputs");
+        return false;
+    }
     const auto* args = prepared.args = draw.indirect ? &*draw.indirect : nullptr;
     const auto indexBytes = inputs.indexBytes;
     const int dumpLimit = prepared.dumpLimit = DumpTargetLimit();
@@ -5393,6 +5470,7 @@ bool prepareDraw(const Context& context, const State& state, const Pm4::DrawPara
         if (!repeated && DefersPipelineBuild(shaders)) {
             pipeline = ResidentPipelineOrDeferredBuild(context, pipelineState, inputs.VertexLayout(), layouts, shaders, attachmentLayout, &storeHash);
             if (pipeline == nullptr) {
+                noteUnissued(state, draw, "pipeline-deferred");
                 report(" pipeline building in the background");
                 return false;
             }
@@ -5688,18 +5766,18 @@ void recordDrawWork(const Context& context, const State& state, const Pm4::DrawP
     APS5_LOG_CHARS_OUT_DEBUG("Push constants recorded");
     std::uint32_t subdraw = 0;
     if (recorded) noteDrawFaultToken(context, *recorder, commands, shaders, draw, static_cast<std::uint32_t>(state.stages.mesh.has_value() ? AgcDriver::FaultStage::mesh : AgcDriver::FaultStage::graphics), args);
-    if (stencilReplay.empty()) recordDrawCommands(context, commands, state, draw, inputs, args != nullptr ? &indirect : nullptr, argumentBuffer, argumentOffset, prepared.trace, subdraw);
+    if (stencilReplay.empty()) recordDrawCommands(context, {recorded ? recorder : nullptr, masked ? &*masked : nullptr, *pipeline, shaders, "draw"}, commands, state, draw, inputs, args != nullptr ? &indirect : nullptr, argumentBuffer, argumentOffset, prepared.trace, subdraw);
     else {
-        recordStencilReplay(context, recording, state, masked.has_value() ? &*masked : nullptr, draw, inputs, args != nullptr ? &indirect : nullptr, stencilReplay, shaders, *resources);
+        recordStencilReplay(context, recorded ? recorder : nullptr, recording, state, masked.has_value() ? &*masked : nullptr, draw, inputs, args != nullptr ? &indirect : nullptr, stencilReplay, shaders, *resources);
         if (recorded) for (const auto& [reference, selectedPipeline] : stencilReplay) recorder->Keep(selectedPipeline);
     }
     if (pipeline->SplitsFaces()) {
         pipeline->ContinueBackFaces(recording, state, masked.has_value() ? &*masked : nullptr);
-        recordDrawCommands(context, commands, state, draw, inputs, args != nullptr ? &indirect : nullptr, argumentBuffer, argumentOffset, prepared.trace, subdraw);
+        recordDrawCommands(context, {recorded ? recorder : nullptr, masked ? &*masked : nullptr, *pipeline, shaders, "back"}, commands, state, draw, inputs, args != nullptr ? &indirect : nullptr, argumentBuffer, argumentOffset, prepared.trace, subdraw);
     }
     if (pipeline->SplitsSecondChannel()) {
         pipeline->ContinueSecondChannel(recording, state, masked.has_value() ? &*masked : nullptr);
-        recordDrawCommands(context, commands, state, draw, inputs, args != nullptr ? &indirect : nullptr, argumentBuffer, argumentOffset, prepared.trace, subdraw);
+        recordDrawCommands(context, {recorded ? recorder : nullptr, masked ? &*masked : nullptr, *pipeline, shaders, "alpha"}, commands, state, draw, inputs, args != nullptr ? &indirect : nullptr, argumentBuffer, argumentOffset, prepared.trace, subdraw);
     }
     if (meshArguments != nullptr && recorded) recorder->Keep(meshArguments);
     if (argumentSnapshot != nullptr && recorded) recorder->Keep(argumentSnapshot);
@@ -6106,6 +6184,7 @@ DrawRecipeOutcome DrawWithRecipe(const Context& context, const State& state, con
     if (plan.nothing) inputs.nothing = true;
     else inputs = prepareDrawInputs(context, state, draw, shaders, plan, timer, timing);
     if (inputs.nothing) {
+        noteUnissued(state, draw, plan.nothing ? "recipe-empty-plan" : "recipe-empty-inputs");
         result.recorded = true;
         return result;
     }

@@ -325,21 +325,7 @@ void Driver::stop() {
     stopped = true;
 }
 
-namespace {
-
-// The device-lost dump asks the driver for the programs the submit ring named (see HangDump.hpp).
-std::vector<AgcDriver::HangDump::Program> HangDumpProgramsFor(std::span<const std::uint64_t> addresses, std::size_t maxPrograms) noexcept {
-    try {
-        return Driver::Get().HangDumpPrograms(addresses, maxPrograms);
-    } catch (...) {
-        return {};
-    }
-}
-
-}
-
 Driver::Driver() {
-    ::AgcDriver::HangDump::SetProvider(&HangDumpProgramsFor);
     ::AgcDriver::HangDump::SetCacheDirectoryProvider(&ShaderRecompiler::ShaderCacheDirectory);
     startProfileDumps();
     InstallAsyncLog_nid_no_patch();

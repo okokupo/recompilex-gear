@@ -222,6 +222,8 @@ public:
     void FlushKeyStoresOverlapping(std::uint64_t address, std::size_t bytes) { if (HasQueuedKeyStores() && QueuedKeyStoreOverlaps(address, bytes)) FlushKeyStores(); }
     bool Recording() const { return open != nullptr; }
     bool Idle() const { return open == nullptr && inFlight.empty(); }
+    void NoteDiagnosticProducer(unsigned n) { if (open) { open->diagnosticProducer = true; open->producerMark = n; } }
+    unsigned TakeProducerMark() { return open ? std::exchange(open->producerMark, 0u) : 0u; }
     void NoteDiagnosticMesh() { if (open) open->diagnosticMesh = true; }
     std::uint64_t OpenSerial() const { return submissions + 1; }
     std::uint64_t CompletedThrough() const { return inFlight.empty() ? submissions : inFlight.front()->serial - 1; }
@@ -486,18 +488,15 @@ public:
         open->lastHeight = height;
         open->lastPartialMask = partialMask;
     }
-    static constexpr std::size_t RingDispatchSlots = 4;
-    void NoteRingDispatch(std::uint32_t x, std::uint32_t y, std::uint32_t z, std::uint64_t program, std::uintptr_t pipeline, bool indirect) noexcept {
+    static constexpr std::size_t RingDispatchSlots = ::AgcDriver::SubmitRing::DispatchSlots;
+    bool RingSlotAvailable() const noexcept { return open != nullptr && open->ringBindings < RingDispatchSlots; }
+    void NoteRingDispatch(std::uint32_t x, std::uint32_t y, std::uint32_t z, std::uint64_t program, std::uintptr_t pipeline, bool indirect,
+                          ::AgcDriver::DispatchEvidence::Binding evidence, bool continuation = false) noexcept {
         if (open == nullptr) return;
-        if (open->ringDispatches < RingDispatchSlots) {
-            auto& slot = open->ringDispatch[open->ringDispatches];
-            slot.x = x;
-            slot.y = y;
-            slot.z = z;
-            slot.program = program;
-            slot.pipeline = pipeline;
-            slot.indirect = indirect;
-        }
+        evidence.ordinal = open->ringDispatches + (continuation ? 0u : 1u);
+        if (open->ringBindings < RingDispatchSlots) open->ringDispatch[open->ringBindings] = {x, y, z, program, pipeline, indirect, evidence};
+        ++open->ringBindings;
+        if (continuation) return;
         open->lastProgram = program;
         open->lastX = x;
         open->lastY = y;
@@ -983,16 +982,10 @@ private:
         std::uint32_t writeBackCompletionCount = 0;
         std::uint32_t ringDraws = 0;
         std::uint32_t ringDispatches = 0;
-        // The first RingDispatchSlots dispatches of the batch, for the submit ring printed on a device loss.
-        struct RingDispatch {
-            std::uint32_t x = 0;
-            std::uint32_t y = 0;
-            std::uint32_t z = 0;
-            std::uint64_t program = 0;
-            std::uintptr_t pipeline = 0;
-            bool indirect = false;
-        };
-        RingDispatch ringDispatch[RingDispatchSlots];
+        std::uint32_t ringBindings = 0;
+        ::AgcDriver::SubmitRing::Dispatch ringDispatch[RingDispatchSlots];
+        bool diagnosticProducer = false;
+        unsigned producerMark = 0;
         bool diagnosticMesh = false;
         std::uint64_t lastTarget = 0, lastProgram = 0;
         unsigned lastWidth = 0, lastHeight = 0, lastPartialMask = 0, lastX = 0, lastY = 0, lastZ = 0;

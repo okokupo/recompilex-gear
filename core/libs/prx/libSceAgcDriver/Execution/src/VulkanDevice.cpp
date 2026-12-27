@@ -589,9 +589,10 @@ struct ComputePipelineObjects {
     bool storePages = false;
     Graphics::Waiting waiting = Graphics::Waiting::None;
     std::mutex splitMutex;
-    std::map<std::array<std::uint32_t, 4>, VkPipeline> splitPipelines;
+    DispatchEvidence::Pipeline evidence;
+    std::map<std::array<std::uint32_t, 4>, std::pair<VkPipeline, DispatchEvidence::Pipeline>> splitPipelines;
     ~ComputePipelineObjects() {
-        for (const auto& [base, split] : splitPipelines) destroyPipeline(device, split, nullptr);
+        for (const auto& [base, split] : splitPipelines) destroyPipeline(device, split.first, nullptr);
         if (pipeline != VK_NULL_HANDLE) destroyPipeline(device, pipeline, nullptr);
         if (layout != VK_NULL_HANDLE) destroyLayout(device, layout, nullptr);
         if (module != VK_NULL_HANDLE) destroyModule(device, module, nullptr);
@@ -5529,7 +5530,7 @@ bool VulkanDevice::present(std::uint32_t width, std::uint32_t height, bool opaqu
             probe.index = index;
             probe.slot = static_cast<unsigned>(&slot - state->presentSlots.data());
             probe.pass = overlay ? "overlay" : padStatusShown ? "pad" : keyboard ? "keyboard" : plane ? "plane" : clearOnly ? "clear" : upscaled ? "upscale" : drawn ? "draw" : "blit";
-            probe.activity = CurrentActivity();
+            probe.activity = CurrentActivity(state->recorder ? state->recorder->Id() : 0, batchesAtBlit, display ? display->address : 0, width, height);
             probe.width = state->extent.width;
             probe.height = state->extent.height;
             probe.box = clearOnly ? AspectFitRect{0, 0, probe.width, probe.height} : ComputePresentationRect_nid_postfix(width, height, probe.width, probe.height);
@@ -7531,7 +7532,9 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
         recorder.Keep(std::move(memory));
     }
     const bool storePages = record.objects->storePages && resources.StorePages();
-    context.BindComputePipeline(commands, storePages ? specializedComputePipeline(context, *record.shader->program, *record.objects, {0u, 0u, 0u}, true, record.programAddress) : record.objects->pipeline);
+    auto pipelineEvidence = record.objects->evidence;
+    auto boundPipeline = storePages ? specializedComputePipeline(context, *record.shader->program, *record.objects, {0u, 0u, 0u}, true, record.programAddress, pipelineEvidence) : record.objects->pipeline;
+    context.BindComputePipeline(commands, boundPipeline);
     if (record.bindings != nullptr) Graphics::Require(record.bindings->allocation.set != VK_NULL_HANDLE, "dispatch overlay has no descriptor set");
     if (record.bindings != nullptr) context.Resolved(&Graphics::DeviceFunctions::cmdBindDescriptorSets, "vkCmdBindDescriptorSets")(commands, VK_PIPELINE_BIND_POINT_COMPUTE, record.objects->layout, 0, 1, &record.bindings->allocation.set, 0, nullptr);
     else resources.Bind(commands, VK_PIPELINE_BIND_POINT_COMPUTE, record.objects->layout);
@@ -7615,7 +7618,24 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
     const std::uint32_t groupMultiplier = record.shader != nullptr && record.shader->program != nullptr ? record.shader->program->groupMultiplier : 1u;
     if (groupMultiplier != 1u && argumentImport != nullptr) throw std::runtime_error("Vulkan dispatch: a pipeline that multiplies the workgroups in x cannot run a dispatch whose counts the GPU reads");
     if (groupMultiplier != 1u) splitWaveDispatches.fetch_add(1, std::memory_order_relaxed);
-    recorder.NoteRingDispatch(record.x, record.y, record.z, record.programAddress, record.objects != nullptr ? reinterpret_cast<std::uintptr_t>(record.objects->pipeline) : 0, argumentImport != nullptr);
+    const auto noteBinding = [&](bool continuation) {
+        if (!recorder.RingSlotAvailable() || !DispatchEvidence::Enabled()) {
+            recorder.NoteRingDispatch(record.x, record.y, record.z, record.programAddress, reinterpret_cast<std::uintptr_t>(boundPipeline), argumentImport != nullptr, {}, continuation);
+            return;
+        }
+        const auto& shader = *record.shader->program;
+        const auto hash = shader.spirv.ContentHash();
+        auto binding = DispatchEvidence::Bind(pipelineEvidence, &shader, record.programAddress, shader.variantId, shader.specializationId, hash.high, hash.low, shader.spirv.Words());
+        binding.argument = record.cpuArguments ? record.cpuArguments : record.arguments;
+        binding.parts = dispatchParts;
+        binding.multiplier = groupMultiplier;
+        binding.split = split;
+        binding.listed = split && splitSlice->listed >= 0;
+        binding.dispatch = PipelineFailure::current.dispatch;
+        binding.submission = PipelineFailure::current.submission;
+        recorder.NoteRingDispatch(record.x, record.y, record.z, record.programAddress, reinterpret_cast<std::uintptr_t>(boundPipeline), argumentImport != nullptr, binding, continuation);
+    };
+    noteBinding(false);
     if (split) {
         if (splitSlice->listed >= 0) {
             context.Resolved(&Graphics::DeviceFunctions::cmdDispatchIndirect, "vkCmdDispatchIndirect")(commands, state->splitSelectMemory->buffer->Handle(), (SplitSelectArgumentWords + 4ull * static_cast<std::uint64_t>(splitSlice->listed)) * sizeof(std::uint32_t));
@@ -7671,7 +7691,9 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
                     for (std::uint64_t xBase = 0; xBase < record.x; xBase += stepX) {
                         if (!firstChunk) {
                             Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-                            context.BindComputePipeline(commands, specializedComputePipeline(context, *record.shader->program, *record.objects, {static_cast<std::uint32_t>(xBase), yBase, zBase}, storePages, record.programAddress));
+                            boundPipeline = specializedComputePipeline(context, *record.shader->program, *record.objects, {static_cast<std::uint32_t>(xBase), yBase, zBase}, storePages, record.programAddress, pipelineEvidence);
+                            context.BindComputePipeline(commands, boundPipeline);
+                            noteBinding(true);
                         }
                         firstChunk = false;
                         dispatchChunk(commands, static_cast<std::uint32_t>(std::min<std::uint64_t>(stepX, record.x - xBase)) * groupMultiplier, std::min(limit[1], record.y - yBase), std::min(limit[2], record.z - zBase));
@@ -7803,6 +7825,14 @@ VkShaderModule VulkanDevice::createComputeModule(const ShaderRecompiler::Recompi
     return Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, moduleWords.data(), moduleWords.size_bytes(), "vkCreateShaderModule");
 }
 
+static DispatchEvidence::Pipeline ComputeEvidence(const ShaderRecompiler::RecompileResult& shader, std::span<const std::uint32_t> transformed,
+                                                  bool library, const Graphics::PipelineSpecialization& specialization) noexcept {
+    if (!DispatchEvidence::Enabled()) return {};
+    const auto identity = Graphics::DescribedPipelineIdentity(shader);
+    const auto hash = shader.spirv.ContentHash();
+    return DispatchEvidence::Built(identity.high, identity.low, hash.high, hash.low, transformed, library ? 0u : 0x8000u, specialization.Info());
+}
+
 // The module, pipeline layout and pipeline of a compute result over `setLayout` (the set layout
 // its bindings describe): what a dispatch or its preparation builds at the first use of a module,
 // and what the journal replay builds on its own threads before that use.
@@ -7866,6 +7896,7 @@ std::shared_ptr<ComputePipelineObjects> VulkanDevice::createComputePipeline(cons
         if (profile && programAddress != 0 && shader.spirv.size() > 300000) Graphics::Recorder::ReportProgramCode(programAddress);
         if (Graphics::PipelineBuildStartLogging()) Graphics::LogComputePipelineBuildStart(shader, programAddress);
         CreateComputePipeline(state->device, state->DeviceFunction<PFN_vkCreateComputePipelines>("vkCreateComputePipelines"), context.pipelineCache, objects->module, objects->layout, pipelineFlags, stageFlags, specialization.Info(), subgroupSize, &objects->pipeline, context.pipelineCacheSynchronization);
+        objects->evidence = ComputeEvidence(shader, transformed, state->graphicsPipelineLibrary, specialization);
         objects->destroyModule(objects->device, objects->module, nullptr);
         objects->module = VK_NULL_HANDLE;
         if (Graphics::PipelineBuildStartLogging()) Graphics::LogComputePipelineBuilt(programAddress, reinterpret_cast<std::uintptr_t>(objects->pipeline), shader, "");
@@ -7893,10 +7924,13 @@ std::shared_ptr<ComputePipelineObjects> VulkanDevice::createComputePipeline(cons
     return objects;
 }
 
-VkPipeline VulkanDevice::specializedComputePipeline(const Graphics::Context& context, const ShaderRecompiler::RecompileResult& shader, ComputePipelineObjects& objects, const std::array<std::uint32_t, 3>& base, bool storePages, std::uint64_t programAddress) {
+VkPipeline VulkanDevice::specializedComputePipeline(const Graphics::Context& context, const ShaderRecompiler::RecompileResult& shader, ComputePipelineObjects& objects, const std::array<std::uint32_t, 3>& base, bool storePages, std::uint64_t programAddress, DispatchEvidence::Pipeline& evidence) {
     std::lock_guard lock(objects.splitMutex);
     const std::array<std::uint32_t, 4> key{base[0], base[1], base[2], storePages ? 1u : 0u};
-    if (const auto found = objects.splitPipelines.find(key); found != objects.splitPipelines.end()) return found->second;
+    if (const auto found = objects.splitPipelines.find(key); found != objects.splitPipelines.end()) {
+        evidence = found->second.second;
+        return found->second.first;
+    }
     std::vector<ShaderRecompiler::PipelineSpecializationConstant> replaced;
     for (std::uint32_t component = 0; component < ShaderRecompiler::PipelineSpecialization::WorkgroupOffsetWords; ++component) replaced.push_back({ShaderRecompiler::PipelineSpecialization::WorkgroupOffsetBase + component, base[component]});
     if (storePages) replaced.push_back({ShaderRecompiler::PipelineSpecialization::StorePages, 1u});
@@ -7942,7 +7976,8 @@ VkPipeline VulkanDevice::specializedComputePipeline(const Graphics::Context& con
     state->computePipelinesCreated.fetch_add(1, std::memory_order_relaxed);
     if (GuestMemory::GpuMutex().HeldByThisThread()) computePipelinesCreatedLocked.fetch_add(1, std::memory_order_relaxed);
     if (reported) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] created a pipeline variant for %zu SPIR-V words in %.0f ms (workgroup base %u %u %u%s, %s)\n", shader.spirv.size(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(), base[0], base[1], base[2], storePages ? ", store pages" : "", ComputePipelineBuildDetails(programAddress, buildingAhead ? ComputeBuildOrigin::Ahead : ComputeBuildOrigin::AtUse, DescribeSpirvShape(shader.spirv.Words())).c_str());
-    objects.splitPipelines.emplace(key, pipeline);
+    evidence = ComputeEvidence(shader, transformed, state->graphicsPipelineLibrary, specialization);
+    objects.splitPipelines.emplace(key, std::make_pair(pipeline, evidence));
     return pipeline;
 }
 

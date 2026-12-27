@@ -5710,18 +5710,7 @@ void Recorder::Submit() {
     if (context.queryBatchesNeedFence && batch->fence == VK_NULL_HANDLE && holdsQueries) batch->fence = takeFence();
     DestroyDeferredAtIdle(context);
     char ringDispatch[288] = "";
-    std::array<::AgcDriver::SubmitRing::Dispatch, RingDispatchSlots> ringGroups;
-    std::size_t ringGroupCount = std::min<std::size_t>(batch->ringDispatches, RingDispatchSlots);
-    for (std::size_t index = 0; index < ringGroupCount; ++index) {
-        const auto& slot = batch->ringDispatch[index];
-        auto& group = ringGroups[index];
-        group.x = slot.x;
-        group.y = slot.y;
-        group.z = slot.z;
-        group.program = slot.program;
-        group.pipeline = slot.pipeline;
-        group.indirect = slot.indirect;
-    }
+    const auto ringGroupCount = std::min<std::size_t>(batch->ringBindings, RingDispatchSlots);
     if (batch->ringDispatches != 0) {
         std::size_t used = 0;
         for (std::size_t index = 0; index < ringGroupCount && used < sizeof(ringDispatch); ++index) {
@@ -5731,23 +5720,24 @@ void Recorder::Submit() {
             if (written < 0) break;
             used += static_cast<std::size_t>(written);
         }
-        if (batch->ringDispatches > RingDispatchSlots && used < sizeof(ringDispatch))
-            used += static_cast<std::size_t>(std::snprintf(ringDispatch + used, sizeof(ringDispatch) - used, " +%u more", batch->ringDispatches - static_cast<std::uint32_t>(RingDispatchSlots)));
+        if (batch->ringBindings > RingDispatchSlots && used < sizeof(ringDispatch))
+            used += static_cast<std::size_t>(std::snprintf(ringDispatch + used, sizeof(ringDispatch) - used, " +%u more", batch->ringBindings - static_cast<std::uint32_t>(RingDispatchSlots)));
     }
-    const std::uint64_t ringSeq = ::AgcDriver::SubmitRing::Record(
-        ::AgcDriver::SubmitRing::Tag::Recorder, ::AgcDriver::SubmitRing::ComposeId(id, serial), "batch=%llu:%llu q=%u guest=%u draws=%u disp=%u kept=%zu tl=%u fence=%u bar=%s%s", static_cast<unsigned long long>(id),
+    const std::uint64_t ringSeq = ::AgcDriver::SubmitRing::RecordBatch(
+        ::AgcDriver::SubmitRing::ComposeId(id, serial), {batch->ringDispatch, ringGroupCount}, batch->ringBindings, "batch=%llu:%llu q=%u guest=%u draws=%u disp=%u kept=%zu tl=%u fence=%u bar=%s%s", static_cast<unsigned long long>(id),
         static_cast<unsigned long long>(serial), static_cast<unsigned>(batch->queue), batch->guestWork ? 1u : 0u, batch->ringDraws, batch->ringDispatches, batch->kept.size(),
         timeline != VK_NULL_HANDLE ? 1u : 0u, batch->fence != VK_NULL_HANDLE ? 1u : 0u, MergeBarriers() ? "merged" : "full", ringDispatch);
     const auto submitStart = std::chrono::steady_clock::now();
     batch->submitStarted.store(true, std::memory_order_release);
     const auto result = function(queueSubmit, "vkQueueSubmit")(context.queue, 1, &submission, batch->fence);
-    if (result != VK_SUCCESS) ::AgcDriver::SubmitRing::NoteResult(ringSeq, static_cast<std::int32_t>(result));
+    ::AgcDriver::SubmitRing::NoteResult(ringSeq, static_cast<std::int32_t>(result));
     if (result == VK_ERROR_DEVICE_LOST) {
         ::AgcDriver::SubmitRing::NoteLost();
         if (pace != nullptr) reportLostDevice(*pace);
         const auto idle = context.Function<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle")(context.device);
         if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST) std::terminate();
     }
+    if (batch->diagnosticProducer) SnapshotDiagnostic::Note(SnapshotDiagnostic::Event::ProducerSubmit, "producer-submit batch=%llu:%llu result=%d draws=%u disp=%u", SnapshotDiagnostic::Word(id), SnapshotDiagnostic::Word(submissions + 1), int(result), batch->ringDraws, batch->ringDispatches);
     if (batch->diagnosticMesh) SnapshotDiagnostic::Note(SnapshotDiagnostic::Event::Submit, SnapshotDiagnostic::SubmitFormat, SnapshotDiagnostic::Word(id), SnapshotDiagnostic::Word(submissions + 1), int(result));
     Check(result, "vkQueueSubmit recorder");
     if (batch->guestWork) LibcRunReportMilestone_nid_no_patch(2);
@@ -5783,7 +5773,6 @@ void Recorder::Submit() {
     }
     inFlight.push_back(std::move(batch));
     inFlight.back()->ringSeq = ringSeq;
-    ::AgcDriver::SubmitRing::NoteDispatches(ringSeq, std::span<const ::AgcDriver::SubmitRing::Dispatch>(ringGroups.data(), ringGroupCount));
     inFlightKeptBytes += inFlight.back()->keptBytes;
     if (activeRecorder == this) pendingLabelSince.store(NoPendingLabel, std::memory_order_release);
 }
@@ -6365,6 +6354,7 @@ void Recorder::finish(std::unique_ptr<Batch> batch, bool wait, int source, bool 
         }
     }
     if (batch->diagnosticMesh || batch->ringDraws || batch->ringDispatches) SnapshotDiagnostic::Completed(id, batch->serial, batch->diagnosticMesh);
+    if (batch->diagnosticProducer) SnapshotDiagnostic::Note(SnapshotDiagnostic::Event::ProducerDone, "producer-done batch=%llu:%llu wait=%d", SnapshotDiagnostic::Word(id), SnapshotDiagnostic::Word(batch->serial), int(wait));
     if (batch->diagnosticMesh) SnapshotDiagnostic::Note(SnapshotDiagnostic::Event::Done, SnapshotDiagnostic::CompleteFormat, SnapshotDiagnostic::Word(id), SnapshotDiagnostic::Word(batch->serial), int(wait));
     ::AgcDriver::SubmitRing::MarkDone(batch->ringSeq, wait ? ::AgcDriver::SubmitRing::How::Wait : ::AgcDriver::SubmitRing::How::Timeline);
     ::AgcDriver::SubmitRing::MarkDoneThrough(::AgcDriver::SubmitRing::Tag::Recorder, ::AgcDriver::SubmitRing::ComposeId(id, batch->serial));

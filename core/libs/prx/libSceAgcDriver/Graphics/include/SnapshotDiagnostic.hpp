@@ -35,7 +35,29 @@ struct Origin {
     bool indirect;
 };
 
-enum class Event { Budget, Pipeline, Mesh, Submit, Done, Wait, Slow, Present, Pixels, StableAccept, StableReject, Scene, Survey, Count };
+enum class Event { Budget, Pipeline, Mesh, Submit, Done, Wait, Slow, Present, Pixels, StableAccept, StableReject, Scene, Survey, Producer, ProducerTargets, ProducerSkip, ProducerMark, ProducerSubmit, ProducerDone, Count };
+
+struct ProducerQuota {
+    std::atomic<unsigned> count[8]{};
+    std::atomic<unsigned> sequence{0};
+    std::atomic<bool> seenMesh{false};
+
+    unsigned Select(bool mesh, bool sparse, bool filtered, bool indirect, bool depth, bool standalone) noexcept {
+        const auto n = sequence.fetch_add(1, std::memory_order_relaxed) + 1u;
+        if (mesh) seenMesh.store(true, std::memory_order_relaxed);
+        const auto take = [&](unsigned lane) {
+            auto used = count[lane].load(std::memory_order_relaxed);
+            while (used < 8u) {
+                if (count[lane].compare_exchange_weak(used, used + 1u, std::memory_order_relaxed)) return true;
+            }
+            return false;
+        };
+        if ((mesh && take(0)) || (sparse && take(1)) || (filtered && take(2)) || (indirect && take(3)) ||
+            (standalone && take(4)) || (depth && take(5)) || (!mesh && seenMesh.load(std::memory_order_relaxed) && take(6)) ||
+            ((n <= 4u || (n & 63u) < 2u) && take(7))) return n;
+        return 0;
+    }
+};
 
 inline constexpr char MeshFormat[] = "mesh recorder=%llu serial=%llu indirect=%d subdraw=%u";
 inline constexpr char SubmitFormat[] = "submit recorder=%llu serial=%llu result=%d";

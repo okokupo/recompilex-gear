@@ -26,6 +26,8 @@
 
 namespace AgcDriver {
 
+namespace DispatchEvidence { struct Pipeline; }
+
 namespace Graphics {
 class StorageTexture;
 class TextureService;
@@ -490,7 +492,7 @@ private:
     void setWorkGroupCountLimitX(std::uint32_t limit);
     std::pair<VkBuffer, std::uint64_t> scratchPoolHeader(const ShaderRecompiler::RecompileResult& shader) const;
     VkShaderModule createComputeModule(const ShaderRecompiler::RecompileResult& shader, std::uint64_t programAddress, std::vector<std::uint32_t>& transformed);
-    VkPipeline specializedComputePipeline(const Graphics::Context& context, const ShaderRecompiler::RecompileResult& shader, ComputePipelineObjects& objects, const std::array<std::uint32_t, 3>& base, bool storePages, std::uint64_t programAddress);
+    VkPipeline specializedComputePipeline(const Graphics::Context& context, const ShaderRecompiler::RecompileResult& shader, ComputePipelineObjects& objects, const std::array<std::uint32_t, 3>& base, bool storePages, std::uint64_t programAddress, DispatchEvidence::Pipeline& evidence);
     ShaderRecompiler::SpirvTarget buildTarget() const;
     void withdrawFloat16();
     Graphics::Context buildContext() const;
