@@ -642,6 +642,8 @@ private:
         bool adaptiveInPlace = false;
         const char* sourceKind = "registry";
         bool originalMirror = false;
+        // A verified read-only descriptor: never reselect an import, mirror or shared snapshot cache.
+        unsigned privateAttempts = 0;
         bool sharedShadow = false;
         std::shared_ptr<void> passShadow;
     };
@@ -714,6 +716,8 @@ private:
     bool addressStaging = true;
     bool adjustedRegions = false;
     std::shared_ptr<const SnapshotDiagnostic::Origin> snapshotOrigin;
+    void freezeContainedSnapshots(std::span<const std::uint32_t> order);
+    bool snapshotRangeIdle(const Region& region) const;
     void reportConflict(std::span<const std::uint32_t> order, std::uint32_t current) const noexcept;
     bool addressStores = false;
     std::size_t declaredWrites = 0;

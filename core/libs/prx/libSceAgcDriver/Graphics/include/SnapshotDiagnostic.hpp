@@ -35,7 +35,7 @@ struct Origin {
     bool indirect;
 };
 
-enum class Event { Budget, Pipeline, Mesh, Submit, Done, Wait, Slow, Present, Pixels, Count };
+enum class Event { Budget, Pipeline, Mesh, Submit, Done, Wait, Slow, Present, Pixels, StableAccept, StableReject, Count };
 
 inline constexpr char MeshFormat[] = "mesh recorder=%llu serial=%llu indirect=%d subdraw=%u";
 inline constexpr char SubmitFormat[] = "submit recorder=%llu serial=%llu result=%d";

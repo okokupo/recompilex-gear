@@ -9,6 +9,7 @@
 #include "prx/libSceAgcDriver/Execution/include/Mutex.hpp"
 #include "ThreadOwned.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/SnapshotCopies.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/StableSnapshot.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BdaResources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DepthSurface.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Texture.hpp"
@@ -7471,7 +7472,7 @@ void GuestBufferMemory::reportConflict(std::span<const std::uint32_t> order, std
     const auto mono = SnapshotDiagnostic::MonotonicUs();
     const auto tid = SnapshotDiagnostic::ThreadTag();
     const auto origin = snapshotOrigin ? *snapshotOrigin : SnapshotDiagnostic::Origin{};
-    std::fprintf(stderr, "[snapshot] result=reject compare=unsafe-no-stable-lease queue=%x submission=%llu offset=%llu opcode=%x indirect=%d pc=%llx module=%016llx%016llx bdaStores=%d current=%u mono_us=%llu tid=%llu\n", origin.queue, origin.submission, origin.offset, origin.opcode, origin.indirect, origin.pc, origin.high, origin.low, addressStores, current, mono, tid);
+    std::fprintf(stderr, "[snapshot] result=reject compare=no-compatible-owner queue=%x submission=%llu offset=%llu opcode=%x indirect=%d pc=%llx module=%016llx%016llx bdaStores=%d current=%u mono_us=%llu tid=%llu\n", origin.queue, origin.submission, origin.offset, origin.opcode, origin.indirect, origin.pc, origin.high, origin.low, addressStores, current, mono, tid);
     try {
         std::size_t first = 0;
         Word high = 0;
@@ -7505,6 +7506,73 @@ void GuestBufferMemory::reportConflict(std::span<const std::uint32_t> order, std
     std::fflush(stderr);
 }
 
+bool GuestBufferMemory::snapshotRangeIdle(const Region& region) const {
+    const auto size = static_cast<std::size_t>(region.end - region.begin);
+    const std::array<std::pair<std::uint64_t, std::uint64_t>, 1> range{{{region.begin, region.end}}};
+    const Region* owner = nullptr;
+    return !addressStores && !WritesOverlap(region.begin, size) && baseOverlap(region.begin, region.end, &owner) == BaseOverlap::None &&
+        !Recorder::SnapshotWriteOverlaps(region.begin, size) && !StorageTexture::AnyPendingOverlaps(range) &&
+        !AnyShadowedOverlaps(region.begin, size) && GuestMemory::DescribeCommitted(region.begin, size).whole;
+}
+
+void GuestBufferMemory::freezeContainedSnapshots(std::span<const std::uint32_t> order) {
+    using namespace SnapshotDiagnostic;
+    const auto plain = [](const Region& r) {
+        return !r.atomic && !r.swept && !r.sparse && !r.sparseHeap && !r.hostBacked && !r.overlay && !r.pending &&
+            !r.mirror && !r.direct && !r.buffer && !r.bufferEnd && !r.gpuCopy && !r.runCut;
+    };
+    for (std::size_t first = 0, next; first < order.size(); first = next) {
+        auto high = regions[order[first]].end;
+        next = first + 1;
+        while (next < order.size() && regions[order[next]].begin < high) {
+            high = std::max(high, regions[order[next]].end);
+            ++next;
+        }
+        if (next - first > 2) {
+            bool live = false, captured = false;
+            for (auto i = first; i != next; ++i) {
+                const auto& r = regions[order[i]];
+                live |= r.writable;
+                captured |= !std::strcmp(r.sourceKind, "snapshot");
+            }
+            if (live && captured) Note(Event::StableReject, "stable=reject level=L2 retries=0 compare=multiple range=%llx-%llx", Word(regions[order[first]].begin), Word(high));
+        }
+        if (next - first != 2) continue;
+        auto& a = regions[order[first]];
+        auto& b = regions[order[first + 1]];
+        if (a.writable == b.writable) continue;
+        auto& live = a.writable ? a : b;
+        const auto& capture = a.writable ? b : a;
+        if (std::strcmp(capture.sourceKind, "snapshot")) continue;
+        StableSnapshot copy;
+        const auto size = static_cast<std::size_t>(live.end - live.begin);
+        // Bound two simultaneous full reads; large heaps keep the original rejection.
+        constexpr std::size_t maxPrivateBytes = 1u << 20;
+        if (size <= maxPrivateBytes && !std::strcmp(live.sourceKind, "readable") && plain(live) && plain(capture) && live.begin <= capture.begin && live.end >= capture.end &&
+            capture.snapshot.size() == capture.end - capture.begin && live.snapshot.empty() &&
+            // addDescriptorRegion can round an unaligned descriptor out to words. Do not
+            // treat that padding as authority to subsume an adjacent captured byte.
+            std::count(reads.begin(), reads.end(), std::pair{live.begin, live.end}) == 1 && snapshotRangeIdle(live)) {
+            const GuestMemory::ReadSiteScope site(GuestMemory::ReadSite::BufferUpload);
+            GuestMemory::GuardRead(live.begin, size);
+            GuestMemory::FlushGpuWrites(live.begin, size);
+            copy = ReadStableSnapshot(size, capture.begin - live.begin, capture.snapshot, [&](std::span<std::byte> out) {
+                return snapshotRangeIdle(live) && GuestMemory::CopyMapped(live.begin, out) == GuestMemory::Compare::Equal;
+            });
+            if (!copy.bytes.empty() && !snapshotRangeIdle(live)) copy = {{}, copy.retries, "pending"};
+        }
+        if (copy.bytes.empty()) {
+            Note(Event::StableReject, "stable=reject level=L2 retries=%u compare=%s range=%llx-%llx capture=%llx-%llx",
+                copy.retries, copy.comparison, Word(live.begin), Word(live.end), Word(capture.begin), Word(capture.end));
+            continue;
+        }
+        // Leave both inputs in order for the ordinary immutable overlap check, including equal starts.
+        live.snapshot = std::move(copy.bytes);
+        live.privateAttempts = copy.retries + 1;
+        live.writable = false;
+    }
+}
+
 void GuestBufferMemory::UploadPrepare(bool addressable) {
     Require(!prepared && !uploaded, "guest memory was already uploaded");
     prepared = true;
@@ -7519,6 +7587,7 @@ void GuestBufferMemory::UploadPrepare(bool addressable) {
         std::iota(order.begin(), order.end(), 0u);
         std::sort(order.begin(), order.end(), [&](std::uint32_t left, std::uint32_t right) { return regions[left].begin < regions[right].begin; });
     }
+    freezeContainedSnapshots(order);
     // Merged regions stay sparse when either part covered uncommitted pages.
     const auto mergeBacked = [](Region& into, const Region& from) {
         if (!into.sparse && !from.sparse) return;
@@ -7579,6 +7648,7 @@ void GuestBufferMemory::UploadPrepare(bool addressable) {
                 Require(std::memcmp(previous.snapshot.data() + offset, region.snapshot.data(), overlap) == 0, "inconsistent overlapping guest snapshots");
                 if (region.end > previous.end) previous.snapshot.insert(previous.snapshot.end(), region.snapshot.begin() + overlap, region.snapshot.end());
             }
+            previous.privateAttempts = std::max(previous.privateAttempts, region.privateAttempts);
             previous.end = std::max(previous.end, region.end);
         } else {
             merged.push_back(std::move(region));
@@ -7590,7 +7660,7 @@ void GuestBufferMemory::UploadPrepare(bool addressable) {
     for (auto& region : regions) {
         Require(region.end - region.begin <= std::numeric_limits<std::size_t>::max(), "guest GPU allocation size overflow");
         // Served by a lease mirror, brought up to date when it was acquired.
-        if (region.mirror != nullptr || region.direct != nullptr || !mirrorsEnabled()) continue;
+        if (region.privateAttempts || region.mirror != nullptr || region.direct != nullptr || !mirrorsEnabled()) continue;
         // A descriptor range inside a mirrored image range binds the mirror's sub-range. Looked up
         // before the imports: the image can never be imported, and the import fallback would acquire
         // a registry lease for it on nearly every descriptor upload.
@@ -7622,7 +7692,7 @@ void GuestBufferMemory::UploadPrepare(bool addressable) {
         if (importFloor == 0) importFloor = state.useCounter + 1;
         const bool stale = importsStale(context, state);
         for (auto& region : regions) {
-            if (region.mirror != nullptr) continue;
+            if (region.privateAttempts || region.mirror != nullptr) continue;
             if (sparseHeapCandidate(region)) {
                 region.direct = nullptr;
                 region.pending = true;
@@ -7747,6 +7817,20 @@ void GuestBufferMemory::UploadFinish(bool addressable, std::optional<std::pair<s
         auto& state = Imports();
         std::lock_guard lock(state.mutex);
         state.buildFloor = importFloor != 0 ? importFloor : state.useCounter + 1;
+    }
+    // Device-lock completion above can publish newer bytes. Veto a stale prepare; never
+    // replace the validated private buffer with a later guest read or an import.
+    for (const auto& region : regions) {
+        if (!region.privateAttempts) continue;
+        using namespace SnapshotDiagnostic;
+        const auto size = static_cast<std::size_t>(region.end - region.begin);
+        std::vector<std::byte> check(size);
+        const bool valid = region.buffer && !region.pending && !region.direct && !region.mirror && snapshotRangeIdle(region) &&
+            GuestMemory::CopyMapped(region.begin, check) == GuestMemory::Compare::Equal &&
+            std::ranges::equal(check, region.buffer->Bytes()) && snapshotRangeIdle(region);
+        Note(valid ? Event::StableAccept : Event::StableReject, "stable=%s level=L2 retries=%u compare=%s range=%llx-%llx",
+            valid ? "accept" : "reject", region.privateAttempts - 1, valid ? "equal" : "late-change", Word(region.begin), Word(region.end));
+        Require(valid, "writable guest memory overlaps an immutable snapshot");
     }
     // Registered ranges to import from. Address-based shaders hold their lease until write-back;
     // descriptor-only uploads acquire one only when the registry changed or an import must be made
@@ -8063,7 +8147,7 @@ void GuestBufferMemory::copyRegion(Region& region, bool addressable) {
         observeSparseSpans(region.backed, *sparseSpans);
     }
     // A buffer made by UploadPrepare for a GPU copy that fell back here (its import went) is kept.
-    const bool shared = region.buffer == nullptr && !region.hostBacked && !region.writable && !region.sparse && region.bufferEnd == 0 && region.snapshot.size() == bytes;
+    const bool shared = !region.privateAttempts && region.buffer == nullptr && !region.hostBacked && !region.writable && !region.sparse && region.bufferEnd == 0 && region.snapshot.size() == bytes;
     if (shared) region.buffer = snapshotCopy(context, region.begin, region.snapshot, usage);
     else if (region.buffer == nullptr) region.buffer = std::make_shared<Buffer>(context, static_cast<std::size_t>(allocated), usage);
     const auto readStart = std::chrono::steady_clock::now();
