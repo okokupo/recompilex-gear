@@ -76,7 +76,7 @@ constexpr std::array<std::array<std::uint8_t, 2>, 4> Destinations{{
 alignas(256) std::array<std::array<std::uint32_t, 64>, 16> Programs{};
 std::size_t programCount = 0;
 
-std::span<const std::uint32_t> Program(const Color& exported) {
+std::span<const std::uint32_t> Program(const Color& exported, std::uint32_t location = 0) {
     Require(programCount < Programs.size(), "too many test programs");
     auto& code = Programs[programCount++];
     std::size_t at = 0;
@@ -84,7 +84,7 @@ std::span<const std::uint32_t> Program(const Color& exported) {
         code[at++] = 0x7e0002ffu | ((4u + channel) << 17u);
         code[at++] = std::bit_cast<std::uint32_t>(exported[channel]);
     }
-    code[at++] = 0xf800180fu;
+    code[at++] = 0xf800180fu | (location << 4u);
     code[at++] = 0x07060504u;
     code[at++] = 0xbf810000u;
     return std::span<const std::uint32_t>(code.data(), at);
@@ -241,12 +241,13 @@ void Draw(AgcDriver::VulkanDevice& device, const AgcDriver::Graphics::ColorTarge
     state.scissor = {{0, 0}, {ScissorWidth, Height}};
     state.cullMode = VK_CULL_MODE_NONE;
     state.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-    state.blends = {blend};
+    state.blends.resize(color.exportIndex + 1u);
+    state.blends[color.exportIndex] = blend;
     state.blend = blend;
     state.blendConstants = {};
 
     const auto codeAddress = reinterpret_cast<std::uintptr_t>(pixelCode.data());
-    const AgcDriver::Registers context{{0x1b6, 0x8000}, {0x1b3, 0}, {0x1b4, 0}, {0x203, 0}, {0x1c5, Float32Export}};
+    const AgcDriver::Registers context{{0x1b6, 0x8000}, {0x1b3, 0}, {0x1b4, 0}, {0x203, 0}, {0x1c5, Float32Export << (4u * color.exportIndex)}};
     const std::array<ShaderRecompiler::MemoryRegion, 1> pixelMemory{{{codeAddress, std::as_bytes(pixelCode)}}};
     ShaderRecompiler::RecompileRequest fragment{
         {ShaderStage::Fragment, codeAddress, pixelCode, 0, {}},
@@ -340,6 +341,15 @@ int main() {
                 Require(AgcDriver::Graphics::SplitsAlternateAlpha(probe) == test.split, std::string(target.name) + ", " + test.name + ": the split decision is wrong");
                 Draw(*device, blockTarget, test.blend, Program(exported));
                 Check(*device, block, layout, target, before, test.blended, test.name);
+                const auto sparseBefore = Fill(block, layout, target);
+                auto sparse = blockTarget;
+                sparse.exportIndex = 1;
+                sparse.slot = 4;
+                probe.colors = {sparse};
+                probe.blends = {VkPipelineColorBlendAttachmentState{}, test.blend};
+                Require(AgcDriver::Graphics::SplitsAlternateAlpha(probe) == test.split, std::string(target.name) + ", " + test.name + ": unused MRT0 changed the split decision");
+                Draw(*device, sparse, test.blend, Program(exported, sparse.exportIndex));
+                Check(*device, block, layout, target, sparseBefore, test.blended, test.name);
             }
         }
         std::puts("8_8 and 16_16 SWAP_ALT blend tests passed");

@@ -2874,12 +2874,11 @@ bool scissorCovers(const State& state, const ColorTarget& color) {
 
 std::string describeTargetUse(const State& state, const ColorTarget& color) {
     std::string use = scissorCovers(state, color) ? "drawn to" : "drawn to in part";
-    for (std::size_t index = 0; index < state.colors.size() && index < state.blends.size(); ++index) {
-        if (state.colors[index].address != color.address) continue;
+    const auto index = color.exportIndex;
+    if (index < state.blends.size()) {
         constexpr VkColorComponentFlags All = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
         if (state.blends[index].blendEnable != VK_FALSE) use += ", blended";
         if ((state.blends[index].colorWriteMask & All) != All) use += ", masked";
-        break;
     }
     if (state.depth) use += ", with depth";
     if (color.dccAddress != 0) use += ", DCC";

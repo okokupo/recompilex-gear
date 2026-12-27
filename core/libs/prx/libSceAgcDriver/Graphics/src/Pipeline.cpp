@@ -549,7 +549,7 @@ ColorWriteMasks channelWriteMasks(const State& state, std::span<const VkPipeline
     for (std::size_t index = 0; index < blends.size(); ++index) {
         auto mask = blends[index].colorWriteMask;
         if (alternateAlpha) {
-            const bool split = index < state.colors.size() && state.colors[index].componentMapping == 0xecu && state.blends[index].blendEnable;
+            const bool split = state.blends[index].blendEnable && std::ranges::any_of(state.colors, [index](const ColorTarget& color) { return color.exportIndex == index && color.componentMapping == 0xecu; });
             const VkColorComponentFlags green = VK_COLOR_COMPONENT_G_BIT;
             if (!split) mask = secondChannel ? 0u : mask;
             else mask &= secondChannel ? green : ~green;
@@ -1355,7 +1355,7 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
             Require(!(state.depth && (state.depthWrite || (state.stencilTest && (!keepsStencil(state.stencilFront) || !keepsStencil(state.stencilBack))))) && !state.depthBiasPerFace, "blending into a two-channel color target with the alternate component order and a separate alpha blend from a draw that writes depth or stencil is not implemented");
             Require(!ShadersWriteMemory(shaders), "blending into a two-channel color target with the alternate component order and a separate alpha blend from a draw whose shaders write memory is not implemented");
             for (std::size_t index = 0; index < secondChannels.size(); ++index) {
-                const bool split = index < state.colors.size() && state.colors[index].componentMapping == 0xecu && state.blends[index].blendEnable;
+                const bool split = state.blends[index].blendEnable && std::ranges::any_of(state.colors, [index](const ColorTarget& color) { return color.exportIndex == index && color.componentMapping == 0xecu; });
                 if (!split) continue;
                 secondChannels[index].srcColorBlendFactor = state.blends[index].srcAlphaBlendFactor;
                 secondChannels[index].dstColorBlendFactor = state.blends[index].dstAlphaBlendFactor;

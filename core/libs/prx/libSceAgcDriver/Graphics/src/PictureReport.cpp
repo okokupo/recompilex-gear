@@ -238,8 +238,8 @@ void PictureReport::NoteDraw(const State& state, const Pm4::DrawParameters& draw
     if (state.depth) {
         text += format(" depth=0x%llx:%u:%ux%u:test%d:write%d:compare%u:clip%g,%g:remap%u,%g,%g:stencil%d", wide(state.depth->address), static_cast<unsigned>(state.depth->format), state.depth->extent.width, state.depth->extent.height, state.depthTest ? 1 : 0, state.depthWrite ? 1 : 0, static_cast<unsigned>(state.depthCompare), state.depthScale, state.depthOffset, state.depthRemap.mode, state.depthRemap.scale, state.depthRemap.offset, state.stencilTest ? 1 : 0);
     }
-    for (std::size_t index = 0; index < state.colors.size(); ++index) {
-        const auto& color = state.colors[index];
+    for (const auto& color : state.colors) {
+        const auto index = color.exportIndex;
         report.targets.insert(color.MemoryAddress());
         text += format(" target%u=0x%llx:%u:%ux%u", color.slot, wide(color.MemoryAddress()), static_cast<unsigned>(color.format), color.extent.width, color.extent.height);
         if (index < state.blends.size()) text += format(":mask%x:blend%d,%u,%u,%u", state.blends[index].colorWriteMask, state.blends[index].blendEnable != VK_FALSE ? 1 : 0, static_cast<unsigned>(state.blends[index].srcColorBlendFactor), static_cast<unsigned>(state.blends[index].dstColorBlendFactor), static_cast<unsigned>(state.blends[index].colorBlendOp));
