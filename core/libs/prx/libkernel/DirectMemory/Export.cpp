@@ -112,7 +112,7 @@ bool RefusedFlexibleFlag(int flags) {
     }
 }
 
-constexpr int PRT_APERTURE_COUNT = 3;
+constexpr int PRT_APERTURE_COUNT = static_cast<int>(GuestAllocations::ApertureCount);
 
 struct PrtAperture {
     void* address;
@@ -924,6 +924,10 @@ int APS5_VABI sceKernelSetPrtAperture(int index, void* addr, size_t len) {
  if (index < 0 || index >= PRT_APERTURE_COUNT) return SCE_KERNEL_ERROR_EINVAL;
  std::lock_guard lock(g_prtLock);
  g_prtApertures[index] = {addr, len};
+ const auto begin = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(addr));
+ const auto end = len > std::numeric_limits<std::uint64_t>::max() - begin ? std::numeric_limits<std::uint64_t>::max() : begin + len;
+ GuestAllocations::GuestAllocationsSetAperture_nid_no_patch(static_cast<std::size_t>(index), {begin, end});
+ std::fprintf(stderr, "[memory] PRT aperture %d: 0x%llx+0x%zx\n", index, static_cast<unsigned long long>(begin), len);
  return 0;
 }
 
@@ -1240,6 +1244,22 @@ extern "C" {
 
 bool APS5_VABI DirectMemoryAliased_nid_postfix(std::uintptr_t address, std::size_t bytes) {
     return DirectMemoryAliased(address, bytes);
+}
+
+std::uint32_t APS5_VABI DirectMemoryZeros_nid_no_patch(std::uintptr_t begin, std::uintptr_t end, std::uintptr_t low, std::uintptr_t high, std::uint64_t* renewed) {
+    return static_cast<std::uint32_t>(DirectMemoryZeros(begin, end, low, high, *renewed));
+}
+
+bool APS5_VABI DirectMemoryFileBacked_nid_no_patch(std::uintptr_t begin, std::uintptr_t end) {
+    return DirectMemoryFileBacked(begin, end);
+}
+
+std::size_t APS5_VABI DirectMemoryPlainPieces_nid_no_patch(std::uintptr_t begin, std::uintptr_t end, std::pair<std::uintptr_t, std::size_t>* pieces, std::size_t capacity) {
+    return DirectMemoryPlainPieces(begin, end, pieces, capacity);
+}
+
+bool APS5_VABI DirectMemoryMoveToFile_nid_no_patch(std::uintptr_t address, std::size_t bytes) {
+    return DirectMemoryMoveToFile(address, bytes);
 }
 
 bool APS5_VABI DirectMemoryUse_nid_no_patch(const std::uintptr_t* bounds, std::size_t count, std::uint64_t* direct, std::uint64_t* mapped) {

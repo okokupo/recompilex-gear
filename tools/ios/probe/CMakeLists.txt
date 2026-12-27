@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 project(RxProbe LANGUAGES CXX)
 
 set(relinker "${CMAKE_CURRENT_SOURCE_DIR}/../../../core/relinker")
-add_library(probe_image STATIC Probe.cpp Signature.cpp IpaArchive.cpp GamePackage.cpp LinkInputs.cpp PkgInspector.cpp "${relinker}/elfpatcher/src/macos/MacOsCodeSignature.cpp")
+add_library(probe_image STATIC Probe.cpp Signature.cpp IpaArchive.cpp GamePackage.cpp LinkInputs.cpp PkgInspector.cpp PlaintextExtractionSelfTest.cpp "${relinker}/elfpatcher/src/macos/MacOsCodeSignature.cpp")
 target_include_directories(probe_image PRIVATE "${relinker}/domain/include" "${relinker}/elfpatcher/include")
 target_compile_features(probe_image PUBLIC cxx_std_20)
 target_link_libraries(probe_image PUBLIC z)
@@ -20,6 +20,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
         XCODE_ATTRIBUTE_GCC_SYMBOLS_PRIVATE_EXTERN NO)
     add_executable(RxProbe MACOSX_BUNDLE Main.mm)
     add_dependencies(RxProbe RxReference)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(rx_self_test_resource_dir "${CMAKE_CURRENT_BINARY_DIR}/plaintext-self-test")
+    set(rx_self_test_fixture "${rx_self_test_resource_dir}/RecompileX-Plaintext-CNT-self-test.cnt")
+    set(rx_self_test_member_manifest "${rx_self_test_fixture}.sha256")
+    set(rx_self_test_manifest "${rx_self_test_fixture}.selftest-manifest")
+    add_custom_command(OUTPUT "${rx_self_test_fixture}" "${rx_self_test_member_manifest}" "${rx_self_test_manifest}"
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/create-synthetic-cnt-fixture.py" --replace-existing "${rx_self_test_fixture}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/create-synthetic-cnt-fixture.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/test_pkg_inspector.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../../tools/tests/test_unwrap_self.py"
+        VERBATIM)
+    set_source_files_properties("${rx_self_test_fixture}" "${rx_self_test_manifest}"
+        PROPERTIES GENERATED TRUE MACOSX_PACKAGE_LOCATION ".")
+    target_sources(RxProbe PRIVATE "${rx_self_test_fixture}" "${rx_self_test_manifest}")
     set_target_properties(RxProbe PROPERTIES
         MACOSX_BUNDLE_GUI_IDENTIFIER "$(PRODUCT_BUNDLE_IDENTIFIER)"
         MACOSX_BUNDLE_BUNDLE_NAME "RxProbe"
@@ -28,6 +42,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
         XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "com.recompilex.RxProbe"
         XCODE_ATTRIBUTE_GENERATE_INFOPLIST_FILE YES
         XCODE_ATTRIBUTE_INFOPLIST_KEY_UIApplicationSceneManifest_Generation YES
+        XCODE_ATTRIBUTE_INFOPLIST_KEY_UIFileSharingEnabled YES
+        XCODE_ATTRIBUTE_INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace YES
         XCODE_ATTRIBUTE_LD_RUNPATH_SEARCH_PATHS "@executable_path/Frameworks"
         XCODE_EMBED_FRAMEWORKS RxReference
         XCODE_EMBED_FRAMEWORKS_CODE_SIGN_ON_COPY YES
@@ -70,13 +86,19 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
         set(ZYDIS_FEATURE_ENCODER OFF CACHE BOOL "" FORCE)
         add_subdirectory("${rx_root}/3rdparty/zydis" zydis EXCLUDE_FROM_ALL)
         add_library(rx_convert STATIC "${rx_root}/tools/ios/convert/Convert.cpp"
+            "${rx_root}/tools/ios/convert/ConversionJournal.cpp"
+            "${rx_root}/tools/ios/convert/LinkedGameRecovery.cpp"
             "${rx_root}/tools/ios/convert/SelfUnwrap.cpp"
-            "${rx_root}/core/recompiler/src/ElfImage.cpp" "${rx_root}/core/recompiler/src/Translator.cpp" "${rx_root}/core/recompiler/src/GuestImage.cpp")
+            "${rx_root}/core/recompiler/src/ElfImage.cpp" "${rx_root}/core/recompiler/src/Translator.cpp" "${rx_root}/core/recompiler/src/GuestImage.cpp"
+            "${rx_root}/core/recompiler/src/MemoryPlan.cpp")
         target_include_directories(rx_convert PUBLIC "${rx_root}/tools/ios/convert" "${CMAKE_CURRENT_SOURCE_DIR}" PRIVATE "${rx_root}/core/recompiler/src")
         target_compile_features(rx_convert PUBLIC cxx_std_20)
         target_link_libraries(rx_convert PUBLIC rx_toolchain probe_image relinker_core Zydis)
         target_link_libraries(RxProbe PRIVATE rx_convert)
         target_compile_definitions(RxProbe PRIVATE RXPROBE_CONVERT=1)
+        add_custom_command(TARGET RxProbe POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E rm -rf "$<TARGET_BUNDLE_DIR:RxProbe>/MemoryPlans"
+            COMMAND "${CMAKE_COMMAND}" -E copy_directory "${rx_root}/tools/ios/convert/memory-plans" "$<TARGET_BUNDLE_DIR:RxProbe>/MemoryPlans")
         set(rx_player_dir "${rx_root}/core/recompiler/player")
         add_executable(RxPlayerUpdate MACOSX_BUNDLE "${rx_player_dir}/Player.mm" "${rx_player_dir}/GearMenu.mm" "${rx_player_dir}/LauncherSettingsVC.mm")
         set_target_properties(RxPlayerUpdate PROPERTIES
@@ -94,6 +116,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
             COMMAND "${CMAKE_COMMAND}" -E rm -rf "${rx_player_update}"
             COMMAND "${CMAKE_COMMAND}" -E make_directory "${rx_player_update}"
             COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:RxPlayerUpdate>" "${rx_player_update}/RxPlayer"
+            COMMAND "${Python3_EXECUTABLE}" "${rx_root}/tools/ios/set_linked_sdk.py" "${rx_player_update}/RxPlayer"
             COMMAND "${CMAKE_COMMAND}" -E copy "${rx_player_dir}/RecompileXLibrary.json" "${rx_player_update}/RecompileXLibrary.json"
             COMMAND "${CMAKE_COMMAND}" -E rm -f "$<TARGET_BUNDLE_DIR:RxProbe>/PlayerUpdate.zip"
             COMMAND "${CMAKE_COMMAND}" -E chdir "${rx_player_update}" "${CMAKE_COMMAND}" -E tar cf "$<TARGET_BUNDLE_DIR:RxProbe>/PlayerUpdate.zip" --format=zip RxPlayer RecompileXLibrary.json)
@@ -107,6 +130,10 @@ else()
     include(CTest)
     if(BUILD_TESTING)
         find_package(Python3 REQUIRED COMPONENTS Interpreter)
+        add_executable(conversion_journal_tests "${CMAKE_CURRENT_SOURCE_DIR}/../convert/ConversionJournal.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../convert/tests/ConversionJournalTests.cpp")
+        target_compile_features(conversion_journal_tests PRIVATE cxx_std_20)
+        add_test(NAME conversion_journal COMMAND conversion_journal_tests)
         add_test(NAME probe_signature COMMAND Python3::Interpreter
             "${CMAKE_CURRENT_SOURCE_DIR}/test_probe.py" $<TARGET_FILE:probe_host>)
         add_executable(ipa_archive_tests IpaArchiveTests.cpp)
@@ -117,6 +144,7 @@ else()
         add_test(NAME ipa_archive_malformed COMMAND Python3::Interpreter
             "${CMAKE_CURRENT_SOURCE_DIR}/test_ipa_archive.py" $<TARGET_FILE:ipa_archive_host>)
         add_executable(game_package_host GamePackageHost.cpp)
+        target_sources(game_package_host PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../convert/LinkedGameRecovery.cpp")
         target_link_libraries(game_package_host PRIVATE probe_image)
         add_test(NAME game_package COMMAND Python3::Interpreter
             "${CMAKE_CURRENT_SOURCE_DIR}/test_game_package.py" $<TARGET_FILE:game_package_host>)

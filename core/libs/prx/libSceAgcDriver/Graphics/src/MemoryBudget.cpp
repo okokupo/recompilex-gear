@@ -9,6 +9,7 @@
 #ifdef __APPLE__
 #include <TargetConditionals.h>
 #if TARGET_OS_IPHONE
+#include <mach/mach.h>
 #include <os/proc.h>
 #endif
 #endif
@@ -60,6 +61,18 @@ namespace {
 constexpr std::uint64_t NoOverride = std::numeric_limits<std::uint64_t>::max();
 std::atomic<std::uint64_t> processMemoryLeftForTest{NoOverride};
 
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+std::uint64_t deviceMemoryLeft() {
+    constexpr std::uint64_t SystemReserve = 512ull << 20u;
+    static const auto host = mach_host_self();
+    vm_statistics64_data_t pages{};
+    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+    if (host_statistics64(host, HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&pages), &count) != KERN_SUCCESS) return NoOverride;
+    const auto free = (std::uint64_t{pages.free_count} + pages.external_page_count) * vm_kernel_page_size;
+    return free > SystemReserve ? free - SystemReserve : 1;
+}
+#endif
+
 }
 
 void OverrideProcessMemoryLeftForTest(std::optional<std::uint64_t> left) {
@@ -69,7 +82,7 @@ void OverrideProcessMemoryLeftForTest(std::optional<std::uint64_t> left) {
 std::optional<std::uint64_t> ProcessMemoryLeft() {
     if (const auto left = processMemoryLeftForTest.load(std::memory_order_relaxed); left != NoOverride) return left;
 #if defined(__APPLE__) && TARGET_OS_IPHONE
-    if (const std::uint64_t left = os_proc_available_memory(); left != 0) return left;
+    if (const std::uint64_t left = os_proc_available_memory(); left != 0) return std::min(left, deviceMemoryLeft());
 #endif
     return std::nullopt;
 }
@@ -118,6 +131,29 @@ VkPhysicalDeviceMemoryBudgetPropertiesEXT ReadMemoryBudget(PFN_vkGetPhysicalDevi
     CapDeviceLocalBudget(memory, reported, cap);
     LimitBudgetToProcess(memory, reported, ProcessMemoryLeft());
     return reported;
+}
+
+std::optional<GpuWorkingSet> ReadGpuWorkingSet(PFN_vkGetPhysicalDeviceMemoryProperties2 query, VkPhysicalDevice physical, const VkPhysicalDeviceMemoryProperties& memory) {
+    static const std::optional<std::uint64_t> forced = []() -> std::optional<std::uint64_t> {
+        const char* text = std::getenv("APS5_GPU_WORKING_SET_MIB");
+        if (text == nullptr || *text == '\0') return std::nullopt;
+        const auto limit = ParseDeviceLocalBudgetCap(text);
+        if (!limit.invalid) return limit.bytes;
+        std::fprintf(stderr, "[gpu] APS5_GPU_WORKING_SET_MIB=%s is not a whole number of MiB; the reported limit is used\n", text);
+        return std::nullopt;
+    }();
+    if (query == nullptr || physical == VK_NULL_HANDLE || (forced ? *forced == 0 : !ProcessMemoryLimited())) return std::nullopt;
+    std::optional<std::uint32_t> largest;
+    for (std::uint32_t heap = 0; heap < std::min<std::uint32_t>(memory.memoryHeapCount, VK_MAX_MEMORY_HEAPS); ++heap) {
+        if ((memory.memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0 && (!largest || memory.memoryHeaps[heap].size > memory.memoryHeaps[*largest].size)) largest = heap;
+    }
+    if (!largest) return std::nullopt;
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT reported{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+    VkPhysicalDeviceMemoryProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, &reported};
+    query(physical, &properties);
+    const GpuWorkingSet set{reported.heapUsage[*largest], forced.value_or(reported.heapBudget[*largest])};
+    if (set.limit == 0) return std::nullopt;
+    return set;
 }
 
 }

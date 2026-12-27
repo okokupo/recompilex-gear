@@ -185,19 +185,29 @@ void CarryChains() {
     }
     Check(translation.report.unsupportedInstructions == 0, "a carry-chain add or a locked bit test still emits a stop stub: " + UnsupportedList(translation.report));
     Check(Count(source, "rx::Unimplemented(") == 0, "a stop stub remains in the translated functions");
-    Check(Count(source, "flags.cf = (rx_sum >> 32) != 0;") == 2, "adcx r32 writes CF from the carry out of bit 31");
-    Check(Count(source, "flags.cf = (rx_sum >> 64) != 0;") == 1, "adcx r64 writes CF from the carry out of bit 63");
-    Check(Count(source, "flags.of = ((((rx_sum >> 32) ^ (rx_sum >> 31)) & 1) != (((rx_a ^ rx_b) >> 31) & 1));") == 1, "adox r32 writes OF from the carries around bit 31");
-    Check(Count(source, "flags.of = ((((rx_sum >> 64) ^ (rx_sum >> 63)) & 1) != (((rx_a ^ rx_b) >> 63) & 1));") == 1, "adox r64 writes OF from the carries around bit 63");
+    // The unsigned carry out, not signed overflow, feeds both ADX chains.
+    Check(Count(source, "const std::uint32_t total = static_cast<std::uint32_t>(sum + (flags.cf ? 1 : 0)); flags.cf = sum < left || total < sum;") == 2,
+        "adcx r32 writes CF from the carry out of bit 31");
+    Check(Count(source, "const std::uint64_t total = static_cast<std::uint64_t>(sum + (flags.cf ? 1 : 0)); flags.cf = sum < left || total < sum;") == 1,
+        "adcx r64 writes CF from the carry out of bit 63");
+    Check(Count(source, "const std::uint32_t total = static_cast<std::uint32_t>(sum + (flags.of ? 1 : 0)); flags.of = sum < left || total < sum;") == 1,
+        "adox r32 writes OF from the carry out of bit 31");
+    Check(Count(source, "const std::uint64_t total = static_cast<std::uint64_t>(sum + (flags.of ? 1 : 0)); flags.of = sum < left || total < sum;") == 1,
+        "adox r64 writes OF from the carry out of bit 63");
     Check(Count(source, "+ (flags.cf ? 1 : 0)") == 3 && Count(source, "+ (flags.of ? 1 : 0)") == 2, "adcx adds CF, adox adds OF");
     Check(Count(source, "flags.cf = ") == 2 + 3 + 2 && Count(source, "flags.of = ") == 2 + 2 && Count(source, "flags.zf = ") == 2 && Count(source, "flags.sf = ") == 2 &&
           Count(source, "flags.pf = ") == 2 && Count(source, "flags.af = ") == 2,
         "adcx and adox leave every other flag alone");
-    Check(Count(source, "ea + static_cast<std::uint64_t>(rx_bit / 64) * 8, static_cast<std::uint64_t>(std::uint64_t{1} << ((rx_bit % 64 + 64) % 64)));") == 1,
-        "lock bts qword ptr [rdi], rcx addresses the word that holds bit rcx");
-    Check(Count(source, "ea + static_cast<std::uint64_t>(rx_bit / 32) * 4, static_cast<std::uint32_t>(std::uint32_t{1} << ((rx_bit % 32 + 32) % 32)));") == 1,
-        "lock bts dword ptr [rdi + 8], esi addresses the word that holds bit esi");
-    Check(Count(source, "static_cast<std::int64_t>(static_cast<std::int32_t>(static_cast<std::uint32_t>(static_cast<std::uint32_t>(r6))))") == 1, "a 32-bit bit offset is sign-extended");
+    Check(Count(source, "const std::int64_t bit = static_cast<std::int64_t>(static_cast<std::uint64_t>(r1)); "
+                        "const std::uint64_t at = ea + static_cast<std::uint64_t>((bit >> 6) * 8); "
+                        "const std::uint64_t mask = static_cast<std::uint64_t>(std::uint64_t{1} << (bit & 63));") == 1 &&
+          Count(source, "const std::uint64_t old = rx::AtomicFetch<std::uint64_t, rx::AtomicOp::Or>(at, mask); flags.cf = (old & mask) != 0;") == 1,
+        "lock bts addresses the word with signed bit offset rcx, setting CF from the old bit");
+    Check(Count(source, "const std::int64_t bit = static_cast<std::int32_t>(static_cast<std::uint32_t>(static_cast<std::uint32_t>(r6))); "
+                        "const std::uint64_t at = ea + static_cast<std::uint64_t>((bit >> 5) * 4); "
+                        "const std::uint32_t mask = static_cast<std::uint32_t>(std::uint32_t{1} << (bit & 31));") == 1 &&
+          Count(source, "const std::uint32_t old = rx::AtomicFetch<std::uint32_t, rx::AtomicOp::Or>(at, mask); flags.cf = (old & mask) != 0;") == 1,
+        "lock bts addresses the word with signed bit offset esi, setting CF from the old bit");
     std::printf("  carry chains: adcx x3, adox x2 translated, other flags untouched; lock bts with register offsets x2\n");
 }
 

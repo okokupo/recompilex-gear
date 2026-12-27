@@ -1,6 +1,410 @@
 # The static recompiler (rx)
 
-`rx` turns x86-64 machine code into C++ that any C++ compiler can build for ARM64. It runs on the build machine before the game is installed; nothing is translated on the phone, so the iPhone needs no JIT. The code is in `core/recompiler`.
+`rx` turns x86-64 machine code into C++ that any C++ compiler can build for ARM64. The same C++ translator is used by the desktop/Linux reference and, through `tools/ios/convert/Convert.*`, inside RxProbe on iPhone; nothing is JIT-compiled while a game runs. The code is in `core/recompiler`.
+
+## PRAGMATA startup blocker: a function hidden by a guessed extent
+
+The December 23 physical run stopped at source `0x580c7fd` with target
+`0x400010`, both relative to the module base. The relinker places a title at
+`0x400000`, so the target is 16 bytes into the title's first code page. The
+reported entry `0x580c7d0` is the title's own `_start`, not the relinker's
+launcher stub. In Dreaming Sarah and Mortal Kombat, the same `_start` code
+makes a direct `call 0x400010` at the same offset, `0x2d`; the target is the C
+runtime function that runs the static constructors. The registers agree:
+`rax` is 0 from the exit-handler registration just before, and `rdi` still
+holds that handler. The address and the transfer were right, and the function
+had no translation.
+
+That function has no unwind entry, so `DiscoverFunctions` can only find it from
+that call. A found target without an unwind entry was given everything up to
+the next known function, and any other target inside that range was dropped as
+covered. A call to the image base does this: a linker resolves a call to an
+absent weak function to address 0, which relinking turns into `0x400000`, and
+the invented function at `0x400000` covers `0x400010`. Redirecting one call in
+a copy of Dreaming Sarah to `0x400000` loses `0x400010` in the same way, and
+the `rx_entries` test stops the old translator with the same message. An unwind
+entry left at the image base for a discarded function would have the same
+effect; PRAGMATA's file has not been inspected to tell which one it has.
+
+`DiscoverEntries` recovers them after discovery, without changing the function
+list. It collects direct call and jump targets that are not in the table, and
+code addresses from relative relocations and RIP-relative `lea` outside every
+unwind range, follows each to the end of its own control flow, and repeats
+until it finds no more. `TranslateEntriesToDirectory` writes them to
+`Entries<NNNN>.cpp`, each with its own lookup registered through
+`RegisterGuestModule`, so `rx::Dispatch` finds them through `HostLookup` in the
+runtime that titles already ship with. `Module.hpp`, `Module.cpp` and every
+`Part<NNNN>.cpp` stay byte-identical, so the object cache keeps every object;
+adding the functions to the table instead would change `Module.hpp`, which is
+part of every object's cache key.
+
+Dreaming Sarah had one hidden entry too: the exit handler that `_start`
+registers, which only a `lea` names.
+
+## Address limit on iPhone
+
+A console application may map memory up to `0xfc00000000`. Translated code uses
+guest addresses as host addresses, and an iPhone process ends near
+`0x7fc7d68000`, so memory a game places just below that limit cannot exist there.
+PRAGMATA does this: it takes the limit, subtracts 64 GiB and maps its pool from
+the result upwards.
+
+`TranslationTarget::applicationAreaEnd` gives the translation another limit. When
+it differs from the console's, a 64-bit `mov` of exactly `0xfc00000000` into a
+register loads it instead. No other constant changes. `rx` takes it as
+`--application-area-end`, and the iPhone converters pass `0x8400000000`. The log
+line `console address limit ... moved to ... in N instructions` lists where.
+
+`0x8400000000` puts a 64 GiB pool at `0x7400000000`. The guest arena on the phone
+ran from `0x7047d68000` to `0x7807d68000`, so ordinary allocations keep about 15
+GiB below the pool, and the pool can use about 16 GiB. The value itself is above
+the end of the host's space; only its use as a limit is meant to work. Both
+limits have the same number of digits, so source sizes and the split into parts
+stay, and only objects that contain the constant are compiled again.
+
+## Memory plan for one title
+
+PRAGMATA (PPSA02530) hard-codes four graphics areas, 133 GiB in total, at addresses
+iOS never lets an app map. They have to move and shrink, and no general rule finds
+them: their values also serve as bit flags elsewhere in the code. A memory plan
+lists the instructions instead. It is an exception to the rule against
+title-specific changes, allowed by the repository's owner for this title on
+December 24, 2026. A new plan needs the same decision.
+
+A plan is a text file named after the title ID. The first line is `title` and the
+title ID; every other line has an instruction's address in the relinked file, the
+value it loads and the new value. Only 64-bit constant loads can be listed.
+
+| Area | Console | iPhone |
+| --- | --- | --- |
+| 0 | `0x2000000000`, 112 GiB | `0x7400000000`, 31 GiB |
+| 1 | `0x1d00000000`, 12 GiB less 64 KiB | `0x7200000000`, 4 GiB less 64 KiB |
+| 2 | `0x1b00000000`, 8 GiB | `0x7100000000`, 4 GiB |
+| 3 | `0x1ac0000000`, 1 GiB | `0x70c0000000`, 1 GiB |
+
+The game reserves far more of area 0 than it maps: two blocks of 4 GiB that it fills
+from the start, and textures with only some of their levels. With 12 GiB it ran out
+while 1.45 GiB were mapped. The plan also moves the main pool, whose address follows
+from the application area's end, from `0x7400000000` to `0x7300000000`, 4 GiB. Areas
+1 and 2 may turn out too small: 29 MiB of area 1 were touched so far, and nothing of
+areas 2 and 3. Ordinary allocations keep 1.9 GiB below area 3 and used 0.8 GiB. Each
+area keeps the low 32 bits of its address. Nothing reserves the areas, so an ordinary
+allocation larger than the space below them could land in one.
+
+The plan needs a `libc.prx` that leaves the host at most 16 GiB of address space
+(`HostShareLimit` in `GuestArenaLayout.hpp`). With an older one the arena ends at
+`0x7807d70000`, and a mapping above that stops the game.
+
+- The plan is used only when every listed instruction loads the listed value.
+  Otherwise the log says so and the game is converted without it, as for another
+  version of the game.
+- The conversion fails if a listed instruction was not translated, so a plan is
+  never applied in part.
+- A new value has at most as many digits as the old one and is padded with zeros.
+  Source sizes and the split into parts stay, the cache key is unchanged, and only
+  the objects with a changed constant are compiled again.
+
+`tools/ios/convert/memory-plans` holds the plans; the RxProbe build copies them into
+the app. A file with the same name in the `MemoryPlans` folder of the app's Documents
+comes first, so a plan can be changed without a new build. `convert_game.py` uses the
+repository's plans, and `rx` takes one as `--memory-plan`.
+
+## Large executable translation and current limits
+
+The user reports a PRAGMATA `eboot.bin` of about 220 MB. An earlier physical
+translation run completed a 224,287,088-byte relinked ELF: 328,655 functions
+and 32,036,061 instructions in 56.6 seconds, generating 5,902,707,992 bytes of
+C++ (about 26.3 times the relinked file size). The largest generated function
+was 56,690,713 bytes and the largest source unit 67,108,432 bytes. That
+attempt then stopped during compilation after 12 of 93 jobs. This is historical
+and was superseded by later reports that native compilation and linking
+completed. It is not evidence of the final successful conversion's full
+source-size inventory.
+
+The initial completed compilation report recorded 839 jobs over 84,258.5
+seconds and 1,298,573,720 bytes of compiled objects, then linking in 1.2
+seconds before an earlier package-size bound rejected the output. A later
+recovery report recorded 838 verified cached objects, one expected assembly
+miss, zero uncached C++ bytes, and a 21.1-second compilation stage. A separate
+intermediate attempt force-closed while preserving linked output; a focused
+correction resolved that observed failure in a later physical run. The
+December 23 report confirms conversion, linking, packaging, automatic
+LiveContainer installation, game-library loading and reaching the guest entry
+point. Startup then stopped at an unresolved branch target. No graphics or
+gameplay acceptance is established. These timings span different attempts and
+must not be combined into one benchmark.
+
+The existing 5,902,707,992-byte source measurement remains associated with its
+earlier run. A distinct later user report also gives 6,091,219,363 generated
+source bytes, but its detailed conversion report is not available here; do not
+substitute or combine the two counts. The December 23 runtime blocker is an
+untranslated guest branch target after entry-point execution. The player log
+also reports 16 duplicate SDL Objective-C class warnings from the AGC and
+AudioOut PRXs, but their relation to the branch is unknown. The exact cause of
+the earlier preserve-output force close also remains unconfirmed. The
+reported PLT replacement messages do not justify title-specific changes.
+
+The large-file path now avoids two unnecessary allocations before translation.
+`ElfImage::Load` maps the ELF file read-only and serves file-backed load
+segments on demand, instead of copying the complete file and allocating a
+zero-filled array spanning every virtual gap. `ReadJumpImports` scans dynamic
+tags, symbol names and relocation records with bounded file reads, without
+constructing a second full `GuestImageLayout` before translation. Function
+discovery uses compact sorted address vectors and batch merges.
+
+The directory-emission API first translates functions to a counting stream to
+measure each function's generated source size. A second pass re-decodes each
+function and writes directly to disk-backed `Part*.cpp` files. It therefore
+does not retain every generated function string and every output-part buffer
+at once. The in-memory `TranslateSplit` API remains for existing callers, but
+the integrated iOS conversion calls `TranslateSplitToDirectory`. The second
+pass checks that function, instruction, unsupported-instruction and trap
+counts match the first pass. The iOS source target is now 8 MiB. Part weights
+also include 128 bytes per decoded instruction and 256 bytes per label, capped
+per function at the target. These are deterministic estimates and never split
+a guest function. For at least 4,096 functions, each part includes only runtime
+headers and hidden declarations at direct-call sites. This avoids
+duplicating a 328,655-function `Module.hpp` in every compiler input. Fixed
+`--parts` translation retains its existing output behavior.
+
+Compiler policy marks parts as exceptional at 8 MiB source, 2 MiB largest
+function, 49,152 instructions or 8,192 labels. Exceptional parts and image
+assembly run alone. First admission is serialized. After any successful first
+job, including an exclusive large-unit warm-up, current available process memory below 5 GiB permits one worker,
+5–7 GiB permits two, and at least 7 GiB permits up to the requested count,
+capped at three. These initial thresholds are not measured iPhone limits.
+Units with at least 8 MiB source, an 8 MiB function, 65,536 instructions or
+16,384 labels use `-O0` and non-inlined arithmetic helpers. Other parts retain
+`-O1`. The source-size criterion also covers a large generated dispatch table
+whose complexity is not function metadata.
+The compile arguments enter object-cache identity, so alternate objects cannot
+be mistaken for existing `-O1` cache entries.
+
+The cache now exposes one deterministic object-key encoder with tests for
+source, compiler and flag changes, and ignores the work-directory prefix.
+Verified cached objects are hard-linked into the active work tree where
+possible. After an iOS object and digest sidecar verify, its generated C++ is
+removed. Failed jobs retain source. A free-space check estimates each pending
+object at twice its source size and keeps a 1 GiB reserve before admission or
+link. It is an input-size heuristic, not an output-size or process-memory
+guarantee.
+
+`core/recompiler/tests/CompilerScalability.py` creates synthetic x86-64 code
+and measures compiler wall time, child peak RSS, object bytes and native
+execution of an independent arithmetic check. A 460,646-byte, 3,278-instruction
+branch fixture at `-O0` used 1.009 s, 172,589,056 compiler-child peak RSS bytes, a 795,328-byte
+object and 19.9 ms native execution. `-O1` used 0.703 s, 95,014,912 peak RSS bytes, a
+15,016-byte object and 1.21 ms. Compact `-O0` used 0.193 s, 86,659,072 peak RSS bytes,
+a 121,096-byte object and 22.9 ms. A dense 65,542-instruction function at
+9,207,710 source bytes used 454,590,464 compiler-child peak RSS bytes and 14.0 s at `-O1`, or
+443,916,288 bytes and 5.29 s with compact `-O0`. Its object grew from 262,704
+to 2,094,184 bytes. These host Clang 19 results motivate limiting compact mode
+to exceptional parts. They are not iPhone or pinned LLVM 18 measurements. A
+separate 58,009,399-byte generated single function (412,878 instructions)
+compiled for ARM64 with compact `-O0` in 37.987 s at compiler-child peak
+RSS 2,300,387,328 bytes and emitted a 13,555,176-byte object. It gives one
+large-function data point, not a PRAGMATA function estimate.
+Clang time-trace data is collected by the optional benchmark and reports
+frontend, optimizer and codegen aggregates. The embedded Clang API exposes no
+reliable pass-by-pass callback, so conversion diagnostics record observable
+boundaries and explicitly leave internal phase duration unavailable.
+
+On one deterministic 320-function, 131,840-instruction workload compiled for
+ARM64, 4, 8 and 16 MiB source targets used respectively 170,856,448,
+243,539,968 and 410,513,408 compiler-child peak RSS bytes, with 19.8, 16.6 and 17.5 s
+compile time. This supports the initial 8 MiB target for this fixture. It is
+not a universal optimum. A 4,096-function cross-part test confirmed repeatable
+output and native guest stack/return-address behavior at `-O1` and compact
+`-O0`.
+
+The portable compiler harness can be run on a Mac after the native `rx`
+executable is built. A quick cross-part/ARM64-object check is:
+
+```sh
+python3 core/recompiler/tests/CompilerScalability.py \
+  --rx "$HOME/RecompileX-Builds/host-<revision>/recompiler/rx" \
+  --cxx "$(xcrun --find clang++)" --kib 8 --functions 1 \
+  --budgets 8 --configs O1 --cross-unit --arm64-object
+```
+
+Use the full `--dense` matrix only when the Mac has adequate temporary storage;
+it deliberately generates large source and object workloads. The current
+workspace quick run used a one-function/3,278-instruction synthetic fixture,
+460,646 generated bytes, 0.426 seconds compile time and 94,502,912 bytes of
+compiler-child peak RSS at `-O1`; the ARM64 object was 13,680 bytes. The
+cross-unit guest stack/return-address and deterministic-output checks passed.
+This host Clang 19/Linux measurement is not a prediction for AppleClang or
+embedded LLVM 18 on iPhone.
+
+Measured on this Linux workspace with GCC 14.2 and an equivalent deterministic
+synthetic 16 MiB ELF, 64 KiB executable segment, 512 functions, 63,486 decoded
+instructions and 8 output parts, the previous translator sampled 74,788,864
+bytes maximum RSS in 0.135 s. The mapped/streamed revision sampled 3,293,184
+bytes in 0.072 s. Both generated 971,310 bytes with byte-identical file
+inventories and hashes. RSS was sampled every 5 ms from `/proc`; it is a
+sampled peak, not a kernel-reported peak. A separate fixture with a 220 MiB
+payload setting produced a 230,863,232-byte ELF (about 220.17 MiB) with a 1 MiB
+executable segment and 4,096 small functions; it translated 1,032,190
+instructions into 14,009,110 source bytes in 1.287 s at 5,414,912 sampled
+peak RSS bytes. A 64 KiB-code/512-function matrix used payload settings of 16,
+32, 64, 128, 220 and 256 MiB, giving ELF files from 16,799,616 to
+268,457,856 bytes. Each translated 63,486 instructions into 971,310 source
+bytes in 0.072–0.092 s at 3,252,224–3,391,488 sampled peak RSS bytes. These
+host fixtures
+contain no game data and do not establish physical iPhone scalability or
+PRAGMATA compatibility.
+
+The dense executable tests now cover synthetic executable segments of 1, 4,
+16, 32, 64, 128 and 220 MiB. The 32 MiB case used a 67,813,760-byte ELF, 16,384
+functions and 33,488,894 instructions; it emitted 408,407,846 source bytes in
+22.148 seconds with 41,414,656 sampled peak RSS bytes. The 64 MiB case used a
+135,627,136-byte ELF, 32,768 functions and 66,977,790 instructions; it emitted
+816,697,878 source bytes in 43.847 seconds with 79,343,616 sampled peak RSS
+bytes. The 128 MiB case used a 271,253,888-byte ELF, 65,536 functions and
+133,955,582 instructions; it emitted 1,633,277,942 source bytes in 87.185
+seconds with 153,358,336 sampled peak RSS bytes. The 220 MiB case used a
+466,217,344-byte ELF, 112,640 functions and 230,236,158 instructions; it
+emitted 2,807,112,630 source bytes in 157.304 seconds with 270,786,560 sampled
+peak RSS bytes. The 32/64/128 MiB cases had a largest 25,454,897-byte unit;
+the 220 MiB case's largest unit was 21,878,801 bytes. All dense cases reported
+zero unsupported instructions and traps. The 1/4/16 MiB results are listed in
+[Development status](DEVELOPMENT_STATUS.md#preview-4-physical-milestone-and-current-objectives).
+These synthetic instructions are mostly NOPs with calls/branches/indirect
+jumps; they are not representative title code. The measurements include
+translation-time source output generation but not subsequent Clang/LLD work or
+compiled objects. The separate 220 MiB-file test held only 1 MiB of executable
+bytes and remains a large-file mapping test, not dense code.
+
+A second 4 MiB executable fixture varied function sizes, with a largest
+113,452-byte generated function, cross-function direct calls, conditional
+branches, indirect calls and indirect jumps. It translated 4,176,486
+instructions into 65,930,364 source bytes in 3.109 seconds, sampled 8,024,064
+RSS bytes, and repeated output was byte-identical. The 220 MiB dense fixture
+was separately streamed through guest-image generation: its 466,217,344-byte
+ELF had a 461,508,608-byte virtual span and wrote 461,370,616 output bytes in
+0.535 seconds at 3,063,808 sampled RSS bytes on the latest repeated Linux run.
+A repeated image inventory was
+byte-identical. The materialized-reference object comparison remains on the
+bounded dense relocation fixture; the 220 MiB image test does not assemble its
+large result.
+
+The per-function decoder now retains only an instruction count and direct
+branch label candidates. It re-decodes mapped bytes for analysis and source
+emission, checks that direct branch labels land on instruction boundaries, and
+streams indirect-dispatch cases instead of retaining an address per
+instruction. On a deterministic 64 KiB single-function fixture (65,530
+instructions), the retained-`Decoded` baseline sampled 77,877,248 RSS bytes in
+0.205 seconds. The latest counter/redecode run sampled 2,916,352 bytes in
+0.113 seconds; both generated 4,523,453 source bytes. The earlier direct
+baseline/current hash inventory comparison was byte-identical. The process RSS sampler polls `/proc` every 10 ms and can miss
+short peaks. Branch-label candidates, function-discovery and relocation
+metadata still grow with their respective counts. Large indirect jump tables
+can also generate very large source. A generated source unit is never split
+through a guest function because doing so could change control flow.
+
+At the 220 MiB synthetic scale, generated source was 12.17 times the
+executable-segment size; sampled translation RSS was 1.17 times that segment
+size, or 1.18 sampled bytes per translated instruction. These ratios describe
+this deterministic fixture and host only. The fixture contains a large number
+of NOPs plus direct calls and a small set of branch/indirect-dispatch patterns;
+it is not a proxy for the user's executable. The stress harness now uses a
+separate 64 KiB ELF for stale-output cleanup checks, so requesting a large
+workload does not translate that same large file two extra times.
+
+The iOS image path now calls `WriteGuestImageFromFile`, not the materialized
+`ReadGuestImage`/`WriteGuestImage` pair. It parses the ELF metadata and
+relocations, then reads file-backed PT_LOAD ranges in 1 MiB chunks, overlays
+segments in program-header order, emits virtual gaps/BSS as `.zero`, and writes
+relocation words, TLS, process-parameter and entry metadata in their original
+order. It no longer allocates the entire low-to-high virtual image just to
+write assembly and binary pieces. The materialized API remains for reference
+callers and differential tests. Original fixtures cover dense backing, a large
+sparse virtual gap, BSS/TLS, relocation data across the 1 MiB boundary, a
+truncated load range, an unterminated dynamic table and undersized program
+headers. Assembled streamed and materialized object files are byte-identical
+for the bounded dense fixture, and streamed source inventories are deterministic.
+The CMake differential target declares the actual `Image.s` and `Image.cpp`
+outputs; the prior target named a nonexistent `Image.bin`. Tests verify every
+emitted `.incbin` sidecar, and the host harness selects Mach-O assembly on
+Apple hosts. This workspace lacks CMake and an Apple toolchain, so the
+generated CMake graph and Darwin assembler path remain unexecuted here.
+
+RxProbe journals preserve identity/configuration, rotating recent progress,
+stage transitions, the latest checkpoint and resources, and a separate atomic
+terminal state. Progress, checkpoints, resource samples and UI updates are
+throttled; the independent records remain bounded, no-follow, descriptor-based
+and recoverable after launch. Host tests exercise rotation/saturation, terminal
+states, malformed markers, orphaned interrupted-write temporaries, symlink
+rejection and concurrent writers. This does not make an OS termination
+catchable or guarantee a write after storage failure. `task_vm_info` reads now
+check the returned structure count before reporting physical-footprint fields.
+The Objective-C++ and Apple API changes have not been built in this Linux
+workspace.
+
+### Native compiler admission, diagnostics and cache state
+
+`CompileAll` remains in-process Clang/assembler work and keeps the pinned LLVM
+version. It records cache miss source/object names and sizes, admission, job
+start/finish, duration, output size and success. The pinned API exposes no
+pass-by-pass callback. Observable boundaries include entering the Clang
+frontend/IR invocation, registering the optimizer pipeline callback and
+successful release of the compiler instance. These events do not measure
+individual optimizer or machine-code pass durations. A 15-second sampler
+records active job IDs and their latest boundary. RxProbe attaches current
+process footprint, kernel lifetime physical-footprint peak, reported available
+memory and free storage when those measurements succeed.
+Stage and per-job start events are persisted immediately through the bounded
+conversion journal.
+
+Workers are admitted dynamically. The requested count is capped at three.
+The first unit runs alone, and parallel admission starts after a successful
+ordinary unit. A source or function at the stated large-unit thresholds,
+high instruction/label count, and image assembly run alone. For other units,
+available memory below 5 GiB permits one worker, 5–7 GiB two, and at least
+7 GiB up to the requested count. This is an initial heuristic without iPhone
+calibration. Host tests without a memory callback exercise the policy with
+synthetic values. The free-space estimate counts twice pending source bytes
+plus a 1 GiB reserve for large workloads. It cannot predict LLVM allocator
+behavior, object compression, cache output or linker demand.
+
+New object-cache entries use a temporary ARM64 `MH_OBJECT` and a SHA-256
+sidecar. A hit requires a non-symlink regular object, a valid bounded Mach-O
+header/load-command area and a matching digest. The cache key continues to
+bind generated source, compiler version, arguments, headers and image inputs.
+Interrupted publication or a missing/changed sidecar is a miss. Older
+digest-less `.o` objects are preserved but are not reused; this can cause a
+one-time recompile. Automatic pruning remains absent so one title's conversion
+does not delete unrelated cache data. Objects are still retained through the
+complete link. LLVM header copies, large-object Clang RSS, object storage and
+LLD memory have not been measured here because this workspace has no CMake or
+pinned LLVM checkout.
+
+On a Linux host, the deterministic 4 MiB executable-segment fixture with 4,096
+varied functions and direct/conditional/indirect control flow produced
+4,176,486 translated instructions and 65,930,364 source bytes: fixed 8-way
+partitioning had an 8,228,380-byte largest unit in 2.913 s at 8,146,944
+sampled RSS bytes; the 64 KiB target used 1,145 complete-function units, a
+185,105-byte largest unit, 3.119 s and 8,015,872 sampled RSS bytes. A repeated
+target run was byte-identical (3.221 s/8,302,592 sampled RSS bytes). Source
+increased by 53,439 bytes from per-unit scaffolding. A 16 MiB executable
+segment/4,096 varied functions translated 16,759,398 instructions into
+259,027,161 source bytes. Fixed 8-way partitioning produced a 32,444,676-byte
+largest unit in 11.663 s at 20,787,200 sampled RSS bytes. Targeted output used
+3,193 complete-function units with a 452,703-byte largest unit in 12.456 s at
+20,660,224 sampled RSS bytes; the repeated output inventory was byte-identical.
+The largest unit fell about 71.7-fold; source grew by 149,695 bytes and this
+run took 0.793 s longer. A separate one-function 64 KiB executable fixture
+still produced one indivisible 4,522,388-byte unit (65,530 instructions).
+The stripped synthetic unwind fixture found 256/256 functions. These are
+translator-only host results, not Clang/LLD or phone results. RSS polling was
+at 100 ms and can miss brief peaks. No function is split at a text boundary.
+
+The next physical test requires the full `rxprobe-toolchain-ipa` application.
+Rerun local PRAGMATA conversion, confirm translation again, and capture
+compiler job-start/checkpoint/resource records through any interruption.
+Compiler success, linking, package creation, LiveContainer import, launch and
+gameplay remain separate acceptance gates. No build or physical retest was
+started by this work.
 
 ## How it works
 
@@ -8,12 +412,12 @@
 x86-64 image ──► decode (Zydis) ──► one C++ function per guest function ──► clang for arm64 ──► part of the iOS app
 ```
 
-1. **Find the functions.** `rx` reads them from the ELF symbol table. A shipped PS5 executable has none, so when there is no symbol table `rx` reads the function table that `PT_GNU_EH_FRAME` points to (`.eh_frame_hdr` and the FDE of each entry) and names each function `sub_<address>`. It then adds every target of a direct call or jump that lies in executable memory outside the known functions, up to the next known function, and repeats until it finds no more; a target whose first instruction is a RIP-relative indirect `jmp` is an import stub and is left to the PLT handling. Dreaming Sarah's code that runs its initializer arrays has no unwind entry and is found this way. A SELF taken from a title is first unwrapped with `tools/unwrap_self.py`, which only accepts decrypted containers.
+1. **Find the functions.** `rx` reads them from the ELF symbol table. A shipped PS5 executable has none, so when there is no symbol table `rx` reads the function table that `PT_GNU_EH_FRAME` points to (`.eh_frame_hdr` and the FDE of each entry) and names each function `sub_<address>`. It then adds every target of a direct call or jump that lies in executable memory outside the known functions, up to the next known function, and repeats until it finds no more; a target whose first instruction is a RIP-relative indirect `jmp` is an import stub and is left to the PLT handling. Dreaming Sarah's code that runs its initializer arrays has no unwind entry and is found this way. Targets and code pointers this step leaves out are recovered separately, as described above. A SELF taken from a title is first unwrapped with `tools/unwrap_self.py`, which only accepts decrypted containers.
 2. **Decode** every instruction with [Zydis](https://github.com/zyantific/zydis) (`3rdparty/zydis`, v4.1.1).
 3. **Emit C++.** Each guest function becomes `static void F_<address>(rx::GuestContext* ctx)`. Each instruction becomes a few lines of C++ that do exactly what the instruction does.
-4. **Compile** the C++ with clang `-O2`. The optimizer does most of the work that makes the result fast.
+4. **Compile** the C++ with Clang. The current in-process iOS target uses `-O1`; this change does not alter compiler optimization or claim runtime-performance effects.
 
-`rx <input> -o <file.cpp>` writes one file. For a title, `rx <input> --output-dir <directory> --parts <count>` writes `Module.hpp` with every function's declaration, `Module.cpp` with `rx_module_base`, the lookup table and the registration, and `Part0000.cpp` onwards with the functions in address order, balanced by size so the parts compile in parallel. The functions have hidden visibility, so they link across the parts without being exported; a guest module is one library.
+`rx <input> -o <file.cpp>` writes one file. For a title, `rx <input> --output-dir <directory> --parts <count>` writes fixed-count `Part*.cpp` files. Adding `--target-part-bytes <bytes>` selects deterministic whole-function-aware source units near that target; the iOS converter uses 64 MiB by default. `Module.hpp` declares each function and `Module.cpp` writes `rx_module_base`, the lookup table and registration. Functions have hidden visibility, so they link across parts without being exported; a guest module is one library.
 
 ### Compiling without system headers
 

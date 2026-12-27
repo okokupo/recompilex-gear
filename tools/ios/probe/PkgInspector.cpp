@@ -1,4 +1,5 @@
 #include "PkgInspector.hpp"
+#include "SandboxPath.hpp"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -72,6 +73,7 @@ constexpr std::uint64_t CntHeaderBytes = 0x5a0;
 constexpr std::uint64_t FihHeaderBytes = 0x10000;
 constexpr std::uint64_t CntEntryBytes = 0x20;
 constexpr std::uint32_t CntNameEntryId = 0x0200;
+constexpr std::uint32_t CntMetasEntryId = 0x0100;
 constexpr std::uint32_t MaxEntryCount = 65536;
 constexpr std::uint64_t MaxMetadataBytes = 64ull << 20;
 constexpr std::uint32_t MaxExtractChunkBytes = 4u << 20;
@@ -99,7 +101,8 @@ std::string HexValue(std::uint64_t value) {
 
 std::string ContainerRecordClass(std::uint32_t id) {
     if (id == 0x0200) return "CNT entry-name table (record ID 0x0200)";
-    if (id == 0x0001 || id == 0x0010 || id == 0x0020 || id == 0x0080 || id == 0x0100 || id == 0x040a)
+    if (id == CntMetasEntryId) return "CNT metadata-table descriptor (record ID 0x0100)";
+    if (id == 0x0001 || id == 0x0010 || id == 0x0020 || id == 0x0080 || id == 0x040a)
         return "recognized CNT system-record ID " + HexValue(id) + " (record-specific semantics unverified)";
     return "CNT record with unverified structural semantics";
 }
@@ -447,6 +450,7 @@ std::uint64_t ParseContainer(PackageSource& input, std::uint64_t fileBytes, std:
     result.contentId = FixedAscii(header.data() + 0x40, 0x30);
     result.titleId = TitleIdFromContentId(result.contentId);
     if (result.contentId.empty() || result.titleId.empty()) throw std::runtime_error("metadata content ID is missing or malformed");
+    result.publicHeaderMetadataReadable = true;
     result.contentClass = ClassFor(result.contentType, result.contentFlags);
     std::uint64_t containerEnd = 0;
     if (!Add(cntOffset, CntHeaderBytes, containerEnd)) throw std::runtime_error("metadata container header range overflows");
@@ -493,6 +497,7 @@ std::uint64_t ParseContainer(PackageSource& input, std::uint64_t fileBytes, std:
     };
     std::vector<EntryRange> ranges;
     result.entries.reserve(count);
+    bool metadataTableDescriptorSeen = false;
     for (std::uint32_t index = 0; index < count; ++index) {
         const auto& record = records[index];
         PackageEntry entry;
@@ -543,6 +548,14 @@ std::uint64_t ParseContainer(PackageSource& input, std::uint64_t fileBytes, std:
         std::uint64_t end = 0;
         if (!Add(cntOffset, entry.offset, absolute) || !Add(absolute, stored, end))
             throw std::runtime_error(fail("CNT-relative entry range overflows checked 64-bit addition"));
+        if (entry.id == CntMetasEntryId) {
+            if (metadataTableDescriptorSeen)
+                throw std::runtime_error(fail("duplicate CNT metadata-table descriptor is invalid"));
+            metadataTableDescriptorSeen = true;
+            if (entry.encrypted || entry.offset != tableOffset || entry.size != tableBytes)
+                throw std::runtime_error(fail("CNT metadata-table descriptor must be unprotected and reference the complete entry table at the header-declared offset"));
+            entry.structural = true;
+        }
         if (end > fileBytes)
             throw IncompleteInput(fail("computed entry range extends beyond the selected package file"));
         containerEnd = std::max(containerEnd, end);
@@ -551,13 +564,14 @@ std::uint64_t ParseContainer(PackageSource& input, std::uint64_t fileBytes, std:
         std::uint64_t headerEnd = 0;
         if (!Add(cntOffset, CntHeaderBytes, headerEnd) || (entry.size && absolute < headerEnd))
             throw std::runtime_error(fail("non-empty entry range overlaps the fixed CNT header"));
-        if (entry.size && (absolute < tableEnd && end > tableStart))
-            throw IndeterminateContainerSemantics(fail("entry data range intersects the CNT entry table; record-specific structural overlap semantics are not established"));
-        if (entry.size) ranges.push_back(EntryRange{absolute, end, index, stored});
+        if (entry.size && (absolute < tableEnd && end > tableStart) && !entry.structural)
+            throw IndeterminateContainerSemantics(fail("non-structural CNT entry data range intersects the CNT entry table"));
+        if (entry.size && !entry.structural) ranges.push_back(EntryRange{absolute, end, index, stored});
         if (nameOffset != 0 && nameOffset > metadataLimit)
             throw std::runtime_error(fail("entry name offset exceeds the configured metadata limit"));
         result.entries.push_back(std::move(entry));
         result.parsedEntryCount = static_cast<std::uint32_t>(result.entries.size());
+        if (result.entries.back().encrypted && !result.entries.back().structural) ++result.parsedProtectedEntryCount;
     }
     std::sort(ranges.begin(), ranges.end(), [](const EntryRange& left, const EntryRange& right) {
         return left.start < right.start;
@@ -604,7 +618,7 @@ std::uint64_t ParseContainer(PackageSource& input, std::uint64_t fileBytes, std:
         std::vector<std::uint8_t> namesBytes(static_cast<std::size_t>(names->size));
         ReadAt(input, cntOffset + names->offset, namesBytes.data(), namesBytes.size(), limits.cancelled);
         for (auto& entry : result.entries) {
-            if (entry.id == CntNameEntryId) continue;
+            if (entry.id == CntNameEntryId || entry.structural) continue;
             const auto& record = records[static_cast<std::size_t>(&entry - result.entries.data())];
             const std::uint32_t nameOffset = Be32(record.data() + 4);
             if (nameOffset == 0) continue;
@@ -614,12 +628,13 @@ std::uint64_t ParseContainer(PackageSource& input, std::uint64_t fileBytes, std:
             entry.name.assign(namesBytes.begin() + nameOffset, end);
         }
     }
+    result.entryTableValidated = true;
     if (result.format == PackageFormat::Unknown) result.format = PackageFormat::Ps5MetadataContainer;
     if (result.version.empty()) {
         for (const auto& entry : result.entries) {
             const auto slash = entry.name.find_last_of('/');
             const std::string base = slash == std::string::npos ? entry.name : entry.name.substr(slash + 1);
-            if (base != "param.json" || entry.encrypted || entry.size > metadataLimit) continue;
+            if (entry.structural || base != "param.json" || entry.encrypted || entry.size > metadataLimit) continue;
             std::vector<std::uint8_t> bytes(static_cast<std::size_t>(entry.size));
             ReadAt(input, cntOffset + entry.offset, bytes.data(), bytes.size(), limits.cancelled);
             const std::string json(bytes.begin(), bytes.end());
@@ -628,12 +643,13 @@ std::uint64_t ParseContainer(PackageSource& input, std::uint64_t fileBytes, std:
             break;
         }
     }
-    const bool protectedEntries = std::any_of(result.entries.begin(), result.entries.end(), [](const PackageEntry& entry) { return entry.encrypted; });
+    const bool protectedEntries = result.parsedProtectedEntryCount != 0;
     result.metadata = protectedEntries ? AccessState::Protected : AccessState::Accessible;
     if (result.format == PackageFormat::Ps5MetadataContainer) {
         result.payload = AccessState::NotPresent;
         result.state = result.metadata;
-        result.diagnostic = "metadata-only container; no game payload is present";
+        result.diagnostic = "metadata-only container; no game payload is present; CNT entry table validated; public header metadata is readable; " +
+            std::to_string(result.parsedProtectedEntryCount) + (result.parsedProtectedEntryCount == 1 ? " parsed entry is marked protected" : " parsed entries are marked protected");
     }
     return containerEnd;
 }
@@ -948,9 +964,11 @@ Inspection InspectOpened(PackageSource& source, const InspectLimits& limits) {
         result.format = lih ? PackageFormat::Ps5Patch : PackageFormat::Ps5Finalized;
         result.payload = AccessState::Unsupported;
         result.state = result.metadata == AccessState::Protected ? AccessState::Protected : AccessState::Accessible;
-        result.diagnostic = result.signatureMode == 0x80
-            ? "public metadata is readable; signed header mode 0x80 does not prove PFS encryption; PFS layout is unsupported and no payload was extracted"
-            : "public metadata is readable; PFS payload layout is unsupported and no payload was extracted";
+        result.diagnostic = "public header metadata is readable; CNT entry table validated; " +
+            std::to_string(result.parsedProtectedEntryCount) + (result.parsedProtectedEntryCount == 1 ? " parsed entry is marked protected; " : " parsed entries are marked protected; ") +
+            (result.signatureMode == 0x80
+                ? "signed header mode 0x80 does not prove PFS encryption; PFS layout is unsupported and no payload was extracted"
+                : "PFS payload layout is unsupported and no payload was extracted");
         return result;
     } catch (const CancelledInput& exception) {
         result.state = result.metadata = AccessState::Cancelled;
@@ -981,6 +999,8 @@ struct PinnedDirectory {
     std::uint64_t device = 0;
     std::uint64_t inode = 0;
     std::string outputName;
+    bool trustedAliasResolved = false;
+    bool applicationAnchor = false;
 };
 
 PinnedDirectory OpenOutputParent(const std::filesystem::path& output) {
@@ -994,45 +1014,165 @@ PinnedDirectory OpenOutputParent(const std::filesystem::path& output) {
     auto safeParent = absoluteParent;
     const auto relativeParent = absoluteParent.relative_path();
     ScopedDescriptor current(::open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
-    if (current.Get() < 0) throw std::runtime_error("cannot open the filesystem root for safe output traversal");
+    if (current.Get() < 0) {
+        const int openError = errno;
+        throw std::runtime_error(Internal::FormatOutputTraversalDiagnostic(
+            "cannot open filesystem root for output traversal", 0, "/", openError, false));
+    }
+    bool trustedAliasResolved = false;
 #if defined(__APPLE__)
     const auto first = relativeParent.begin();
     if (first != relativeParent.end() && (*first == "var" || *first == "tmp")) {
         const std::string alias = first->string();
-        std::array<char, 64> target{};
+        std::array<char, 256> target{};
         const auto bytes = ::readlinkat(current.Get(), alias.c_str(), target.data(), target.size());
-        const std::string expected = "private/" + alias;
-        if (bytes >= 0 && static_cast<std::size_t>(bytes) == expected.size() &&
-            std::string(target.data(), static_cast<std::size_t>(bytes)) == expected) {
-            safeParent = std::filesystem::path("/private") / alias;
-            for (auto component = std::next(first); component != relativeParent.end(); ++component) safeParent /= *component;
+        if (bytes >= 0 && static_cast<std::size_t>(bytes) < target.size()) {
+            const auto resolution = Internal::ResolveTrustedSystemAliasPath(
+                absoluteParent, std::string_view(target.data(), static_cast<std::size_t>(bytes)));
+            safeParent = resolution.path;
+            trustedAliasResolved = resolution.trustedAliasResolved;
         }
     }
 #endif
+    std::size_t componentIndex = 0;
     for (const auto& part : safeParent.relative_path()) {
         if (part.empty() || part == ".") continue;
         const std::string component = part.string();
         ScopedDescriptor next(::openat(current.Get(), component.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
-        if (next.Get() < 0) throw std::runtime_error("extraction output parent contains a missing, non-directory or symlinked ancestor");
+        if (next.Get() < 0) {
+            const int openError = errno;
+            bool symbolicLink = openError == ELOOP;
+            if (openError == ENOTDIR) {
+                struct stat linkStatus {};
+                symbolicLink = ::fstatat(current.Get(), component.c_str(), &linkStatus, AT_SYMLINK_NOFOLLOW) == 0 &&
+                    S_ISLNK(linkStatus.st_mode);
+            }
+            throw std::runtime_error(Internal::FormatOutputTraversalDiagnostic(
+                "extraction output parent traversal failed", componentIndex, component, openError,
+                trustedAliasResolved, symbolicLink));
+        }
         current = std::move(next);
+        ++componentIndex;
     }
     struct stat status {};
-    if (::fstat(current.Get(), &status) != 0 || !S_ISDIR(status.st_mode))
-        throw std::runtime_error("extraction output parent is not an accessible directory");
+    if (::fstat(current.Get(), &status) != 0) {
+        const int statError = errno;
+        throw std::runtime_error(Internal::FormatOutputTraversalDiagnostic(
+            "cannot inspect extraction output parent", componentIndex, "<parent>", statError, trustedAliasResolved));
+    }
+    if (!S_ISDIR(status.st_mode))
+        throw std::runtime_error("extraction output parent is not a directory; trusted sandbox alias resolved=" +
+                                 std::string(trustedAliasResolved ? "yes" : "no"));
     PinnedDirectory result{ScopedDescriptor(current.Release()), safeParent, static_cast<std::uint64_t>(status.st_dev),
-                           static_cast<std::uint64_t>(status.st_ino), output.filename().string()};
+                           static_cast<std::uint64_t>(status.st_ino), output.filename().string(), trustedAliasResolved, false};
     return result;
 }
 
+PinnedDirectory OpenOutputParentDescriptor(int descriptor, const std::filesystem::path& identityPath,
+                                           const std::string& outputName) {
+    if (descriptor < 0 || identityPath.empty() || !identityPath.is_absolute() || outputName.empty() || outputName == "." ||
+        outputName == ".." || outputName.find('/') != std::string::npos || outputName.find('\0') != std::string::npos)
+        throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+            "anchor establishment", "invalid application-managed output root or child name", "<trusted root>", EINVAL, false));
+    const int duplicate = ::dup(descriptor);
+    if (duplicate < 0) {
+        const int error = errno;
+        throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+            "anchor establishment", "duplicate application-managed directory descriptor", "<trusted root>", error, false));
+    }
+    ScopedDescriptor parent(duplicate);
+    if (::fcntl(parent.Get(), F_SETFD, FD_CLOEXEC) != 0) {
+        const int error = errno;
+        throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+            "anchor establishment", "mark application-managed directory descriptor close-on-exec", "<trusted root>", error, false));
+    }
+    struct stat descriptorStatus {};
+    if (::fstat(parent.Get(), &descriptorStatus) != 0) {
+        const int error = errno;
+        throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+            "anchor establishment", "inspect application-managed directory descriptor", "<trusted root>", error, false));
+    }
+    if (!S_ISDIR(descriptorStatus.st_mode))
+        throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+            "anchor establishment", "application-managed descriptor is not a directory", "<trusted root>", ENOTDIR, false));
+    ScopedDescriptor named(::open(identityPath.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    if (named.Get() < 0) {
+        const int error = errno;
+        throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+            "anchor establishment", "open OS-provided application directory directly", "<trusted root>", error, false));
+    }
+    struct stat namedStatus {};
+    if (::fstat(named.Get(), &namedStatus) != 0) {
+        const int error = errno;
+        throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+            "anchor establishment", "inspect directly opened application directory", "<trusted root>", error, false));
+    }
+    if (!S_ISDIR(namedStatus.st_mode) || namedStatus.st_dev != descriptorStatus.st_dev ||
+        namedStatus.st_ino != descriptorStatus.st_ino)
+        throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+            "anchor establishment", "application directory descriptor identity does not match its OS-provided path", "<trusted root>",
+            ESTALE, false));
+    return PinnedDirectory{std::move(parent), identityPath, static_cast<std::uint64_t>(descriptorStatus.st_dev),
+                           static_cast<std::uint64_t>(descriptorStatus.st_ino), outputName, false, true};
+}
+
 void VerifyOutputParent(const PinnedDirectory& parent) {
+    if (parent.applicationAnchor) {
+        struct stat opened {};
+        if (::fstat(parent.descriptor.Get(), &opened) != 0) {
+            const int error = errno;
+            throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+                "anchor revalidation", "retained application directory identity changed", "<trusted root>", error, true));
+        }
+        if (!S_ISDIR(opened.st_mode) || static_cast<std::uint64_t>(opened.st_dev) != parent.device ||
+            static_cast<std::uint64_t>(opened.st_ino) != parent.inode)
+            throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+                "anchor revalidation", "retained application directory identity changed", "<trusted root>", ESTALE, true));
+        ScopedDescriptor named(::open(parent.path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+        if (named.Get() < 0) {
+            const int error = errno;
+            throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+                "anchor revalidation", "reopen OS-provided application directory directly", "<trusted root>", error, true));
+        }
+        struct stat current {};
+        if (::fstat(named.Get(), &current) != 0) {
+            const int error = errno;
+            throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+                "anchor revalidation", "inspect reopened OS-provided application directory", "<trusted root>", error, true));
+        }
+        if (!S_ISDIR(current.st_mode) || current.st_dev != opened.st_dev || current.st_ino != opened.st_ino) {
+            throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+                "anchor revalidation", "OS-provided application directory no longer names the retained directory",
+                "<trusted root>", ESTALE, true));
+        }
+        return;
+    }
     ScopedDescriptor current(::open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
-    if (current.Get() < 0) throw std::runtime_error("cannot re-open the filesystem root for output validation");
+    if (current.Get() < 0) {
+        const int openError = errno;
+        throw std::runtime_error(Internal::FormatOutputTraversalDiagnostic(
+            "cannot re-open filesystem root for output validation", 0, "/", openError,
+            parent.trustedAliasResolved));
+    }
+    std::size_t componentIndex = 0;
     for (const auto& part : parent.path.relative_path()) {
         if (part.empty() || part == ".") continue;
         const std::string component = part.string();
         ScopedDescriptor next(::openat(current.Get(), component.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
-        if (next.Get() < 0) throw std::runtime_error("extraction output parent changed or gained a symlinked ancestor");
+        if (next.Get() < 0) {
+            const int openError = errno;
+            bool symbolicLink = openError == ELOOP;
+            if (openError == ENOTDIR) {
+                struct stat linkStatus {};
+                symbolicLink = ::fstatat(current.Get(), component.c_str(), &linkStatus, AT_SYMLINK_NOFOLLOW) == 0 &&
+                    S_ISLNK(linkStatus.st_mode);
+            }
+            throw std::runtime_error(Internal::FormatOutputTraversalDiagnostic(
+                "extraction output parent revalidation failed", componentIndex, component, openError,
+                parent.trustedAliasResolved, symbolicLink));
+        }
         current = std::move(next);
+        ++componentIndex;
     }
     struct stat opened {};
     struct stat named {};
@@ -1044,7 +1184,11 @@ void VerifyOutputParent(const PinnedDirectory& parent) {
 
 std::uint64_t AvailableBytes(int descriptor) {
     struct statvfs status {};
-    if (::fstatvfs(descriptor, &status) != 0) throw std::runtime_error("cannot estimate free storage for extraction");
+    if (::fstatvfs(descriptor, &status) != 0) {
+        const int error = errno;
+        throw std::runtime_error("cannot estimate free storage for extraction (errno " + std::to_string(error) + ": " +
+                                 std::strerror(error) + ")");
+    }
     const auto blocks = static_cast<std::uint64_t>(status.f_bavail);
     const auto blockSize = static_cast<std::uint64_t>(status.f_frsize);
     if (blockSize && blocks > std::numeric_limits<std::uint64_t>::max() / blockSize)
@@ -1100,26 +1244,51 @@ void ValidateOutputPaths(const std::vector<const PackageEntry*>& entries) {
     }
 }
 
-void RemoveTreeAt(int parentDescriptor, const char* name) noexcept {
-    ScopedDescriptor directory(::openat(parentDescriptor, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
-    if (directory.Get() >= 0) {
-        DIR* listing = ::fdopendir(::dup(directory.Get()));
-        if (listing) {
-            while (dirent* item = ::readdir(listing)) {
-                if (std::strcmp(item->d_name, ".") == 0 || std::strcmp(item->d_name, "..") == 0) continue;
-                RemoveTreeAt(directory.Get(), item->d_name);
-            }
-            ::closedir(listing);
-        }
-        ::unlinkat(parentDescriptor, name, AT_REMOVEDIR);
-    } else {
-        ::unlinkat(parentDescriptor, name, 0);
-    }
-}
-
 struct DirectoryCloser {
     void operator()(DIR* directory) const noexcept { if (directory) static_cast<void>(::closedir(directory)); }
 };
+
+DIR* OpenDirectoryStream(int descriptor) noexcept {
+    const int duplicate = ::dup(descriptor);
+    if (duplicate < 0) return nullptr;
+    DIR* listing = ::fdopendir(duplicate);
+    if (!listing) static_cast<void>(::close(duplicate));
+    return listing;
+}
+
+bool RemoveTreeAt(int parentDescriptor, const char* name) noexcept {
+    struct stat original {};
+    if (::fstatat(parentDescriptor, name, &original, AT_SYMLINK_NOFOLLOW) != 0) return false;
+    if (S_ISDIR(original.st_mode)) {
+        ScopedDescriptor directory(::openat(parentDescriptor, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+        struct stat opened {};
+        if (directory.Get() < 0 || ::fstat(directory.Get(), &opened) != 0 || opened.st_dev != original.st_dev ||
+            opened.st_ino != original.st_ino) return false;
+        DIR* rawListing = OpenDirectoryStream(directory.Get());
+        if (!rawListing) return false;
+        std::unique_ptr<DIR, DirectoryCloser> listing(rawListing);
+        bool success = true;
+        for (;;) {
+            errno = 0;
+            dirent* item = ::readdir(listing.get());
+            if (!item) {
+                if (errno != 0) success = false;
+                break;
+            }
+            if (std::strcmp(item->d_name, ".") == 0 || std::strcmp(item->d_name, "..") == 0) continue;
+            if (!RemoveTreeAt(directory.Get(), item->d_name)) success = false;
+        }
+        listing.reset();
+        struct stat current {};
+        if (!success || ::fstatat(parentDescriptor, name, &current, AT_SYMLINK_NOFOLLOW) != 0 ||
+            !S_ISDIR(current.st_mode) || current.st_dev != opened.st_dev || current.st_ino != opened.st_ino) return false;
+        return ::unlinkat(parentDescriptor, name, AT_REMOVEDIR) == 0;
+    }
+    struct stat current {};
+    if (::fstatat(parentDescriptor, name, &current, AT_SYMLINK_NOFOLLOW) != 0 || current.st_dev != original.st_dev ||
+        current.st_ino != original.st_ino || S_ISDIR(current.st_mode)) return false;
+    return ::unlinkat(parentDescriptor, name, 0) == 0;
+}
 
 void RemoveStageAt(int parentDescriptor, const char* name, std::uint64_t expectedDevice,
                    std::uint64_t expectedInode) noexcept {
@@ -1128,12 +1297,12 @@ void RemoveStageAt(int parentDescriptor, const char* name, std::uint64_t expecte
     struct stat opened {};
     if (::fstat(directory.Get(), &opened) != 0 || static_cast<std::uint64_t>(opened.st_dev) != expectedDevice ||
         static_cast<std::uint64_t>(opened.st_ino) != expectedInode) return;
-    DIR* rawListing = ::fdopendir(::dup(directory.Get()));
+    DIR* rawListing = OpenDirectoryStream(directory.Get());
     if (rawListing) {
         std::unique_ptr<DIR, DirectoryCloser> listing(rawListing);
         while (dirent* item = ::readdir(listing.get())) {
             if (std::strcmp(item->d_name, ".") == 0 || std::strcmp(item->d_name, "..") == 0) continue;
-            RemoveTreeAt(directory.Get(), item->d_name);
+            static_cast<void>(RemoveTreeAt(directory.Get(), item->d_name));
         }
     }
     struct stat named {};
@@ -1142,33 +1311,64 @@ void RemoveStageAt(int parentDescriptor, const char* name, std::uint64_t expecte
         static_cast<void>(::unlinkat(parentDescriptor, name, AT_REMOVEDIR));
 }
 
-void SyncDirectoryTree(int descriptor, const std::atomic_bool* cancelled) {
+void SyncDirectoryTree(int descriptor, const std::atomic_bool* cancelled, bool applicationAnchor) {
     CheckCancelled(cancelled);
-    DIR* rawListing = ::fdopendir(::dup(descriptor));
-    if (!rawListing) throw std::runtime_error("cannot enumerate extraction directories before publication");
+    DIR* rawListing = OpenDirectoryStream(descriptor);
+    if (!rawListing) {
+        const int error = errno;
+        if (applicationAnchor)
+            throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+                "directory synchronization", "enumerate staging directory", "<staging directory>", error, true));
+        throw std::runtime_error("cannot enumerate extraction directories before publication: " + std::string(std::strerror(error)));
+    }
     std::unique_ptr<DIR, DirectoryCloser> listing(rawListing);
     for (;;) {
         CheckCancelled(cancelled);
         errno = 0;
         dirent* item = ::readdir(listing.get());
         if (!item) {
-            if (errno) throw std::runtime_error("cannot finish enumerating extraction directories before publication");
+            if (errno) {
+                const int error = errno;
+                if (applicationAnchor)
+                    throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+                        "directory synchronization", "finish enumerating staging directory", "<staging directory>", error, true));
+                throw std::runtime_error("cannot finish enumerating extraction directories before publication: " + std::string(std::strerror(error)));
+            }
             break;
         }
         if (std::strcmp(item->d_name, ".") == 0 || std::strcmp(item->d_name, "..") == 0) continue;
         struct stat named {};
-        if (::fstatat(descriptor, item->d_name, &named, AT_SYMLINK_NOFOLLOW) != 0)
-            throw std::runtime_error("cannot inspect an extraction entry before publication");
+        if (::fstatat(descriptor, item->d_name, &named, AT_SYMLINK_NOFOLLOW) != 0) {
+            const int error = errno;
+            if (applicationAnchor)
+                throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+                    "directory synchronization", "inspect staging entry without following symlinks", item->d_name, error, true));
+            throw std::runtime_error("cannot inspect an extraction entry before publication: " + std::string(std::strerror(error)));
+        }
         if (S_ISDIR(named.st_mode)) {
             ScopedDescriptor child(::openat(descriptor, item->d_name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
             struct stat opened {};
-            if (child.Get() < 0 || ::fstat(child.Get(), &opened) != 0 || opened.st_dev != named.st_dev || opened.st_ino != named.st_ino)
+            if (child.Get() < 0) {
+                const int error = errno;
+                if (applicationAnchor)
+                    throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+                        "directory synchronization", "open staging subdirectory without following symlinks", item->d_name, error, true));
+                throw std::runtime_error("cannot open extraction subdirectory: " + std::string(std::strerror(error)));
+            }
+            if (::fstat(child.Get(), &opened) != 0 || opened.st_dev != named.st_dev || opened.st_ino != named.st_ino)
                 throw std::runtime_error("extraction directory changed before publication");
-            SyncDirectoryTree(child.Get(), cancelled);
+            SyncDirectoryTree(child.Get(), cancelled, applicationAnchor);
         } else if (S_ISREG(named.st_mode)) {
             ScopedDescriptor file(::openat(descriptor, item->d_name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
             struct stat opened {};
-            if (file.Get() < 0 || ::fstat(file.Get(), &opened) != 0 || !S_ISREG(opened.st_mode) ||
+            if (file.Get() < 0) {
+                const int error = errno;
+                if (applicationAnchor)
+                    throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+                        "directory synchronization", "open staging file without following symlinks", item->d_name, error, true));
+                throw std::runtime_error("cannot open extraction file: " + std::string(std::strerror(error)));
+            }
+            if (::fstat(file.Get(), &opened) != 0 || !S_ISREG(opened.st_mode) ||
                 opened.st_dev != named.st_dev || opened.st_ino != named.st_ino)
                 throw std::runtime_error("extraction file changed before publication");
         } else {
@@ -1176,18 +1376,42 @@ void SyncDirectoryTree(int descriptor, const std::atomic_bool* cancelled) {
         }
     }
     CheckCancelled(cancelled);
-    if (::fsync(descriptor) != 0) throw std::runtime_error("cannot flush extraction directory entries: " + std::string(std::strerror(errno)));
+    if (::fsync(descriptor) != 0) {
+        const int error = errno;
+        if (applicationAnchor)
+            throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+                "directory synchronization", "flush staging directory entries", "<staging directory>", error, true));
+        throw std::runtime_error("cannot flush extraction directory entries: " + std::string(std::strerror(error)));
+    }
 }
 
 void VerifyStageDirectory(int parentDescriptor, const std::string& name, int descriptor,
-                          std::uint64_t expectedDevice, std::uint64_t expectedInode) {
+                          std::uint64_t expectedDevice, std::uint64_t expectedInode, bool applicationAnchor) {
     struct stat opened {};
     struct stat named {};
-    if (::fstat(descriptor, &opened) != 0 || ::fstatat(parentDescriptor, name.c_str(), &named, AT_SYMLINK_NOFOLLOW) != 0 ||
-        !S_ISDIR(opened.st_mode) || !S_ISDIR(named.st_mode) ||
+    if (::fstat(descriptor, &opened) != 0) {
+        const int error = errno;
+        if (applicationAnchor)
+            throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+                "staging identity", "inspect retained staging directory", name, error, true));
+        throw std::runtime_error("cannot inspect retained extraction staging directory: " + std::string(std::strerror(error)));
+    }
+    if (::fstatat(parentDescriptor, name.c_str(), &named, AT_SYMLINK_NOFOLLOW) != 0) {
+        const int error = errno;
+        if (applicationAnchor)
+            throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+                "staging identity", "revalidate staging directory without following symlinks", name, error, true));
+        throw std::runtime_error("cannot revalidate extraction staging directory: " + std::string(std::strerror(error)));
+    }
+    if (!S_ISDIR(opened.st_mode) || !S_ISDIR(named.st_mode) ||
         static_cast<std::uint64_t>(opened.st_dev) != expectedDevice ||
-        static_cast<std::uint64_t>(opened.st_ino) != expectedInode || named.st_dev != opened.st_dev || named.st_ino != opened.st_ino)
+        static_cast<std::uint64_t>(opened.st_ino) != expectedInode || named.st_dev != opened.st_dev || named.st_ino != opened.st_ino) {
+        if (applicationAnchor) {
+            throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+                "staging identity", "staging directory identity changed during the transaction", name, ESTALE, true));
+        }
         throw std::runtime_error("extraction staging directory changed during the transaction");
+    }
 }
 
 bool PreliminarySelfCandidate(PackageSource& source, bool& unsupported, std::string& diagnostic) {
@@ -1268,45 +1492,84 @@ std::string CreateStage(int parentDescriptor, const std::string& outputName) {
     for (unsigned attempt = 0; attempt < 1024; ++attempt) {
         const std::string candidate = prefix + std::to_string(attempt);
         if (::mkdirat(parentDescriptor, candidate.c_str(), 0700) == 0) return candidate;
-        if (errno != EEXIST) throw std::runtime_error("cannot create a private extraction staging directory: " + std::string(std::strerror(errno)));
+        if (errno != EEXIST) {
+            const int error = errno;
+            throw std::runtime_error("cannot create a private extraction staging directory (errno " + std::to_string(error) + ": " +
+                                     std::strerror(error) + ")");
+        }
     }
     throw std::runtime_error("cannot allocate a unique extraction staging directory");
 }
 
-ScopedDescriptor CreateOutputFile(int stageDescriptor, const std::vector<std::string>& components) {
+ScopedDescriptor CreateOutputFile(int stageDescriptor, const std::vector<std::string>& components, bool applicationAnchor) {
     ScopedDescriptor directory(::dup(stageDescriptor));
-    if (directory.Get() < 0) throw std::runtime_error("cannot duplicate staging-directory handle");
+    if (directory.Get() < 0) {
+        const int error = errno;
+        if (applicationAnchor)
+            throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+                "metadata file extraction", "duplicate staging-directory descriptor", "<staging directory>", error, true));
+        throw std::runtime_error("cannot duplicate staging-directory handle: " + std::string(std::strerror(error)));
+    }
     for (std::size_t index = 0; index + 1 < components.size(); ++index) {
         const std::string& component = components[index];
-        if (::mkdirat(directory.Get(), component.c_str(), 0700) != 0 && errno != EEXIST)
-            throw std::runtime_error("cannot create a metadata output directory");
+        if (::mkdirat(directory.Get(), component.c_str(), 0700) != 0 && errno != EEXIST) {
+            const int error = errno;
+            if (applicationAnchor)
+                throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+                    "metadata file extraction", "create metadata output directory", component, error, true));
+            throw std::runtime_error("cannot create a metadata output directory: " + std::string(std::strerror(error)));
+        }
         ScopedDescriptor next(::openat(directory.Get(), component.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
-        if (next.Get() < 0) throw std::runtime_error("metadata output path contains a symlink or non-directory component");
+        if (next.Get() < 0) {
+            const int error = errno;
+            if (applicationAnchor)
+                throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+                    "metadata file extraction", "open metadata output directory without following symlinks", component, error, true));
+            throw std::runtime_error("metadata output path contains a symlink or non-directory component: " + std::string(std::strerror(error)));
+        }
         directory = std::move(next);
     }
     const std::string& filename = components.back();
     const int descriptor = ::openat(directory.Get(), filename.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
-    if (descriptor < 0) throw std::runtime_error("cannot create a new metadata output file: " + std::string(std::strerror(errno)));
+    if (descriptor < 0) {
+        const int error = errno;
+        if (applicationAnchor)
+            throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+                "metadata file extraction", "create metadata output file exclusively without following symlinks", filename, error, true));
+        throw std::runtime_error("cannot create a new metadata output file: " + std::string(std::strerror(error)));
+    }
     return ScopedDescriptor(descriptor);
 }
 
-void WriteAll(int descriptor, const std::uint8_t* bytes, std::size_t size) {
+void WriteAll(int descriptor, const std::uint8_t* bytes, std::size_t size, const std::string& filename, bool applicationAnchor) {
     std::size_t completed = 0;
     while (completed < size) {
         const auto amount = ::write(descriptor, bytes + completed, size - completed);
         if (amount < 0 && errno == EINTR) continue;
-        if (amount <= 0) throw std::runtime_error("metadata output write failed: " + std::string(std::strerror(errno)));
+        if (amount <= 0) {
+            const int error = amount < 0 ? errno : EIO;
+            if (applicationAnchor)
+                throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+                    "metadata file extraction", "write metadata output file", filename, error, true));
+            throw std::runtime_error("metadata output write failed: " + std::string(std::strerror(error)));
+        }
         completed += static_cast<std::size_t>(amount);
     }
 }
 
 void PromoteNoReplace(int parentDescriptor, const std::string& stage, const std::string& output) {
 #if defined(__APPLE__)
-    if (::renameatx_np(parentDescriptor, stage.c_str(), parentDescriptor, output.c_str(), RENAME_EXCL) != 0)
-        throw std::runtime_error("cannot publish extraction without replacing an existing destination: " + std::string(std::strerror(errno)));
+    if (::renameatx_np(parentDescriptor, stage.c_str(), parentDescriptor, output.c_str(), RENAME_EXCL) != 0) {
+        const int error = errno;
+        throw std::runtime_error("cannot publish extraction without replacing an existing destination (errno " +
+                                 std::to_string(error) + ": " + std::strerror(error) + ")");
+    }
 #elif defined(__linux__) && defined(SYS_renameat2)
-    if (::syscall(SYS_renameat2, parentDescriptor, stage.c_str(), parentDescriptor, output.c_str(), RENAME_NOREPLACE) != 0)
-        throw std::runtime_error("cannot publish extraction without replacing an existing destination: " + std::string(std::strerror(errno)));
+    if (::syscall(SYS_renameat2, parentDescriptor, stage.c_str(), parentDescriptor, output.c_str(), RENAME_NOREPLACE) != 0) {
+        const int error = errno;
+        throw std::runtime_error("cannot publish extraction without replacing an existing destination (errno " +
+                                 std::to_string(error) + ": " + std::strerror(error) + ")");
+    }
 #else
     throw std::runtime_error("this platform does not provide an atomic no-replace directory promotion operation");
 #endif
@@ -1443,8 +1706,10 @@ Inspection InspectPackage(const std::filesystem::path& path, const InspectLimits
     }
 }
 
-Extraction ExtractPlaintextMetadata(PackageSource& source, const std::filesystem::path& output,
-                                    const ExtractLimits& limits) {
+static Extraction ExtractPlaintextMetadataPinned(PackageSource& source, const std::filesystem::path& output,
+                                                 PinnedDirectory parent, const ExtractLimits& limits,
+                                                 std::string* currentStage) {
+    if (currentStage) *currentStage = "metadata inspection";
     if (limits.chunkBytes == 0 || limits.chunkBytes > MaxExtractChunkBytes)
         throw std::runtime_error("extraction chunk size must be between 1 byte and 4 MiB");
     const Inspection inspection = InspectPackage(source, {.cancelled = limits.cancelled});
@@ -1454,7 +1719,7 @@ Extraction ExtractPlaintextMetadata(PackageSource& source, const std::filesystem
     std::vector<const PackageEntry*> entries;
     std::uint64_t total = 0;
     for (const auto& entry : inspection.entries) {
-        if (entry.id == CntNameEntryId) continue;
+        if (entry.id == CntNameEntryId || entry.structural) continue;
         if (entry.name.empty()) throw std::runtime_error("metadata has an unnamed entry; refusing partial extraction");
         if (entry.encrypted) throw std::runtime_error("metadata contains protected entries; refusing partial extraction");
         if (entry.size > limits.entryBytes || total > limits.expandedBytes || entry.size > limits.expandedBytes - total)
@@ -1462,16 +1727,25 @@ Extraction ExtractPlaintextMetadata(PackageSource& source, const std::filesystem
         total += entry.size;
         entries.push_back(&entry);
     }
+    if (currentStage) *currentStage = "metadata output path validation";
     ValidateOutputPaths(entries);
-    PinnedDirectory parent = OpenOutputParent(output);
+    if (currentStage) *currentStage = "output parent identity verification";
     VerifyOutputParent(parent);
     struct stat destinationStatus {};
     if (::fstatat(parent.descriptor.Get(), parent.outputName.c_str(), &destinationStatus, AT_SYMLINK_NOFOLLOW) == 0)
         throw std::runtime_error("extraction output already exists");
-    if (errno != ENOENT) throw std::runtime_error("cannot inspect extraction output path: " + std::string(std::strerror(errno)));
+    if (errno != ENOENT) {
+        const int error = errno;
+        if (parent.applicationAnchor)
+            throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+                "destination preflight", "inspect destination without following symlinks", parent.outputName, error, true));
+        throw std::runtime_error("cannot inspect extraction output path: " + std::string(std::strerror(error)));
+    }
+    if (currentStage) *currentStage = "free storage preflight";
     const std::uint64_t available = AvailableBytes(parent.descriptor.Get());
     if (available < total || available - total < limits.freeStorageReserve)
         throw std::runtime_error("insufficient free storage for transactional metadata extraction");
+    if (currentStage) *currentStage = "staging directory creation";
     const std::string stageName = CreateStage(parent.descriptor.Get(), parent.outputName);
     bool published = false;
     bool stageIdentityAvailable = false;
@@ -1479,19 +1753,34 @@ Extraction ExtractPlaintextMetadata(PackageSource& source, const std::filesystem
     std::uint64_t stageInode = 0;
     ScopedDescriptor stage;
     try {
+        if (currentStage) *currentStage = "staging directory identity";
         stage = ScopedDescriptor(::openat(parent.descriptor.Get(), stageName.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
-        if (stage.Get() < 0) throw std::runtime_error("cannot open private extraction staging directory");
+        if (stage.Get() < 0) {
+            const int error = errno;
+            if (parent.applicationAnchor)
+                throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+                    "staging directory creation", "open private staging directory without following symlinks", stageName, error, true));
+            throw std::runtime_error("cannot open private extraction staging directory: " + std::string(std::strerror(error)));
+        }
         struct stat stageStatus {};
-        if (::fstat(stage.Get(), &stageStatus) != 0 || !S_ISDIR(stageStatus.st_mode))
-            throw std::runtime_error("cannot establish extraction staging directory identity");
+        if (::fstat(stage.Get(), &stageStatus) != 0) {
+            const int error = errno;
+            if (parent.applicationAnchor)
+                throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+                    "staging directory identity", "inspect private staging directory", stageName, error, true));
+            throw std::runtime_error("cannot inspect extraction staging directory: " + std::string(std::strerror(error)));
+        }
+        if (!S_ISDIR(stageStatus.st_mode)) throw std::runtime_error("private extraction staging entry is not a directory");
         stageDevice = static_cast<std::uint64_t>(stageStatus.st_dev);
         stageInode = static_cast<std::uint64_t>(stageStatus.st_ino);
         stageIdentityAvailable = true;
         std::vector<std::uint8_t> buffer(limits.chunkBytes);
         std::uint64_t completed = 0;
         for (const auto* entry : entries) {
+            if (currentStage) *currentStage = "metadata file extraction: " + entry->name;
             CheckCancelled(limits.cancelled);
-            auto outputFile = CreateOutputFile(stage.Get(), Components(entry->name));
+            const auto entryComponents = Components(entry->name);
+            auto outputFile = CreateOutputFile(stage.Get(), entryComponents, parent.applicationAnchor);
             std::uint64_t remaining = entry->size;
             std::uint64_t offset = 0;
             while (remaining) {
@@ -1502,32 +1791,62 @@ Extraction ExtractPlaintextMetadata(PackageSource& source, const std::filesystem
                 if (!Add(inspection.metadataOffset, entry->offset, absolute) || !Add(absolute, offset, readOffset))
                     throw std::runtime_error("metadata extraction source offset overflows");
                 ReadAt(source, readOffset, buffer.data(), amount, limits.cancelled);
-                WriteAll(outputFile.Get(), buffer.data(), amount);
+                WriteAll(outputFile.Get(), buffer.data(), amount, entryComponents.back(), parent.applicationAnchor);
                 remaining -= amount;
                 offset += amount;
                 completed += amount;
                 if (limits.progress) limits.progress(completed, total);
             }
-            if (::fsync(outputFile.Get()) != 0) throw std::runtime_error("metadata output flush failed: " + std::string(std::strerror(errno)));
+            if (::fsync(outputFile.Get()) != 0) {
+                const int error = errno;
+                if (parent.applicationAnchor)
+                    throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+                        "metadata file extraction", "flush metadata output file", entryComponents.back(), error, true));
+                throw std::runtime_error("metadata output flush failed: " + std::string(std::strerror(error)));
+            }
             const int outputDescriptor = outputFile.Release();
-            if (::close(outputDescriptor) != 0) throw std::runtime_error("metadata output close failed: " + std::string(std::strerror(errno)));
+            if (::close(outputDescriptor) != 0) {
+                const int error = errno;
+                if (parent.applicationAnchor)
+                    throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+                        "metadata file extraction", "close metadata output file", entryComponents.back(), error, true));
+                throw std::runtime_error("metadata output close failed: " + std::string(std::strerror(error)));
+            }
         }
+        if (currentStage) *currentStage = "source and output identity verification";
         CheckCancelled(limits.cancelled);
         source.VerifyUnchanged();
         VerifyOutputParent(parent);
-        VerifyStageDirectory(parent.descriptor.Get(), stageName, stage.Get(), stageDevice, stageInode);
-        SyncDirectoryTree(stage.Get(), limits.cancelled);
+        VerifyStageDirectory(parent.descriptor.Get(), stageName, stage.Get(), stageDevice, stageInode, parent.applicationAnchor);
+        if (currentStage) *currentStage = "staging directory synchronization";
+        SyncDirectoryTree(stage.Get(), limits.cancelled, parent.applicationAnchor);
         CheckCancelled(limits.cancelled);
         source.VerifyUnchanged();
         VerifyOutputParent(parent);
-        VerifyStageDirectory(parent.descriptor.Get(), stageName, stage.Get(), stageDevice, stageInode);
+        VerifyStageDirectory(parent.descriptor.Get(), stageName, stage.Get(), stageDevice, stageInode, parent.applicationAnchor);
         CheckCancelled(limits.cancelled);
+        if (currentStage) *currentStage = "atomic non-overwriting publication";
         PromoteNoReplace(parent.descriptor.Get(), stageName, parent.outputName);
         published = true;
-        if (::fsync(parent.descriptor.Get()) != 0) throw std::runtime_error("extraction was published but parent-directory durability could not be confirmed");
+        if (currentStage) *currentStage = "published destination identity";
+        VerifyOutputParent(parent);
+        VerifyStageDirectory(parent.descriptor.Get(), parent.outputName, stage.Get(), stageDevice, stageInode, parent.applicationAnchor);
+        if (currentStage) *currentStage = "published directory durability";
+        if (::fsync(parent.descriptor.Get()) != 0) {
+            const int error = errno;
+            if (parent.applicationAnchor)
+                throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+                    "published directory durability", "flush extraction parent directory after publication", "<trusted root>", error, true));
+            throw std::runtime_error("extraction was published but parent-directory durability could not be confirmed (errno " +
+                                     std::to_string(error) + ": " + std::strerror(error) + ")");
+        }
+    } catch (const std::exception& error) {
+        if (published)
+            throw std::runtime_error("extraction was published but post-publication verification failed: " + std::string(error.what()));
+        if (stageIdentityAvailable) RemoveStageAt(parent.descriptor.Get(), stageName.c_str(), stageDevice, stageInode);
+        throw;
     } catch (...) {
-        if (!published && stageIdentityAvailable)
-            RemoveStageAt(parent.descriptor.Get(), stageName.c_str(), stageDevice, stageInode);
+        if (!published && stageIdentityAvailable) RemoveStageAt(parent.descriptor.Get(), stageName.c_str(), stageDevice, stageInode);
         throw;
     }
     Extraction result;
@@ -1535,15 +1854,28 @@ Extraction ExtractPlaintextMetadata(PackageSource& source, const std::filesystem
     result.files = static_cast<std::uint32_t>(entries.size());
     result.bytes = total;
     result.titleId = inspection.titleId;
-    const auto validation = ValidateGameDirectoryInternal(output, inspection.titleId);
-    result.directoryStructureValid = validation.directoryStructureValid;
-    result.executableCompatible = validation.executable == ExecutableCompatibility::Compatible;
-    result.gameInputEligible = validation.gameInputEligible;
-    result.fullConversionReady = validation.fullConversionReady;
-    result.diagnostic = "metadata extraction completed; game input eligibility is " +
-        std::string(result.gameInputEligible ? "validated" : "not established") +
-        "; full conversion readiness is not assessed by metadata extraction";
+    result.diagnostic = "metadata extraction completed; validate the published directory separately before using it as conversion input";
     return result;
+}
+
+Extraction ExtractPlaintextMetadata(PackageSource& source, const std::filesystem::path& output,
+                                    const ExtractLimits& limits) {
+    PinnedDirectory parent = OpenOutputParent(output);
+    return ExtractPlaintextMetadataPinned(source, output, std::move(parent), limits, nullptr);
+}
+
+Extraction ExtractPlaintextMetadataAt(PackageSource& source, int trustedParentDescriptor,
+                                      const std::filesystem::path& trustedParentIdentityPath,
+                                      const std::string& outputName, const ExtractLimits& limits) {
+    std::string stage = "anchor establishment";
+    try {
+        PinnedDirectory parent = OpenOutputParentDescriptor(trustedParentDescriptor, trustedParentIdentityPath, outputName);
+        const std::filesystem::path output = trustedParentIdentityPath / outputName;
+        return ExtractPlaintextMetadataPinned(source, output, std::move(parent), limits, &stage);
+    } catch (const std::exception& error) {
+        throw std::runtime_error("extraction stage " + stage + " failed; trusted application anchor established=" +
+                                 std::string(stage == "anchor establishment" ? "no" : "yes") + "; " + error.what());
+    }
 }
 
 Extraction ExtractPlaintextMetadata(const std::filesystem::path& path, const std::filesystem::path& output,

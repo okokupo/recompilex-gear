@@ -25,12 +25,14 @@
 #include <span>
 #include <tuple>
 #include <utility>
+#include <unordered_set>
 #include <vector>
 
 namespace AgcDriver::Graphics {
 
 class Buffer;
 class ResidentColor;
+struct ReportedImage;
 class CommandBatch;
 class FlushExclusion {
 public:
@@ -390,6 +392,7 @@ public:
     // any unit was: a reader of the import must sync for a publish as for a store. Only images
     // with a pending unit inside the range are stored (APS5_NO_FLUSH_PRETEST=1 lists every
     // overlapping pending image, as before).
+    static bool FlushPendingInOrder(std::uint64_t address, std::size_t bytes, const char* reason);
     static bool FlushPending(std::uint64_t address, std::size_t bytes, const StorageTexture* except = nullptr, const char* reason = "memory access", PublishScope scope = PublishScope::Whole, bool* published = nullptr, bool waited = false, VkDevice device = VK_NULL_HANDLE);
     static void FlushAllPending(const char* reason, VkDevice device = VK_NULL_HANDLE);
     static bool FlushAllPendingUntil(const char* reason, const std::function<bool()>& stop, VkDevice device = VK_NULL_HANDLE);
@@ -412,6 +415,7 @@ public:
     static std::size_t StoreDrawnLinearTouching(const char* reason, const std::function<bool(std::uint64_t, std::uint64_t)>& touches, bool all);
     static bool AnyPending();
     static void FlushDumpSelected(const char* reason);
+    static void Report(const std::unordered_set<std::uint64_t>& addresses, const std::function<bool(const ReportedImage&)>& sink);
     static bool StoreAtFlipRequested(const char* value);
     static bool StoreAtLabelRequested(const char* value);
     // See PendingSerial: a change of a surface's source outside the registry (a unit shadow
@@ -600,6 +604,17 @@ public:
         std::uint32_t width = 0;
         std::uint32_t height = 0;
         std::vector<std::pair<std::uint64_t, std::uint64_t>> bytes;
+    };
+    static const char*& NamedUse();
+    class UseScope {
+    public:
+        explicit UseScope(const char* use) : previous(NamedUse()) { if (use != nullptr) NamedUse() = use; }
+        ~UseScope() { NamedUse() = previous; }
+        UseScope(const UseScope&) = delete;
+        UseScope& operator=(const UseScope&) = delete;
+
+    private:
+        const char* previous;
     };
     static const OverwriteClaim*& ClaimedOverwrite();
     class OverwriteScope {
@@ -889,6 +904,9 @@ private:
     void takeRefreshProof(bool aliased);
     bool otherPendingOverlaps() const;
     bool otherPendingInside(std::uint64_t address, std::size_t bytes) const;
+    bool keysKeepOrder() const;
+    bool ownResultsKeepOrder() const;
+    bool importedInPlace() const;
     // Marks `count` tracked layers from `first` pending and registers the image (MarkDirty's
     // registration; APS5_EAGER_WRITEBACK=1 stores at once instead).
     void markLayersPending(std::uint32_t first, std::uint32_t count);

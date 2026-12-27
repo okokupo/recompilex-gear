@@ -1,19 +1,1359 @@
 # RecompileX development status
 
-**Phase E CNT diagnostics updated after user-reported physical PKG inspection · no Apple build or payload-access claim**
+**Current P0: resolve PRAGMATA startup compatibility after successful native conversion and installation**
 
-## Current development objectives
+## Preview 4 physical milestone and current objectives
 
-- **Current P0 — Phase E PS5 package inspection and bounded plaintext metadata extraction.** The parser recognizes FIH/LIH/CNT from bytes, checks 64-bit ranges, and reports metadata and payload independently. It does not parse PFS or claim full-game extraction. CNT offsets are interpreted relative to the CNT base; overlapping entry-table data remains rejected. Since reviewed public readers do not establish whether structural records may legally overlap that table, the affected condition is now unsupported/indeterminate, not asserted malformed. Failure output carries declared and successfully parsed counts, record index/ID/flags, CNT/table/body ranges, computed absolute range, structural classification and the failed rule. The existing metadata and title fields survive a later entry failure. `PackageSource` RAII, source identity, bounded reads, cancellation, coordinated Files access, security scope, serialization, safe transaction publication and the unchanged `7. Convert Game` route remain intact. `PkgInspector.cpp` stays in always-built `probe_image`; full-toolchain `rx_convert` and `RxPlayerUpdate` remain enabled through `RX_LLVM_IOS_PREFIX`. Five focused parser regressions were added; strict GCC conversion warnings pass, the 45-case PKG suite passes under GCC and ASan/UBSan (LeakSanitizer disabled), and the full host suite reports 247 tests: 235 passed and 12 existing skips. Physical retesting is required; no iOS compilation or full PKG extraction is claimed.
-- **Physical PKG inspection report (user-provided; date not supplied).** The iPhone opened both selected local files without copying and recognized them as PS5 finalized PKGs. The base `UP0102-PPSA02530_00-PRAGMATA00000000-A01200-V01200.pkg` was 33,905,156,566 bytes; state and metadata were reported malformed, payload unavailable, signature mode `0x00`, class base-game, Title ID `PPSA02530`, Content ID `UP0102-PPSA02530_00-PRAGMATA00000000`, version unavailable, and 4 entries reported in 0.02 s. Available process memory was 8,573,778,080 bytes before and 8,571,746,464 after; these are point readings, not peak usage. The PRAGMATA DLC (filename not supplied) was 1,124,227 bytes and had the same state, metadata, payload, signature, Title ID and elapsed time; class DLC and Content ID `UP0102-PPSA02530_00-PRGMATADLCDUPLEX`; version unavailable; 4 entries reported. Its available memory readings were 8,574,073,040 before and 8,571,631,800 after. Both emitted “metadata entry overlaps its entry table.” The prior UI counted entries accepted before failure, so the declared CNT entry count is unknown from those reports. Identical failure after four accepted entries across a roughly 30,159× size difference raises a shared parser-semantics hypothesis but does not prove either package is valid or identify the offending record. Neither package reached complete metadata, version or payload access; no extraction, conversion or PRAGMATA gameplay was tested.
-- **Format research and licensing decision.** Inspected Packwright at commit `216d0b18968a1642db8bad326b2da3666bda6455` (`PkgPackage.cs`, `Ps5PkgReader.cs`, `Ps5PkgModels.cs`, `LibraryItem.cs`, and `LICENSE`): GPL-3.0; its package reader depends on LibProsperoPkg and .NET 10, so no source or dependency was reused. Inspected LibProsperoPKG `README.md` and `LICENSE` at `748eabf1b7d17819528cabf367d8e27109d8fce3`: GPL-3.0-or-later; no source/dependency reused. Inspected pkg-viewer `README.md`, `pkgviewer.py` and MIT `LICENSE` at `a52cd3e3cb00fbfb284044112a5a2ce41217d1ca`; it reports PS5 files as view-only and its Python/Tk/Pillow runtime is not used. The independent C++ parser uses published FIH/LIH/CNT layout facts and PS4 `ContentType` facts from `maxton/LibOrbisPkg`'s `PS4PKG.bt` (GPL-3.0-family project) without copying code. RecompileX remains GPL-2.0-only and adds no runtime dependency.
+On December 23, 2026, the user reports that PRAGMATA (PPSA02530) completed
+native ARM64 conversion, linking, packaging and automatic installation on a
+foldable iPhone Duo with an A20 Pro, iOS 27.3 and LiveContainer. After signing,
+it appeared as Ready in the RecompileX library. A subsequent launch loaded the
+native game library, initialized the guest memory arena and reached the game
+entry point. Startup then stopped at an unresolved translated branch. This is
+not gameplay acceptance.
+
+**Cause found and fixed in source, host-tested; not yet built.** The failed
+transfer (module offset `0x580c7fd` to `0x400010`) is `_start`'s direct call to
+the C runtime's static-constructor runner. Dreaming Sarah and Mortal Kombat
+make the same call at the same offset in `_start`. The runner has no unwind
+entry, and function discovery dropped it because an earlier found target was
+given a guessed extent that covered it. `DiscoverEntries` now recovers direct
+transfer targets and code pointers that the function table lacks into separate
+`Entries<NNNN>.cpp` files with their own lookup. Details are in
+[the recompiler notes](RECOMPILER.md#pragmata-startup-blocker-a-function-hidden-by-a-guessed-extent).
+What covers the runner in PRAGMATA itself (a call to an absent weak function or
+a leftover unwind entry) is not established; both are handled.
+
+Evidence on Linux:
+
+- All 26 recompiler tests pass, with the new `rx_entries` and
+  `rx_entries_split` (800 runs each against the native code). The translator at
+  `5535a684` stops on `rx_entries` with the same message as PRAGMATA, 16 bytes
+  past the image-base stand-in.
+- With one call in a copy of Dreaming Sarah redirected to the image base, the
+  old translator loses `0x400010` and the new one recovers it. For the original
+  and the copy, with fixed and size-based parts, every existing translated file
+  is byte-identical and only `Entries0000.cpp` is added.
+- Complete host conversions of that copy, with PRAGMATA's `-O0` compact
+  configuration forced for every unit: the converter at `5535a684` filled an
+  empty cache with 24 objects; the new converter then reported 24 verified hits
+  and 2 misses (`Entries0000.cpp`, 8,196 bytes, and the image assembly) and
+  compiled them in 1.2 s. The old objects were unchanged, and the resulting
+  `Game.dylib` is byte-identical to one the new converter built with no cache.
+- The same runs exposed an out-of-range read in the converter's cache preflight
+  since `260428e0`: it looked up a source name for the image assembly, which
+  the source list does not hold. It crashed the host converter once and could
+  crash RxProbe before compilation. Fixed, and checked with container
+  assertions enabled.
+- `tools/ios/probe/test-host.sh` passes.
+
+No cache-key input (`rx` headers, compiler, arguments, translated files) changed
+since the physically tested converter `405ab803`. The runtime library is
+unchanged for this fix: the player base's `librx_runtime.dylib` already keeps
+several lookups. Not verified: PRAGMATA's own file, an Apple build and the
+phone.
+
+**First phone run of the fix (December 23, 2026, 21:46 PST, user screenshot).**
+The user's local build of `159b9f02` (RxProbe IPA `c2c61355…0ac4`, checked
+against its manifest) compiled only 2 of 840 units; the compile stage took
+28.6 s. It then stopped at the link inputs, because the chosen base IPA already
+held the 1,189,381,848-byte PRAGMATA library and `WriteLinkInputs` still read
+the base with the general 1 GiB member limit. It now uses the game artifact
+limit; the new link-input test fails with the same message without the change.
+No build is needed to continue: a base IPA without PRAGMATA avoids the check.
+Startup with the recovered functions was tested in the next run.
+
+**Second phone run (December 23, 2026, user logs).** With a base IPA without
+PRAGMATA the conversion completed: 839 verified cache hits, only `Image.s`
+compiled, and a 1,189,995,672-byte library. PRAGMATA passed the former
+`0x400010` stop. It mapped 0x1b1c000 bytes of direct memory at `0x7048000000`,
+started a thread and opened `/app0/natives/PS5/runtime.args`. It then stopped on
+its main thread with "fixed mapping is outside the guest address space arena".
+The arena was `0x200000000`-`0x7807d68000`; the host's space ends at
+`0x7fc7d68000`.
+
+The message has no address, so the cause is not established. The call is a fixed
+map (a fixed reserve returns `EINVAL` instead) whose range starts below the
+arena or reaches past its end. Two readings fit: a hard-coded address that an
+iPhone cannot provide, or a map over the guest's own stack, which lies outside
+the arena on Apple. They need different fixes, so none was made.
+
+**Player regression and revert.** `c6b2ea39` added a stop report and a memory log
+setting to the player. The user's build of it (RxProbe IPA of that revision,
+player `1f257e6f...55ff`) closes when opened in LiveContainer, with two different
+base IPAs and without a crash log or `player.log`. The IPA used before opens.
+This entry first named its player as `36f5f9f9...5d45`; that was wrong, see
+"Players linked with SDK 27" below. A comparison of `1f257e6f` and `36f5f9f9`
+found no difference in load commands, segment layout or
+dependencies, valid fixups, selectors and strings, and no changed launch code
+apart from the second settings row, whose machine code matches its source. The
+update step replaces only the player and its marker. The change is reverted; an
+RxProbe built from `c6b2ea39` must not be used for **7. Convert Game** or
+**8. Update RecompileX**, because both install that player.
+
+**Players linked with SDK 27 close at launch (December 24, 2026, user report).**
+The player built on the Mac mini at `59d9ef08` also closes when opened, with no
+log. The crash report of December 24, 00:24, names the player that works by its
+UUID: `70ada313...`, from the Preview 3 build, linked with SDK 26.5. Every player
+that closed was linked with SDK 27.3 (`1f257e6f`, `6db9489e`). `36f5f9f9` has the
+same SDK and there is no evidence that it ever opened.
+
+Apple requires apps linked with the iOS 27 SDK to adopt the scene life cycle, or
+they fail to launch. The player has no `UIApplicationSceneManifest`. LiveContainer
+reports the guest's own SDK version to the system libraries (Spoof SDK Version).
+RxProbe has the same SDK 27.3 stamp, does adopt scenes, and opens on the same
+phone. This fits all the evidence, but no crash report confirms it.
+
+`tools/ios/set_linked_sdk.py` now writes 26.5 into the player's build version
+command when it is packaged, both in `package-player.sh` and in RxProbe's
+`PlayerUpdate.zip`, and `verify_artifacts.py` expects that version. This keeps
+the system behaviour of the player already confirmed on the phone. The user ran
+the `59d9ef08` player with only this change (two bytes) and it opens, so the SDK
+version was the cause. Do not use
+an RxProbe built from an earlier revision for **8. Update RecompileX**: its
+player carries SDK 27.3.
+
+The report is now a separate tweak, `tools/ios/stop-report`, that works with the
+player already on the phone. Its host test reproduces the stop with stand-in
+runtime functions. The iOS library is built in the workspace with clang and lld
+18.
+
+**The refused address (December 24, 2026, user log).** The tweak works on the
+phone. PRAGMATA maps 0x140000 bytes of direct memory at the fixed address
+`0xec00000000`, with flags `0x90` (fixed, no overwrite), protection `0x3f2` and
+physical address `0xa32c0000`. Its registers hold `0xec00000000` and
+`0xfc00000000`: a 64 GiB range that ends where the console's application area
+ends. The iPhone's address space ends at `0x7fc7d68000`, so no iPhone library
+change can place that mapping. The other reading, a map over the guest's stack,
+is ruled out. Translated code uses guest addresses as host addresses, and
+translating each access would slow every game and discard every cached object.
+
+The candidate is to move such addresses while the game is converted, by one
+constant distance that keeps their order and differences, when the target host
+cannot hold them. That is only safe if the addresses come from few, recognizable
+constants. The tweak now lists the page-aligned constants from `0x8000000000` to
+`0x10000000000` in the game's code and data, by value and offset, and the free
+and used host ranges of 1 GiB or more. It prints no other game content.
+
+**The address limit (December 24, 2026, second user log).** The code scan covered
+the whole image and dropped no value. `0xfc00000000` occurs once in PRAGMATA's
+code, as a 64-bit `mov` immediate at `0x19260b6`, inside the failing call chain
+(return address `0x1926112`). `0xec00000000` does not occur in code, so the game
+most likely computes it as the limit minus 64 GiB; the data scan filled its table
+with unrelated values and cannot exclude another source. Other high constants are
+hashes and masks, so moving every page-aligned constant would be wrong.
+
+The converter now gives iPhone conversions their own application area end; see
+[the recompiler notes](RECOMPILER.md#address-limit-on-iphone). Host results:
+`rx_address_limit` and all 27 recompiler tests pass, and so do the probe host
+tests. A Dreaming Sarah copy with the constant patched in was converted with a
+cache filled by the previous converter: 24 of 26 units came from the cache, the
+one part with the constant and `Image.s` were built, and the library differs from
+the previous one in its UUID and one instruction.
+
+**Run with the moved limit (December 24, 2026, user log).** RxProbe `f224be84`
+(IPA `de98ee4d...e1a3`, embedded player `36f5f9f9...5d45`) converted PRAGMATA. The
+"fixed mapping" stop did not come back. The log ends after the game opens
+`/app0/natives/PS5/runtime.args`, with no message, and the stop report tweak was
+switched off, so the cause is unknown: a fault, an exit and the memory limit all
+look like this. The conversion log was not included, so the cache reuse is not
+confirmed. The tweak now reports all three; its host test covers an abort, a
+memory fault through another handler, faults on four threads at once, a trap and
+an exit.
+
+**Third stop, first detailed log (December 24, 2026, user log).** The moved pool
+works: the game mapped 0x140000 bytes at `0x7400000000` and then about 50 blocks
+upwards to `0x7401000000`. The log ends after `protect 0x7400e00000+0x200000`,
+less than a second after the game library was loaded, with 8,165 MB still allowed
+and no signal or exit report. So it is not the memory limit. Three causes remain: a
+fault on a thread whose stack is full, an exit through `_Exit`, which skips the
+exit handlers, or a kill from outside. In a converted Dreaming Sarah whose units
+were all built without optimization, the largest frame was 513,280 bytes, about 2
+bytes for each native instruction. The game's first thread has an 8 MiB host stack,
+so a full stack needs deep nesting or much larger functions and is not established.
+
+The tweak now logs each of these cases and gives game threads larger stacks. Its
+host tests pass, and its import lookup finds the same slots as `llvm-objdump` in the
+released `libkernel.prx` and `libc.prx`.
+
+**Third stop, version 5 log and version 6 (December 24, 2026, user log).** The
+version 5 run ends on the same line, about 10 ms after the last position sample,
+with a 72 MB first thread stack and no exception, signal or exit report. So a full
+stack is unlikely and the cause repeats. The line is logged before `mprotect` runs,
+so the stop is in that call or in the code after it. An iOS report from 00:24:12
+belongs to the earlier abort at `0xec00000000`; it shows that iOS runs the app with
+`CS_HARD` and `CS_KILL`, so a code page that does not match its signature would
+close it without a signal. That is the main suspect and is not established. The
+user found no iOS report for the third stop, but the abort at 00:34 left none
+either, so this does not exclude a kill. Version 6 checks the signature page by
+page, reads every code page before the game starts, logs exits from every library
+and samples the game without pause. Its signature check is tested against a signed,
+a changed and an unsigned library. Its phone-only code ran on Linux against
+stand-ins for the Apple functions, and has not run on a phone.
+
+**PRAGMATA's frame rate: the processor, not the GPU (December 26, 2026, from the 23:11 log).** The title screen
+still ran at 2 to 4 frames a second.
+
+- *Finding.* The GPU works for 20 to 50 ms of a frame of about 370 ms. Fewer or simpler GPU effects, such as no
+  ray tracing, would not change the frame rate now. None of the stored programs has a ray tracing instruction;
+  the earlier hits lay in data behind the end of three programs. Only part of the title's programs is stored.
+- *Finding.* One thread records nearly all draws (13,023 in ten seconds, 665 us each) and is busy for 8.7 of ten
+  seconds. 27 % of that is waiting for the GPU: about five draw targets a frame are read again from title memory
+  after a wait, and a small multisampled depth target is created and stored back once a frame.
+- *Finding.* The processor's clock falls from about 4.5 GHz to 1.5 GHz in the first minute, while two cores' worth
+  of threads run. It stays near 3 GHz when all threads together use about one core. So work on any thread costs
+  frames, also that of threads that only poll. A third of the processor time was in the system.
+- *Change.* Title memory is copied by plain instructions with a fault handler on Apple systems. Each checked copy was a
+  Mach message before.
+- *Change.* A draw target whose title memory only the GPU wrote is refreshed in the GPU's order, also when it has
+  results of its own to store or spans several imports. The CPU waits only if a write in flight is unmarked.
+  Fills, copies, key stores and shader writes now mark theirs. `[refresh-waits]` names each target that still waits.
+- *Change.* A multisampled depth target with HTILE takes over its memory and stores its samples back in the
+  GPU's order. A new test renders six frames this way without a wait, and compares every sample and every byte
+  around them. `[depth-memory]` counts both.
+- *Change.* Snapshots of shader tables inside the last found memory region are skipped at once, a thread that only
+  yields rests for 50 us after 512 yields, and a label wait polls every millisecond after 20 ms.
+- *Change.* The log has a `player: processor ms` line every ten seconds with the time of each thread. Threads of the
+  title and of the driver have names in it.
+- *Finding.* The new game did not stop. The phone was still building very large programs when the user quit: 1,339,897
+  words took 86 s, 1,272,956 words 56 s and 736,913 words 31 s. The pipeline cache was saved in between, so
+  the finished ones do not have to be built again.
+- The Apple parts were checked for syntax, and the copy routine by interpreting its machine code for 0 to 299
+  bytes. They have not run on a phone.
+
+**Waits for the GPU that nobody needed (December 26, 2026, from the same two logs).** The frame rate is now
+the first priority.
+
+- *Finding.* In ten seconds on the title screen all threads together waited 4.1 seconds for the GPU before they read
+  or wrote title memory. In all 225 reads the bytes were the same after the wait. 3.5 of these seconds
+  belong to one dispatch that runs twice a frame. The new-game log shows the same.
+- *Finding.* That program only updates a 64-bit image with a maximum. Metal has no such operation, so the
+  recompiler takes a lock for each texel in a table of the driver, which it reaches through an address. The driver
+  saw stores through an address and assumed that the program may write anywhere in title memory. So label
+  waits, captures, and reads and writes of the title's own threads all waited for it.
+- *Change.* The scan for stores through addresses recognises the address of the lock table: both words from its
+  specialization constants, and an index that cannot leave the table. Every other store still counts.
+- *Tested.* Of 155 stored title programs translated as on the phone, some of them twice, the answer changes only
+  for this one. The scan's new tests, the 64-bit image tests with locks and the 62 driver tests in three
+  modes give the expected results. The gain on the phone is not measured.
+
+**Settings, and the first start of a new game (December 26, 2026, 21:45 and 22:05, user logs of player
+`74f4fb16132`).** Both runs passed the place of the GPU hang and reached the title screen. None of the new
+messages about missing memory appeared, so the logs do not show whether the fix was needed this time. The title
+does not declare PRT apertures.
+
+- *Finding, new game.* The run did not crash. The title met a compute program of 1,339,897 SPIR-V words, and the
+  phone was building its pipeline when the user quit about 20 seconds later. Programs of 480,000 words
+  took 22 to 25 seconds, programs of 250,000 words 8. By that trend this one needs about two minutes. Nothing on the
+  screen said so.
+- *Finding.* The program just before it in the log falls back to two lanes per invocation, because a barrier sits in control
+  flow that one lane decides. That doubles the code. It is most likely the same program; its code is not in the log.
+- *Finding, speed.* The title screen runs at about 2.4 frames a second. The GPU works 90 to 120 ms of each frame and
+  idles for about 260. The thread that reads the title's commands is the slowest part. In ten seconds
+  it waited 2.6 for the GPU mutex, to ask before every indirect draw whether a CPU store into its arguments
+  is pending, and 2.3 for the draw thread before dispatches.
+- *Finding.* `vkQueueSubmit` took 1.5 ms on average, 2.2 of ten seconds, all under the GPU mutex. MoltenVK encodes the
+  whole command buffer inside that call. A comparison of captured snapshots with memory, which only
+  reports, took 7 % of the draw thread, and waits for upload buffers another 7 %.
+- *Finding, Moon.* The surface that stores which triangle covers a pixel is in order, and so is the depth. The
+  target that should hold the normals is noise exactly where the Moon is. So the likely place of the fault is the
+  material pixel shaders or what they read, and not shadows or the barycentrics of mesh draws. This is not
+  certain: the title uses the memory of these targets again later in the frame, and the report reads them
+  at its end. The report left these shaders out, because two others took its space.
+- *Change.* MoltenVK now encodes on a thread of its own (`APS5_ASYNC_SUBMITS`). The question about pending stores
+  is answered from a list with its own lock. The comparison of snapshots is off on Apple devices
+  (`APS5_SNAPSHOT_CHECK`). Submitted work may hold a quarter of the free memory in upload buffers instead of an eighth.
+- *Change.* The player turns on the draw pipeline that the project recommends (`APS5_DRAW_PIPELINE` with its three
+  companions): a second thread prepares draws, and dispatches queue behind draws instead of waiting for them. The
+  library has a switch for it, "Draw on more cores".
+- *Change.* While the title waits longer than three seconds for a pipeline, the player shows a note with the
+  seconds. With the profile on, the log holds the code of compute programs of more than 300,000 words.
+  A picture report writes the code of graphics programs whose memory is too large to include.
+- *Tested.* The driver's 62 memory and graphics tests give the same results as before, also with the draw pipeline, and
+  also with the phone's memory settings. New tests cover the list of stores, the upload limit, the build clock and
+  the report. MoltenVK's thread, the note and the switch have not run on a phone.
+
+**The GPU hang before the title screen (December 26, 2026, 21:02, user log of player `f99848623c0`).** The
+memory changes worked: the GPU held 7,355 MiB at most, and 6,856 MiB at the end. After 245 seconds iOS
+ended the same batch as in the 19:52 run. It had run for 1.5 seconds.
+
+- *Finding.* The two large programs of that batch do not trace rays. They decide which objects and which parts of them
+  are visible. They were first taken for ray tracing programs.
+- *Finding.* The second one hands out work through a shared list, and its groups leave when a counter of busy
+  groups is zero. The log holds that counter: 216 busy groups, three parts of 72, and none had signed off.
+  They had taken 286 of 288 items and asked the list for more only 288 times, so they were not idle either.
+- *Finding.* A thread whose read through an address fails keeps running, but the recompiler skips all its later
+  stores and atomics. Its group then never signs off, starts the first item again and again, and all
+  other groups wait for it. A small test program shows the same.
+- *Finding.* The title maps its models in pieces of 64 KiB. At the end 178 of 518 model buffers were only
+  partly mapped. The title marks new pieces as ready while the GPU works, and the GPU sees that mark at once, but
+  the driver's address table is older than the new pieces. The log has no failed read before that batch,
+  which fits a race: the 17:59 run took the same path without one.
+- *Not known.* Which address failed. The record of the failure was not printed when the device was lost. Whether the
+  title declares its model memory as partially resident (`sceKernelSetPrtAperture`) is not in the log either.
+- *Change.* Pages without memory inside a PRT aperture read as zeros through addresses. The address table covers
+  them completely up to 8 GiB, and beyond that 64 MiB on each side of mapped memory.
+- *Change.* A failed read inside an aperture, or of memory the title mapped after the work was recorded, no longer
+  counts as an error. On iOS the same holds for all unmapped memory of the title
+  (`APS5_UNMAPPED_READS_ZERO`). The log names the address.
+- *Change.* In compute programs whose loops share memory with other groups, a thread goes on working after a
+  failed read. It gets zeros. Once a loop of such a program reached its limit, the groups that start
+  later leave after 1/64 of the rounds, so one bad dispatch cannot run for seconds.
+- *Change.* When the device is lost, the log prints the failure records that nothing had read.
+
+**Two runs that stopped (December 26, 2026, 19:39 and 19:52, user logs of players `87353ff7662` and
+`c39fa2fb7aa`).** Neither reached the title screen. They stopped for different reasons, and the older player
+is the one that had reached it at 17:59.
+
+- *Finding, newer player.* After 200 seconds Metal refused a command buffer with "Insufficient Memory". The
+  last sample shows 8,092 MiB of GPU memory, and the driver was just creating images for a table of 1,633
+  textures. Metal recommends at most 8,192 MiB on this phone. No log so far shows more than that. The only
+  other run with this error (December 25, 21:02) had grown by 1.8 GB in its last seconds. So the limit is
+  most likely the total of the GPU's memory, not free memory of the phone.
+- *Finding.* Every depth surface and every copy of a depth plane took its memory twice. MoltenVK
+  creates depth textures outside the heap of their memory object, and the heap stays allocated. The memory
+  without a known owner follows their size in all samples: 577 MiB of it were 387 MiB of depth images and
+  190 MiB of other things.
+- *Finding.* Sampled textures that no frame used any more were kept, because only storage images and buffers
+  were released when idle.
+- *Finding, older player.* After 206 seconds iOS ended a batch that had run for 2.8 seconds
+  (`kIOGPUCommandBufferCallbackErrorHang`). It held two large programs (106,085 and 170,675 SPIR-V
+  words) whose groups share a work list. The entry above explains them. Their loops could take a million rounds each, and nested loops
+  multiplied that.
+- *Not known.* Why those loops did not end. The memory of the tree is not in the log. A damaged tree, as in
+  the 16:20 run, would explain it.
+- *Change.* On MoltenVK depth images get a dedicated allocation, which has no heap.
+  `APS5_DEDICATED_DEPTH_IMAGES=1` does the same on other drivers.
+- *Change.* The driver keeps 256 MiB below Metal's limit. It first releases unused textures and buffers, and
+  then waits for the GPU and releases what that work held. `[working-set]` lines show it.
+  `APS5_GPU_WORKING_SET_MIB` sets another limit, 0 turns this off.
+- *Change.* While memory is short, sampled textures that were unused for some frames are released too.
+- *Change.* All loops of a program that share memory with other groups now count together. The limit falls
+  with the size of the program: about a million rounds up to 16,384 words, 98,304 at 170,675 words.
+  These programs have to be compiled by Metal once more.
+
+**The title screen loads (December 26, 2026, 17:59, user log and screenshot of player `c39fa2fb7aa`).** For
+the first time the Moon, the Earth, the logo and "PRESS ANY BUTTON" are on screen. The run took about 600
+seconds and the user ended it. No loop was ended and the log has no GPU error.
+
+- *Finding.* The early screens run at 6 to 9 frames per second. The title scene started with about one
+  frame in four seconds and reached 1 to 1.5 per second at the end, while its shaders were still being
+  compiled. The GPU worked 210 to 330 ms per frame and waited 420 to 700 ms for the processor.
+- *Finding.* 9.1 to 9.8 of the phone's 12 GB were wired and 100 to 280 MB free. The same work takes 10 to
+  100 times as long as at 6 GB: a captured draw 1 to 20 ms instead of 0.1. So wired memory is still the first
+  thing to reduce. 4.67 GB of it are title memory in the imports, about 0.65 GB of that only textures of
+  which the driver holds its own images.
+- *Finding.* About 200 MB per ten seconds went into copies in GPU memory and back again. They help a card
+  with its own memory. The phone has one memory for both.
+- *Finding.* The Metal pipeline cache (131 to 151 MB) was saved 12 times, for up to ten seconds each.
+- *Not known.* The surface of the Moon is wrong. Its outline is smooth and its texture is visible, but
+  bright and dark flat pieces cut through each other. The log does not hold what is needed to tell wrong
+  normals, wrong shadows and wrong heights apart.
+- *Change.* On macOS and iOS buffers are no longer copied to separate GPU memory.
+  `APS5_DEVICE_LOCAL_COPIES=1` brings the copies back.
+- *Change.* A pipeline cache above 32 MiB is saved once it grew by a thirty-second or after five minutes.
+- *Change.* While iOS is short of memory, title memory that holds only sampled textures leaves the imports.
+  A write by the title or a described buffer over it brings it back. A shader that reads it through an
+  address ends early once and brings it back for good. `APS5_NO_TEXTURE_MEMORY_ASIDE=1` turns this off.
+- *Change.* The menu of the player (tap with three fingers) has **Report picture problem**. It writes one
+  frame to `player.log`: its draws and dispatches, the programs and small copies of the images and depth
+  surfaces. `tools/picture_report.py` turns them into pictures.
+- *Checked.* The driver tests pass on Linux as before, also with memory set aside at random between
+  dispatches. The report was read back from a software Vulkan device. None of this ran on a phone yet, and
+  how much memory the textures give back there is not known.
+
+**A large tree over damaged keys (December 26, 2026, 16:20, user log of player `907a5dd7`).** The
+run took about 380 seconds. The limit stayed at 8 GB and iOS sent two memory warnings. The second loading
+screen ran to its end again. Then a compute program ran for 34 seconds and iOS stopped the GPU.
+
+- *Finding.* The ray tracing job built a tree over 201,642 triangles. Its sorted key list was damaged, so
+  5,946 inner nodes had no parent. Twelve loops over that tree were ended by the loop limit. The program
+  that then used the tree has loops that share memory with other groups. These had no limit.
+- *Finding.* A tree over 125,000 triangles in the same run was right. The title mapped the memory of the
+  large one about 13 seconds before its first use.
+- *Checked and not the cause.* On the Mac (M4, macOS 27.0.1, `tools/ios/zero-pages/check.mm`) GPU writes to
+  file memory survive syncs, holes in the file and idle time, and one fence covers all passes that update
+  it. The driver uses one queue. The first sort program reads only described buffers, and these never see
+  unused memory as zeros. In the simulator it sorts all 201,642 rows in 99 groups without a mistake. No empty memory was given back in the last 75 seconds before the failure.
+- *Not known.* What damaged the keys. The numbers fit about 940 rows of the last sort group that got lost
+  in the first pass, and also about 460 rows that the digit counts missed. They can't tell these apart.
+- *Change.* Loops that share memory with other groups now end after 128 times as many rounds as the loops
+  that follow links, about a million. A damaged tree can still cost a part of the picture.
+- *Change.* On macOS and iOS each dispatch of a compute ring has its own barriers again. The tree jobs
+  shared them for the first time in this player, because their buffers were no longer copied. They saved
+  a few dozen barriers per second. `APS5_DISPATCH_OVERLAP=1` brings them back.
+- *Change.* The report after an ended loop covers 120 dispatches instead of 40, takes the memory of
+  the sorts and then the memory nearest to the failing program first, and accepts regions up to 4 MiB.
+- *Change.* Zero memory next to or under an import is no longer swapped for fresh pages, and dispatches
+  that were recorded before are checked again after memory was given back. Neither explains this run.
+
+**The level is reached, the phone is out of memory (December 26, 2026, 14:54, user log of player
+`c04a46ec`).** The run took 423 seconds instead of 188. The second loading screen ended and the title
+drew the first frames of the level, a black picture, at one frame in ten seconds. Then iOS ended it.
+
+- *Finding.* The lane order now covers the variant of the sort (`0x70427c2300`). The small tree no longer
+  loops: the log has no loop that was left and no GPU error.
+- *Finding.* The app itself had 0.9 GB left. The phone had about 100 MB free, because 9.8 of its 12 GB
+  were wired: 4.6 GB of title memory and 3 GB of images and buffers for the GPU. iOS had compressed
+  1.4 GB of the 1.7 GB heap. 62 to 70 percent of the processor time was spent in the system, and a draw
+  or dispatch took about 25 ms instead of one. The low frame rate is this shortage, not the GPU.
+- *Finding.* At 387 seconds the memory limit of the app fell from 8 GB to 6 GB. All earlier runs kept
+  8 GB until the end. The reason is not in the log.
+- *Change.* Buffers whose start is not a multiple of 16 bytes were copied by the CPU when they are larger
+  than 1 MiB and the program is a dispatch or loads through addresses. At the start of the level that
+  were about 1,100 copies with 13 GB, and 560 MB of them stayed allocated. Such buffers are now bound in
+  place, and the shader adds the rest of the offset, as it already did for simple draws.
+- *Change.* Copies that nothing uses for four trim rounds are dropped when memory is low.
+- *Change.* 917 MB of the wired title memory held only zeros in blocks of 1 MiB. Under memory pressure
+  runs of at least 4 MiB of zeros leave the imports again, after the GPU is idle and with the writes to
+  them watched. The random tests of the unused memory do this between their steps (3,000 seeds).
+- *Change.* The player logs when iOS changes its state, memory pressure, heat and Low Power Mode.
+- *Not known.* What the picture shows once frames come faster, and how much of the shortage is left. The
+  two doubled rows of the entry below can't be checked, because nothing failed and no dump was written.
+
+**The sort ran without lane order (December 26, 2026, 10:56, user log of player `dfd67db4`).** The
+run took about 188 seconds. The process used 4.4 to 5.3 GB. The chains ran in order, the small tree over
+1,008 instances hung the GPU again, and the log held the memory of that job for the first time.
+
+- *Finding.* The boxes, the sort keys, the digit counts, the prefix sums and the tickets of all eight
+  passes are right. The sorted rows are not: among equal digits each wave placed its rows in the order in
+  which the GPU ran the shared memory counters, not in lane order. The tree over them is damaged.
+- *Cause.* A compute program can have a second pipeline: a variant that catches stores to title memory
+  that was never used, or one for a later part of a large dispatch. Only the first pipeline got the lane
+  order and the loop limit. The variant was built from the unchanged module. In the
+  last three logs the sort and three other programs of the job ran as such variants.
+- *Change.* One function builds the module for both pipelines. A test follows a chain of links longer
+  than the limit through both. On the old code the second part follows all 2,938 links.
+- *Checked offline.* The sort in the phone's form (32 lanes per subgroup, two lanes per invocation) ran in
+  a simulator that runs the counters in random order. Without the lane order about 200 of 756 rows are
+  wrong after the first pass, with it none after eight.
+- *Change.* The loop limit is 8,192 rounds instead of 65,536. The job runs its rotations eleven times in
+  one command buffer, and with the old limit that still took longer than iOS allows. The memory dump now
+  takes regions up to 1 MiB, because the boxes of the tree were left out.
+- *Not known.* Two of 756 rows were in the result twice and two were missing. One of the missing rows was
+  overwritten in the last pass because of a double from an earlier pass. The wrong order alone does not
+  make doubles in the simulator. The idea of the entry below, that the two groups of the sort ran out of
+  order, is wrong: they ran in order here.
+
+**A chain ran all at once (December 26, 2026, 10:38, user log of player `b158be1f`).** The run took
+about 197 seconds and stopped earlier in the job than the run before. The process used 4.4 to 4.7 GB.
+
+- *Finding.* The GPU stopped in the program that compacts a tree. Its groups wait for each other. Player
+  `4169a774` ran it in 264 parts, this one ran it whole: 345 ms for 264 groups, then 503 ms for 8. The
+  search for waiting loops in `b158be1f` asked whether the end of a loop depends on the coherent load.
+  Where one wave spans two subgroups, the halves decide that together through workgroup memory, and the
+  search did not follow the value there. This is a fault of that change, not of the title.
+- *Change.* Every loop with a coherent load that stores nothing outside of the group counts as a wait
+  again. A test translates such a wait with two subgroups per wave. Over the 60 programs from the logs, in
+  both forms, no program that was a chain in `4169a774` is lost, and the second sort stays recognised.
+- *Not known.* The second, small tree was not reached, so the loop limit was not needed and says nothing
+  yet. In this run the first small tree was sorted by one group. The 1,008 instances that looped before
+  need two, and these two did not run in order at that time. That may be why the tree was damaged.
+
+**The large tree is built, a small one loops (December 26, 2026, 04:12, user log of player
+`4169a774`).** The run took about 185 seconds. The process used 4.0 to 5.2 GB.
+
+- *Finding.* The 490 groups that stopped the last run now finish. The next stop is a batch of 18
+  dispatches that builds a second, smaller tree over 1,008 instances. The same job finished once about
+  15 seconds before, when each program still ran alone in its first command buffer.
+- *Checked offline.* Every step of the job was run with the programs from the log over known instances:
+  counting, prefix sum, eight sort passes, tree, boxes and twelve rotations. The translated modules are
+  right in the form the phone runs, with 32 lanes per subgroup, two lanes per invocation or two
+  subgroups per wave, and with the groups in any order. The fault is therefore not in the translation.
+- *What makes it loop.* Of 23 injected faults only those that leave parts of an older tree in place make
+  the tree endless: a tree step or a box step that runs too few threads, or one that reads the parents or
+  children of the build before. A single missing thread is enough. Lost or repeated rotations, wrong
+  counters and wrong bounds do no harm.
+- *Change.* A compute program leaves a loop that loads its next place from memory after 65,536 rounds
+  (`APS5_LOOP_LIMIT`). The picture can miss parts then, but the device stays. The log names the program
+  and holds the inputs and the memory of the dispatches before it, which shows what step left old data.
+  All programs of such a batch get command buffers of their own from then on.
+- *Change.* The second sort is recognised as a chain. Its loads go through an address in a function of
+  its own, which the search did not follow, and the driver's own bookkeeping looked like a work list.
+- *Not known.* Why old data is left on the phone. The software device does not show it.
+
+**The sort runs, the tree after it does not end (December 26, 2026, 03:32, user log of player
+`cfd83a0a`).** The run took about 188 seconds and got past the sort. The process used 4.0 to 5.2 GB.
+
+- *Finding.* The next stop is a dispatch of 490 groups in the same job, the build of the ray tracing
+  tree. It took 7.2 seconds and hung the GPU. The program improves the tree level by level. For each
+  node it walks up to the root to find its level, and it only ends quickly in a sound tree.
+- *Suspected cause.* The sort before it needs lane order: all lanes of a wave add to a shared memory
+  counter in one instruction, and each lane uses the value it gets back as its place among equal keys.
+  The console handles the lanes in ascending order. Vulkan and Metal do not promise any order. With the
+  lanes reversed on a software device the same shader leaves 996 of 33,692 entries in the wrong place.
+  A tree over unsorted entries can contain loops. Which order the phone uses is not known.
+- *Change.* On Apple devices the driver rewrites shared memory additions whose result is read. For each
+  counter one lane adds the sum of the wave, and every lane gets its place from the lanes below it
+  (`APS5_ORDERED_SHARED_ATOMICS`). It works on the translated module, so the stored shaders stay valid.
+  Metal compiles the changed pipelines again.
+- *Report.* A lost device now also prints the last 96 dispatches in order and the guest code of up to 48
+  programs that ran last, to run the build of the tree on a computer if it is still wrong.
+- *Evidence.* `agc_driver_shared_atomic_order_tests` compares every lane with the console's order, also
+  beside inactive lanes. The sort shader from the log still sorts correctly with the change. The driver
+  tests give the same results as before, also with the change turned on. It has not run on a phone.
+
+**The hang is a sort whose groups wait for each other (December 26, 2026, 02:48, user log of player
+`5b69cf5d`).** The run took about 145 seconds and ended at the end of the second loading screen, as
+before. The process used 4.5 GB.
+
+- *Finding.* The new report names the work: a dispatch of 33 groups. Its first run took 489 ms, its
+  second hung the GPU after 505 ms. The program is one pass of a radix sort. Each group takes a number
+  and waits in a loop until the group before it has stored its counts.
+- *Cause.* The loop reads the counts with a coherent load, which the recompiler translates as a
+  `Volatile` load. On the phone's GPU such a load may keep returning an old value, and the GPU does not
+  promise that the group before gets time to run while others wait. The shader debt list already names
+  the first part for another GPU. Which of the two it was is not known.
+- *Change.* The driver looks for a coherent load in a loop of the translated shader. Such a dispatch
+  over one row runs one group after the other with a memory barrier between them, so no group has to
+  wait. An indirect one reads its size on the CPU first, to be divided the same way. Atomics in the
+  memory of their own group no longer count as a shared work list.
+- *Evidence.* The sort shader from the log, run on a software device outside the repository, sorts
+  correctly whole and with 1, 2, 33 and 120 groups one after the other. `agc_driver_dispatch_parts_tests`
+  covers a chain of 200 groups, direct and indirect. It has not run on a phone. The shader recompiler is
+  unchanged, so the stored shaders and the compiled game stay valid.
+
+**The slow program is solved, a hang remains (December 26, 2026, 01:40, user log of player
+`20b610d3`).** The run took about 135 seconds and reached the level load faster than before. It ended
+with a GPU hang. The process used 4.6 GB, and the phone had about 1 GB left.
+
+- *Parts work.* The culling program with 576 groups went from 1,000 ms to 2 ms per frame. Two programs
+  with the same work list went from 300 ms to 2 ms and from 73 ms to 1 ms. That confirms the hypothesis
+  about spinning waves.
+- *Finding.* The hang came about 15 seconds later, as new shaders of the level came into use. The log
+  does not name the batch: Metal signals a failed command buffer as finished, so the driver had already
+  dropped its record when it noticed the loss.
+- *Change.* The driver keeps the last four finished groups of batches. After a loss it prints them with
+  their time, dispatches, draws and indirect arguments. With `APS5_PROFILE_DRAW` it also prints the
+  guest code of up to four programs from the longest one.
+- *Change.* A compute program runs its first time in a batch of its own. If it hangs there, the log
+  names it alone. A dispatch of 64 groups or more in one row, whose shader has an atomic in a loop,
+  starts in 8 parts and is never run whole. So other programs with such a work list do not take a second
+  the first time.
+- *Next step for speed.* Before the level load the GPU takes about 51 ms per frame. One dispatch takes 16
+  ms of it and two others 5 and 4 ms. `APS5_PROFILE_DRAW` now also prints the code of up to six programs
+  that take 2 ms or more per frame.
+- *Evidence.* `agc_gpu_pace_tests` and `agc_driver_dispatch_parts_tests` cover the rules, also with
+  shaders that the recompiler translated. The driver tests give the same results as before, also with the
+  limit at 1 ms. It has not run on a phone. The stored shaders and the compiled game stay valid.
+
+**One slow program, named (December 25, 2026, 22:33, user log of player `bbb1f9b2`).** The run took
+about 250 seconds and ended with a GPU hang again. The process used 4.2 to 4.5 GB, and the phone had
+about 1 GB left.
+
+- *Finding.* `[slow-gpu]` names one program that takes 1.21 to 1.27 seconds alone in a batch, in every
+  frame of that stage: a dispatch of 576 groups. Its code culls objects with a work list. All 576 waves
+  take work from shared counters, and waves without work spin on them until no wave is busy.
+- *Hypothesis.* On the phone's GPU the spinning waves take the time of the working ones. That would
+  explain the time and hangs that come at random. The log does not prove it, and it does not name the
+  batch that hung, because this path did not print it.
+- *Change.* A slow direct dispatch is timed in 1, 8, 32, 16 and 4 parts, one frame each. The parts run
+  one after the other with a memory barrier between them. The fastest way stays if it saves at least a
+  fifth. `APS5_NO_SLOW_DISPATCH_PARTS` turns it off. The waves of this program count themselves as busy
+  only after they took work, so no part waits for a later one.
+- *Also.* A slow program now starts a batch of its own, so its time is its own. The log names programs
+  from about 62 ms and the guest code of up to five. Every wait that finds the device lost prints the
+  running batch.
+- *Evidence.* `agc_gpu_pace_tests` covers the rules. `agc_driver_dispatch_parts_tests` runs one dispatch
+  with every part count on a software device and counts each thread once. It has not run on a phone. The
+  shader recompiler is unchanged, so the stored shaders and the compiled game stay valid.
+
+**A GPU hang instead of a memory limit (December 25, 2026, 22:00, user log of player `a42d3924`).**
+The run took about 197 seconds and reached the same stage as the run before, sooner.
+
+- *Finding.* Metal stopped a command buffer with "Caused GPU Hang Error"
+  (`kIOGPUCommandBufferCallbackErrorHang`) and the device was lost. Memory was not the cause: the
+  process used 4,276 MB, and the phone had 175 MB free and 957 MB of file pages.
+- *The upload limit works.* The table of about 1,570 textures was built twice without a jump. Batches
+  were limited to 32 to 63 MiB of upload buffers.
+- *Slow programs.* The last sampled frame took 3,941 ms on the GPU, 3,634 ms of it in three compute
+  programs: 6 dispatches of 231 ms, one of 1,125 ms and 6 of 187 ms. The run before had one frame like
+  it (4,127 ms) and went on. Which command buffer hung is not in the log. Shortly before, labels that
+  a recorded batch had to write were more than a second late, so slow work probably shared a batch.
+- *Change.* The driver now times each batch. A compute program from a batch of 250 ms or more ends
+  every batch it runs in, until it proves fast (`APS5_SLOW_BATCH_MS`, on macOS and iOS). A lost device
+  prints which batch was running and with which programs. With `APS5_PROFILE_DRAW`, `[slow-gpu]` lines
+  give the time of slow programs and the guest code of up to three.
+- *Evidence.* `agc_gpu_pace_tests` covers the rules. The driver tests give the same results as before,
+  also with the limit at 1 ms. It has not run on a phone. If a single dispatch hangs, this
+  change does not prevent it, but the log names it. The stored shaders and the compiled game stay valid.
+
+**The phone's memory ran out, not the app's (December 25, 2026, 21:02, user log of player
+`a1710b3c`).** The longest run so far: 310 seconds. The GPU ended it, not iOS.
+
+- *Finding.* Metal refused a command buffer with "Insufficient Memory"
+  (`kIOGPUCommandBufferCallbackErrorOutOfMemory`), the device was lost and the player stopped with
+  `vkQueueSubmit` result -4. The process used 5,605 MB with 2,586 MB left under its own limit. The
+  phone had 60 MB free, 504 MB of file pages and 9,588 MB wired.
+- *The file works.* It took 2,898 MiB of direct memory in 443 ms. The process stayed between 3.3 and
+  4.6 GB until the last seconds, against 7 to 7.8 GB in the run before.
+- *The jump.* In the last 5 seconds the process grew by 1,887 MB, 1,836 MB of that in graphics. One
+  indirect dispatch reads a table of 1,632 textures. The driver read 979 MiB of guest memory in that
+  window, nearly all for these textures, against 313 MiB when the table was built before, so the game
+  had probably loaded larger versions. Each texture takes its image and an upload buffer of about the
+  same size, and up to 1 GiB of upload buffers may wait for the GPU. That accounts for the jump.
+- *Why all of them were new.* The cache dropped 1,640 textures between the two builds. A large pixel
+  shader was built in that time, and the driver drops the cache to make room for the Metal compiler
+  when memory is short.
+- *Change.* The limit on waiting upload buffers now follows the memory that is left: a sixteenth of it
+  per batch, between 32 and 512 MiB, and twice that in flight. With 1 GiB left, 1,400 uploads of
+  700 KiB hold at most 193 MiB at once instead of 957. Devices without a memory limit are unchanged.
+  `[kept-bytes]` lines under `APS5_PROFILE_DRAW` show when the limit was reached.
+- *Evidence.* `agc_recorder_kept_bytes_tests` covers the limit. The driver tests for memory, textures
+  and recording give the same results as before, also with the limit forced down to 4 KiB, where
+  nearly every upload submits. It has not run on a phone. The stored shaders and the compiled game
+  stay valid.
+- *Still open.* The images of that table need about 1 GB, and the title's own copy of the same data
+  stays wired in the imports. If the level needs much more memory, that copy has to leave the imports.
+
+**Direct memory in a file (December 25, 2026, 17:06, user log of player `f78b2073`).** The longest
+run so far: 176 seconds. The log ends without an error, a signal or an exit.
+
+- *Finding.* Most of the time the process used 0.5 to 1 GB less than before. In the last second it rose
+  from 7,350 to 7,750 MB, 249 MB of that in graphics, with 440 MB left. That points to the limit of
+  about 8,192 MB once more and is not proven. The whole phone had 169 MB free and 984 MB of file pages.
+- *Zeros.* 986 MiB stayed out of the imports and 236 MiB of zeroed memory went back, which lowered the
+  footprint by 235 MiB. The pass over the imports took 328 us per build instead of 533 to 1,072.
+- *Measured on the user's Mac.* `tools/ios/zero-pages/check.mm` shows that macOS does not count the
+  pages of a shared file mapping: 64 MB in such pages raised the footprint by 5 MB. The GPU can write
+  them through one Metal buffer, and filling them takes as long as before. Not measured on iOS.
+- *Change.* On iOS a temporary file now backs direct memory once a title has mapped 768 MiB. Each piece
+  of 1 MiB moves there before the GPU first imports it, while its pages are protected against writes.
+  About 3.3 GB of PRAGMATA's memory should leave the count this way.
+- *The phone's own limit.* The pages stay in memory while the GPU uses them. `ProcessMemoryLeft` now also
+  looks at the free and file pages of the phone, so idle images and buffers still go in time. Spare
+  copies of texture data are dropped when memory is short.
+- *Evidence.* The iOS version of direct memory and of the write watch ran on Linux against stand-ins for
+  the Apple functions, with a real file. The memory tests pass except the checks of the Linux file,
+  which do not apply, and so do 360 random sequences and moves while three threads write. It has not
+  run on a phone. The stored shaders and the compiled game stay valid.
+
+**Zeros count as empty memory (December 25, 2026, 14:41, user log of player `d3e66707`).**
+The run ended at the same point as the last one, after 150 seconds with 180 MB left and a peak of
+8,217 MB, without an error in the log.
+
+- *Finding.* After ten seconds 786 MB stayed out of the imports, after twenty only 62 MB. The title
+  fills most of its memory with zeros while it loads, and every write took a cell into use. At the end
+  1.6 GB of 4.0 GB still held only zeros, 511 MB of it in one piece.
+- *Change.* A write into an empty cell now counts only if it left something other than zeros. The
+  driver looks at the written blocks alone. On iOS it also gives the zeroed pages back: direct memory
+  consists of pieces of 1 MiB, and a piece that holds only zeros is replaced with fresh memory while
+  its pages are protected against writes.
+- *How pages are given back.* `tools/ios/zero-pages/check.mm` tried the ways on the user's Mac
+  (macOS 27.0.1, M4). `MADV_FREE_REUSABLE` and `MADV_FREE` do not lower the footprint of memory
+  entries. Fresh memory does, at 6 us a piece, and a Metal buffer over many pieces works.
+- *Bookkeeping.* The pass over the imports took 101 us per build before this feature and 533 to
+  1,072 us with it, because every new mapping made the driver list all 12,000 mappings. It now looks at
+  the changed ones: 40 us for a new mapping, measured on Linux with 12,000 mappings.
+- *Speed.* Every program took 1.1 to 1.7 times as long on the GPU as in the run before, copies and
+  fills too, so the phone was probably hot. That is not established.
+- *Evidence.* The tests now also write zeros, and let a thread write beside the dispatches. The iOS
+  write watch ran on Linux against stand-ins for the Apple functions and passes the same tests and 400
+  random sequences. The renewal of direct memory itself is only checked for syntax here. The stored
+  shaders stay valid.
+
+**Empty memory leaves the imports (December 25, 2026, 13:15, user log of player `d64530c9`).**
+The run lasted 150 seconds, the longest so far, and ended with 180 MB left after a peak of 8,213 MB.
+The log stops without an error.
+
+- *Finding.* Tweak 23 counted pages that hold only zeros: 1.5 to 2.0 GB of the 2.4 to 4.3 GB the
+  title maps, 1.3 GB of it in blocks of 4 MiB and 512 MB in one block of 768 MiB. All of it is
+  resident, because importing a range into Metal makes every page of it resident.
+- *Change.* The driver now looks for memory that nothing ever touched before it imports a range, and
+  leaves cells of 2 MiB out. Address-based shaders see one shared buffer of zeros there. Their stores
+  still arrive: they go to the store pages and are written to memory when the batch ends. A write by
+  the CPU, a buffer, an image or a label takes the cell into use. A border of 64 KiB between used and
+  unused memory stays imported, so that an access across it works.
+- *Also.* The copy of a depth plane sizes its staging buffer for the slices it really copies and gives
+  back large ones, which held 128 of its 257 MiB.
+- *Evidence.* `agc_driver_unused_memory_tests` compares random sequences of loads, stores, chained
+  dispatches, buffers and remaps with plain memory: 2,800 sequences pass, 600 of them without the
+  cache of address spaces. The other graphics tests give the same results
+  with the switch on and off, except `agc_driver_bda_store_heap_mirror_tests`, which counts the bytes
+  of a store path that untouched memory no longer takes.
+- *Limits.* How much of the empty memory was really never touched is not known: the title may have
+  zeroed some itself. The `[unused-memory]` line of the next log shows it, and names who took large
+  pieces into use. The part that catches CPU writes on iOS is only checked for syntax here.
+  The stored shaders stay valid.
+
+**Faster and further, still ended by the memory limit (December 25, 2026, 10:46, user log of player `d6b5cd01`).**
+The run ended after about 124 seconds with 53 to 122 MB left and no error in the log. It got further
+than any run before, because the title loads faster: 120 to 129 pictures in ten seconds instead of
+72 to 87, and 53 to 57 ms of GPU work per picture instead of 75.
+
+- *Memory.* The changes of the last build worked: the sampled heap is 1,149 instead of 1,470 MB and
+  most freed buffers go at once. The title's own memory grew from 4.0 to 4.2 GiB meanwhile.
+- *Idle buffers.* The driver held 279 MiB of unused device buffers, but its pool reports only 64 to
+  98. Each depth and each multisampled surface made a pool of its own, with a limit of 128 MiB each,
+  that nothing trimmed. They now share the device's pool. Copies of depth planes that were not
+  sampled for a while are released when memory is short.
+- *Copies for nothing.* Before dispatches that replace a whole image, the driver stored about 38 GB
+  of old content in this run. The switch that skips this ignored images with DCC and memory with a
+  depth surface in it, which covers all of PRAGMATA's cases. It now handles both, and the player
+  turns it on. Without the store the new image also needs no upload.
+- *Waiting.* The thread that records draws waited 2.8 to 4.8 of ten seconds for the GPU before
+  such stores. For images without DCC the GPU already keeps the order by itself; images with
+  DCC now do the same when nothing pending touches their keys.
+- *Evidence.* `agc_driver_replaced_images_tests` runs 24 random sequences of stores and loads on four
+  surfaces that share memory, with and without the switch, and compares memory and every load. The
+  stored shaders stay valid. Not built for iOS yet, and the gain on the phone is not measured.
+- *Open question.* All of the title's memory is resident, also one block of 768 MiB from which only
+  part may be in use: Metal keeps every page of an imported range resident. Tweak version 23 counts
+  the pages that hold nothing, in blocks of 16 KiB to 16 MiB.
+
+**Memory ends the run in the second loading screen (December 25, 2026, 09:39, user log of player `842b0589`).**
+The vertex formats work: the run passed the point where the last two ended and lasted about 162
+seconds, 40 more than before. The log then stops without an error. The last sample shows 8,079 MB
+in use, a peak of 8,205 and 112 MB left, so iOS most likely ended the app at its limit.
+
+- *What grew.* In the last 20 seconds the title's own memory grew from 3.9 to 4.2 GB and the
+  driver's graphics memory from 1.75 to 2.16 GB.
+- *What holds the heap.* 1,470 MB were sampled. Draw cache 230 MB, resource plans with their image
+  modes about 300 MB, copies of shader code about 165 MB, dispatch cache 61 MB, thread stacks
+  52 MB, a table with one entry per page of direct memory 46 MB.
+- *Fix.* On iOS the draw cache keeps 64 instead of 256 MiB, and its entries no longer reserve more
+  than they hold. The player limits the resource plans to 96 MiB and the result memo to 64 MiB,
+  with switches that are not part of the shader cache key. Thread stacks use memory only where
+  they are touched. The page table is gone: the block list has the same information.
+- *Buffers.* On MoltenVK every freed buffer waited for an idle queue, over 100 MB at a time. Only
+  buffers with a device address need that; the others are now freed at once. The `[destroy]` line
+  counts both.
+- *Little memory left.* Below 1.5 GiB images unused for 30 presents are released, below 768 MiB
+  those unused for 8 and all unused buffers. Before, it was 120 presents and 2 seconds.
+- *Expected.* About 450 to 550 MB less at the point where this run ended. Whether that is enough
+  depends on how much more the title loads, which no run has shown yet.
+- *Evidence.* Unit tests for the destruction rules, the trim and the cache limits. 60 threads with
+  a stack each now take 3.8 MB on Linux instead of 60. The recompiler sources are unchanged, so
+  stored shaders stay valid. Not built for iOS yet.
+- *Speed.* Turning unit shadows off gave no clear gain: about 7.5 frames per second. Per frame the
+  driver still copies about 130 MiB out of images and 120 MiB back, because several images share
+  memory. `[storage-pairs]` now also names the draw or dispatch that needs each copy and whether
+  it replaces the whole image. In the last ten seconds the thread that records draws waited 39
+  percent of its time to store images; tweak version 22 keeps eight levels of each wait's stack.
+
+**The second loading screen needs a packed integer vertex format (December 25, 2026, 02:16, two user logs of player `246d0798`).**
+The trimmed mesh works: `[mesh-interface]` lists the components as expected (`1:xyw, 4:xyzw,
+7:xyzw, 10:xyzw, 13:x`), all stored pipelines were built, and the wait before the title fell from
+24.9 to 3.7 and then 0.3 seconds. Both runs finished the first loading screen and ended in the
+second after about 120 seconds: `device does not support vertex format 68`.
+
+- *Cause.* The title stores four integers of 10, 10, 10 and 2 bits in one vertex attribute. Metal
+  can only fetch the normalized forms of that layout.
+- *Fix.* The driver keeps the format in the pipeline's description and key. When it creates the
+  pipeline, it fetches the attribute as one 32-bit integer and unpacks it in the vertex shader
+  (`Graphics/src/VertexFormatUnpack.cpp`). This covers the unsigned, signed and both scaled
+  forms. Stored shaders and stored pipelines stay valid.
+- *Evidence.* `agc_driver_packed_vertex_unpack_tests` draws 4,096 vertices in each of the four
+  forms on llvmpipe and reads back every component exactly.
+- *Memory.* Both runs reached 7.5 GB and had about 0.75 GB left. The title's own memory takes
+  3.9 GB and the heap 1.45 GB, of which 0.6 GB are compressed.
+- *Unit shadows.* These device-local copies of image memory took 353 to 430 MB. In ten seconds
+  the driver wrote 9.2 GB of image data into them and copied 6.6 GB of that back to the title's
+  memory. On a phone both are the same memory, so they are now off on iOS. Setting
+  `APS5_UNIT_SHADOW_MIB` turns them on again. Nine tests of images that share memory pass both
+  ways. In the recorder tests one check fails without shadows on llvmpipe only, whose stores
+  count as CPU writes; the rest pass. The effect on the phone is not measured yet.
+- *Heap.* Tweak version 21 samples every heap block with a chance in proportion to its size and
+  writes `heap place` lines that name the code holding the most.
+
+**Metal takes meshes of up to 32,768 bytes (December 25, 2026, 01:37 and 01:44, two user logs of player `bf18f43a`).**
+Both runs ended at the same draw. Memory was not the cause: 6.0 to 6.5 GB were in use and
+about 2 GB were left. Metal refused the mesh pipeline of the new scene with `Total mesh size
+(35328) exceeds the maximum mesh size allowed (32768)`. The driver tried three times, 12 seconds
+apart, then the title stopped. In the second run the stored pipeline was refused before the
+title too, which added 24.9 seconds to the start.
+
+- *Cause.* The program is a real mesh shader with up to 128 vertices and 128 primitives per
+  group, so its groups cannot be made smaller. For barycentrics the driver copies the position
+  and four parameters of each corner into every primitive, 16 bytes each. The title's fourth
+  parameter holds one number and three constants. The pixel shader never reads the depth of a
+  corner position.
+- *Fix.* When the outputs of such a pair exceed the reported limit, pipeline creation now keeps
+  only the components the pixel shader reads (`Graphics/src/MeshInterfaceTrim.cpp`). It rewrites
+  both SPIR-V modules at that point. Stored shaders and their keys do not change, and the
+  pipeline journal goes through the same code, so the wait before the title should end as well.
+- *Evidence.* The title's own mesh, paired with a pixel shader of the same layout that reads one
+  component of the fourth parameter, drops from 35,840 to 31,232 bytes in the driver's estimate,
+  which counts a little more than Metal. `spirv-val` accepts all 26 trimmed modules. Translated
+  to C++, trimmed meshes write the same values as the full ones, and six trimmed pixel shaders
+  return the same results for 20,000 random inputs each.
+- *Open.* The log does not contain the title's pixel shader. The `[mesh-interface]` line of the
+  next run lists what it reads. The drawing test needs a GPU: llvmpipe crashes on these meshes
+  with and without the change.
+
+**The scene after the large pixel shader needs a larger mesh (December 24, 2026, 23:06, user log of player `cfeb4764`).**
+The release of idle memory works on the phone. 45 seconds into the run the app used 5,469 MB
+instead of 6,604 MB, and 2.1 GB were left when the run ended. The driver released 854 MiB of
+unused images and 334 MiB of unused buffers. The next scene then stopped the run after about
+57 seconds: `barycentric emulation on the mesh path needs 36864 bytes of mesh output memory,
+the device allows 32760`.
+
+- *Cause.* The limit MoltenVK reports is Metal's shared memory. Since the MoltenVK change of
+  this build, mesh outputs do not use shared memory, so the number no longer describes a limit.
+- *Fix.* For a mesh program paired with a pixel shader that reads barycentrics, the driver now
+  allows as much output on MoltenVK as the reported components permit. Only the keys of these
+  programs change. All other stored shaders stay valid.
+- *Evidence.* The request from the user's log fails the same way on Linux. With the new limit it
+  compiles, and its Metal translation keeps only 12.5 KiB in shared memory. The mesh the phone
+  drew in the 20:36 run holds about 30 KiB of output: a rebuilt version with three instead of
+  four values per vertex needs 41,616 bytes of shared memory without the MoltenVK change, and
+  Metal reported 41,624 for it.
+- *Open.* Apple's 2022 talk on mesh shaders names 16 KB as the largest mesh. The phone accepted
+  30 KiB. It refused 36 KiB in the next runs, see above.
+- *Heap.* The breakdown shows 900 to 1,035 MB of heap, mostly in blocks of 1 to 32 KiB, and half
+  of it compressed because nothing touches it. This is most of the unexplained memory.
+- *Copies.* `[storage-pairs]` shows the title placing several 1920x1080 images in the memory of
+  one 3840x2160 image within a frame. Each change of use writes one image back and reads the
+  other, about 130 MiB per frame, although the old content is probably never read again.
+
+**PRAGMATA ended without a message near the memory limit (December 24, 2026, 21:22, user log of player `0eafecda`).**
+The user reports this as about the tenth run. The pipeline journal grew from 79 to 200
+pipelines in those runs. The replay built all of them in 162 ms before the title went on, none
+was refused, and the large pixel shader that ended the earlier runs is among them.
+
+- *How it ended.* After about 72 seconds the log stops in the middle of a scene change, without
+  a signal, an exit or a driver error. The last sample shows 7,387 MB in use and 804 MB left.
+  The title then mapped 261 MiB more and prepared 11 new shaders. This fits iOS ending the app
+  at its memory limit, but no system report confirms it.
+- *What holds the memory.* 3,430 MiB are the title's own memory, 1,767 MiB storage images,
+  362 MiB idle buffers and about 300 MiB other device memory. About 1.4 GiB are not device
+  memory and are unexplained. They grew from about 1.0 GiB in a minute. The dispatch cache is
+  about 223 MiB of them.
+- *Fix.* On iOS the driver now keeps 768 instead of 384 MiB free, limits the dispatch cache to
+  64 MiB, and below 2.5 GiB releases images unused for 120 presents, buffers unused for 2
+  seconds and unused heap pages. Buffers and dispatch cache alone are about 450 MiB in this log.
+- *Evidence.* New tests cover the image and buffer release (used, noted, pending and idle ones)
+  and the memory threshold. The heap release is an Apple function and has not run anywhere yet.
+- *Next.* Version 20 of the tweak writes a breakdown of the app's memory by kind, the highest
+  use so far, and one line per second when little is left. The driver lists its storage images
+  by kind (`[storage-images]`) and the images that force each other to be copied
+  (`[storage-pairs]`).
+
+**Metal's compiler ended on a large pixel shader (December 24, 2026, 20:36, user log of player `79670fd6`).**
+The player with the MoltenVK change opened, reused its stored shaders and drew two mesh
+draws. The heavy scene ran at 12 to 13 frames per second, the user saw up to 16, and no
+`[keywaits]` line is left. The run stopped after about 90 seconds:
+`Render pipeline compile failed … XPC_ERROR_CONNECTION_INTERRUPTED`.
+
+- *Cause.* The pixel shader has 194,277 SPIR-V words. Metal compiles in a process of its own,
+  which ended after 11 seconds. The app was not out of memory (7,470 MB in use, 721 MB left),
+  but the phone had only about 0.2 to 0.6 GB for everything else. A large shader that failed
+  in the game before compiled in 7 seconds in a test before the title started. That the
+  compiler ran out of memory fits this, but no system report confirms it.
+- *Why trying again failed.* The two repeats of the tweak came 2 seconds apart and failed at
+  once, which fits a pause iOS makes before it starts an ended process again.
+- *Fix.* The driver now releases idle images and buffers, before a large pipeline when little
+  memory is left and after a refusal, waits 12 seconds and tries twice more. It first records
+  the refused pipeline in the pipeline journal. On iOS the journal is now built before the
+  title gets the device, when the app uses about 0.5 GB (0.46 seconds for 79 pipelines
+  in this log), and pipelines refused there are built again one at a time.
+- *Evidence.* `agc_driver_pipeline_journal_refused` refuses pipelines on purpose, for draws and
+  dispatches: retries off, success at a later try, refusal at every try, replay at the next
+  start, refusal during the replay. Not tested on a phone. Whether the released memory is
+  enough within the same run is open. The next start does not depend on it.
+- *Next limit for speed.* See the speed task in [the task list](DEVELOPMENT_TASKS.md).
+
+Version 19 of the diagnostic tweak leaves refused pipelines to the player and no longer
+switches `APS5_PROVEN_OVERWRITE` on and off, which showed no clear gain.
+
+**First mesh draw refused for its shared memory (December 24, 2026, 19:50, user log of player `59d9ef08`).**
+The new player ran for about 220 seconds with MoltenVK 1.4.3 and mesh shaders. Metal
+refused the first mesh pipeline, which ended the run in the scene that needs it:
+`Threadgroup memory size (41624) exceeds the maximum threadgroup memory allowed (32768)`.
+
+- *Cause.* SPIRV-Cross keeps a copy of every output of a mesh group in shared memory
+  until the group ends. The recompiler's programs do not need it: each thread writes only
+  the vertices and primitives of its own lanes.
+- *Fix.* [`localize_mesh_outputs.py`](../../tools/ios/localize_mesh_outputs.py) changes
+  SPIRV-Cross for the MoltenVK build. When every output index is provably the thread's own,
+  the outputs stay in the thread's memory. Otherwise the translation is unchanged. A group
+  of 128 vertices and 128 triangles with eight parameters needs 16 bytes instead of 20,624.
+- *Evidence.* 16 generated mesh programs (wave32 and wave64, triangles, lines, points,
+  layers, viewports, clip and cull distances, the values of the three vertices) were
+  translated both ways, compiled as host programs with one host thread per invocation, and
+  wrote the same vertices, primitives and indices. A program with an unprovable index
+  translates as before. No Metal compiler or Apple GPU has seen the result.
+- *Not covered.* The title's own shared memory (LDS) and the staging for vertex values still
+  have to fit in 32 KiB together. A refused pipeline now logs its shaders and group sizes.
+- *Speed.* The heavy scene ran at 6 to 10 frames per second. One small program, which fills
+  DCC keys with a value it reads through pointers, caused 39 to 85 ms of waiting per frame,
+  almost all of the waits for unknown keys. The driver now recognises it as a fill. The
+  same programs took twice as long at the end of the run as at the start (one rose from
+  5 to 11 ms), so the phone throttled after rebuilding all shaders.
+- *Memory.* 7,552 MB in use, 639 MB left. About 1.8 GB are storage images.
+
+The shader recompiler's sources and the reported device limits are unchanged, so the
+shaders this run stored (about 3 GB) stay valid for the next player.
+
+**One lane per invocation more than halves PRAGMATA's GPU time (December 24, 2026, user log of version 18).**
+The user ran version 18 of the tweak with the libraries of Release 3. The phone passed the
+check of its thread groups (16,384 threads, none wrong). The run ended at the same mesh
+shader stop, about 110 seconds after the heavy scenes began.
+
+- *GPU.* In scenes with the same passes per frame, the GPU worked 72 to 87 ms per frame
+  instead of about 177 ms. The menus ran at 60 frames per second instead of about 37.
+  About ten compute programs keep two lanes, because a branch that differs between
+  threads surrounds a barrier.
+- *Frame time.* A frame took 150 to 170 ms instead of 207 ms. Now the GPU idles for about
+  half of it, so waits and processor work are the limit.
+- *Processor clock.* The driver translated all shaders again for the new form, which kept
+  four cores busy for 95 seconds in the menus. The fast cores then fell from 4.3 to 1.5 GHz,
+  most likely from heat. The next start reads the shaders from the cache.
+- *Memory check of prepared dispatches.* On the asynchronous queue, the check that a
+  prepared dispatch still matches guest memory took 8 to 9 ms per dispatch, about 45 ms
+  per frame, and the main queue waited for it. It made one system call for each of the
+  captured pieces, thousands per dispatch. The other checks already read whole pages.
+- *DCC keys.* The recording thread still waited about 55 ms per frame for a writer of DCC
+  keys whose value is not known.
+- `APS5_PROVEN_OVERWRITE` made no measurable difference over ten changes and stays off.
+- The app used 7,427 MB at the end, with 764 MB left.
+
+Prepared in the source, not built: both checks now share
+[`CompareCapturedRun`](../../core/libs/prx/libSceAgcDriver/Execution/src/Driver/Memory/CapturedRun.cpp),
+which reads each page once (16 KiB on Apple devices). The `[keywaits]` profile lines also
+print the code of each unknown writer, up to 128 words, so its value can be recognized.
+
+**First player build on the Mac stops at a typing error (December 24, 2026, user screenshot).**
+MoltenVK with mesh shaders and FFmpeg built. The libraries stopped at step 3,281 of 5,719:
+`VideoOutDriver.cpp` read `SDL_DisplayEvent::data`, which is named `data1`. The line dates
+from December 16, and no Apple build had compiled that library since. It is fixed. All 28
+library, runtime and converter sources changed since then now compile on Linux.
+`Player.mm` and the Apple-only code can be compiled only on the Mac. The build now
+continues after an error, so one run lists all of them.
+
+**Where a PRAGMATA frame goes, and one lane per invocation (December 24, 2026, user log of version 17).**
+The run ended after about 80 seconds at the same mesh shader stop, with 7,319 MB in use
+and 872 MB left.
+
+- *Speed.* The menus and logos ran at about 10 frames per second. The scene before the
+  stop took 207 ms per frame, of which the GPU worked 177 ms and idled 30 ms. The
+  processor used about one core. So the GPU is the limit in this scene, unlike in the
+  version 15 run.
+- *GPU.* A sampled frame of about 165 ms holds about 95 ms of compute, 19 ms of drawing
+  and 16 ms of copies between images and guest memory (about 330 MB). Four programs need
+  50 ms. One compute program has 211,626 SPIR-V words. A cached one with the same
+  structure, probably the same program without native 16-bit floats, has 1,302,585.
+- *Cause found by reading the code.* On the phone each invocation of a wave64 compute
+  program ran two of the title's lanes, which doubles code and registers. MoltenVK cannot
+  promise a subgroup width, so the driver did not use its form with one lane per
+  invocation.
+- *Idle time.* The thread that records draws waited about 110 ms per frame for writers
+  of DCC keys (55% of its samples in `WaitForKeyWriters`), twice per frame, because the
+  driver does not know which value they store. Showing a frame waited another 21 ms for
+  the display buffer's keys, which the driver usually stores itself.
+
+Prepared in the source, not built: the driver measures the subgroup width at startup and
+uses one lane per invocation when it is 32. It shows a frame without that wait when it
+knows the value of the display buffer's keys. The `[keywaits]` profile line names the
+program behind each other wait for DCC keys. Version 18 of the tweak gives the installed
+libraries the same width and alternates `APS5_PROVEN_OVERWRITE` every 10 seconds, which
+drops image contents that a compute program is proven to overwrite. Neither has run on a
+phone.
+
+**PRAGMATA has sound and reaches a scene that needs mesh shaders (December 24, 2026, user report and log).**
+With version 16 of the tweak both sound streams opened and the user heard the game. The
+game ran for about 155 seconds at 6 to 10 frames per second and then ended.
+
+- *Tenth stop.* A draw on the geometry path has a pixel shader that reads the values of
+  the triangle's three vertices. The driver can provide them only with
+  `VK_EXT_mesh_shader`, which MoltenVK 1.4.2 lacks, and stopped with that message. The
+  geometry path itself needs the extension too, so the scene cannot be drawn without it.
+- *Memory was not the cause, but it is close.* The app used 7,787 MB and iOS allowed 404
+  MB more. The game had mapped about 3.6 GB of that. The driver took the whole 8,192 MB
+  that Metal reports as its budget, without regard to the game's own memory.
+- *Not only the GPU limits the speed.* In the version 15 run a frame took 140 to 180 ms,
+  of which the GPU worked 88 to 96 ms. The entry below calls the GPU the limit; the rest
+  of the time is not explained yet.
+
+Prepared in the source, not built:
+
+- MoltenVK with mesh shaders, built from fixed sources
+  ([`build-moltenvk.sh`](../../tools/ios/build-moltenvk.sh)). Two mesh programs of the
+  driver's tests translate to Metal with it, with and without the vertex values. No
+  Metal compiler or GPU has seen the result.
+- The driver's memory budgets follow what iOS still allows the app, so its texture and
+  image caches shrink before the app is ended.
+- `bash "$HOME/recompilex-build.sh" player` builds the whole player on the Mac.
+- Version 17 of the tweak raises the priority of the driver's threads
+  (`APS5_THREAD_PRIORITY=high`) and of the game's, and records where the time goes.
+
+**Native 16-bit floats make PRAGMATA three times as fast; the cause of the silence (December 24, 2026, user report and log).**
+With version 15 of the tweak the driver used the phone's 16-bit floats.
+
+- *Speed.* The GPU needed 81 to 96 ms per frame in the logos and the opening video,
+  instead of 258 to 282 ms. The user reports 6 to 8 frames per second. No shader failed
+  to compile. In the last windows a sampled frame of about 90 ms divides into about
+  40 ms of compute, 25 ms of drawing, 10 ms of copies between images and guest memory
+  and smaller parts.
+- *No sound: a second stream cannot open.* The game creates two `sceAudioOut2` contexts.
+  The first has one port of two channels and gets the phone's output. The second has the
+  main port with twelve channels, and SDL refuses it: `Audio device already open`. SDL
+  marks CoreAudio on iOS as a driver with one default output and allows one stream on
+  such a driver. The trace shows that the main mix does carry sound for about six
+  seconds. SDL is now patched for iOS, where each stream has an audio queue of its own.
+- *Correction.* The earlier entry names the mixer jobs of `libSceAcm` as the likely cause.
+  The game did not call them in this run.
+- The run ended when the user quit. It did not reach the secure connection, so the
+  certificate list is still untested.
+
+Version 16 of the tweak removes the limit in the installed library. It is tested on the
+host and against the code of that library, not on the phone. The player now keeps its
+shader cache in the app's caches folder, so an app update no longer deletes it.
+
+**PRAGMATA runs for almost six minutes; no sound; ninth stop (December 24, 2026, user report and log).**
+With version 14 of the tweak the game went past the settings screen and stopped after about
+340 seconds.
+
+- *16-bit floats are exact on the A20 Pro.* All 143,363 results of the tweak's own
+  measurement match. The driver did not learn this: the tweak looked for the driver
+  library by the name `sceAgcDriverAcquireRazorACQ`, which is in the symbol table of the
+  library but not among its exports, where NIDs replace such names. The run therefore
+  used the emulation again, at 258 to 282 ms of GPU time per frame. Version 15 finds the
+  library by its file name.
+- *The stop.* `SSL: cannot open the system CA list`. The game opens a secure connection,
+  and libkernel finds no list of root certificates on iOS. The packaged player now
+  carries one, and version 15 of the tweak supplies one for the installed player.
+- *No sound.* The game mixes its sound with `sceAcm_Panner` and `sceAcm_ConvReverb_SharedInput`.
+  `libSceAcm` encodes these jobs and does not run them, so their outputs keep what they
+  held before. That is the likely cause. It is not proven: no run has traced the audio
+  output. The upstream project does not run them either (`e5c728b7`). Version 15 logs
+  what the game passes, because the format of the parameters and gains is unknown.
+
+**PRAGMATA plays its opening video and reaches its settings screen (December 24, 2026, user report and logs).**
+With version 13 of the stop-report tweak the video started, delivered pictures and was
+closed by the game. The player then quit from the settings screen after 203 seconds.
+The converted video callbacks were therefore the cause of the eighth stop.
+
+- *Speed.* The driver spent 264 to 288 ms of GPU time per frame before the video, about
+  3 frames per second, and 412 to 507 ms from the video on, about 2. The most expensive
+  timed shader took 30 to 225 ms per use. Much of the time lies outside the timed
+  ranges, so the split between shaders is not reliable.
+- *`APS5_FAST_F32`.* The second run stopped after 140 seconds. The compute shader of
+  4.6 MB failed in every way with 280 to 690 MB free on the phone. It has almost the same
+  size in this mode (1,300,891 instead of 1,302,585 SPIR-V words), while the lighting
+  shaders shrink from about 403,000 to 241,000. The run ended before a screen that could
+  be compared, and nothing in it shows that the mode is faster.
+- *Cause of the large shader.* It is emulated 16-bit float arithmetic: 3,218
+  conversions to f32, 2,482 back, and 1,092 corrections for double rounding. The driver
+  has a native f16 path, but MoltenVK does not report that `half` keeps denormals, so
+  the path is off on every iPhone.
+
+The source now measures f16 arithmetic on MoltenVK at startup and uses native f16 when
+it is exact. In a test of 16 packed and 16 scalar multiply-adds the Metal source shrinks
+from 101,903 to 20,987 bytes. The probe, both of its outcomes and the existing f16 tests
+pass on llvmpipe treated like MoltenVK. Version 14 of the tweak makes the same
+measurement for the libraries that are on the phone. Neither has run on an Apple GPU.
+
+**PRAGMATA shows its first screens (December 24, 2026, user log and screenshots).**
+With version 12 of the stop-report tweak the health warning and the publisher's logo
+appeared, at about 2 frames per second. The app closed after 180 seconds, when the
+opening video should have started.
+
+- *The large lighting shader.* A copy that no cache could know compiled in 7.1 seconds
+  before the game started, with the options that failed in the game. This supports the
+  lack of memory as the reason. The game itself got its libraries and pipelines from
+  iOS's cache.
+- *A second large shader.* A compute shader of 1,302,585 SPIR-V words and 4.6 MB of
+  Metal source ended Apple's compiler during the game, with 187 MB free on the phone.
+  Compiled for size it worked, in 23 seconds, and its pipeline took 22 more. Trying it
+  again unchanged failed within 4 ms, as before.
+- *The end.* The log stops without a report, 2.5 GB below the app's memory limit, after
+  the game mapped 21 MB. This fits the stored video callbacks that `762ab7c2` converts
+  in the source and the library on the phone does not. It is not proven: iOS leaves no
+  trace of such a stop.
+- *Speed.* The driver measured 412 to 506 ms of GPU time per frame. The CPU use was 21
+  to 23 percent. The game draws into 3840x2160 buffers although the driver reports a
+  1080p output for this screen.
+
+Version 13 of the tweak converts the callbacks of `sceAvPlayerInitEx` in the running
+game, logs the video calls and can set driver variables. It is tested on the host only.
+Two builds exist for the next run: both time the GPU work of every fifth frame
+(`APS5_PROFILE_GPU_EVERY`), and one also sets `APS5_FAST_F32`. On the phone the startup
+probe finds 537 of 5,472 results that differ from the exact denormal and NaN rules, so
+every shader imitates them. How many of these are NaN payloads is not known.
+
+**The unchanged shader compiles before the game runs (December 24, 2026, user log).**
+With version 11 of the tweak, Metal returned the library and the pipeline of all the
+first eight versions within 2 ms, including the unchanged source. That is too fast to
+compile 2.4 MB, so iOS most likely had them in its shader cache from an earlier start
+of the game, when the tweak had compiled them. The log shows one start only and does
+not prove it. The run then stayed in the ninth version, compiled without optimization,
+until the user quit; the time limit was only checked between versions.
+
+The likely reason for the failure in the game is therefore memory: before the game
+starts the app uses 30 MB, at the failure 5.5 GB. Others report a memory limit of the
+compiler process, on macOS a soft limit of 500 MB, which counts when memory is short.
+On the phone neither the limit nor the reason is measured yet.
+
+Version 12 compiles the shader before the game and again when the game asks for it,
+with a new comment each time so that no cache can answer, and logs the memory of the
+whole phone. Both phases have a time limit that holds during a compile. It then gives
+the game the library that worked. It is tested on the host only.
+
+**The shader that ends Apple's compiler (December 24, 2026, user log).** Version 10 of
+the stop-report tweak worked on the phone and caught it: the title's lighting pixel
+shader, 403,348 SPIR-V words and 2.4 MB of Metal source, with 30,000 lines in one
+function. The compute shaders built in the same run have up to 9,780 words. All five
+compile settings failed, four after about 1.6 seconds and one within 5 ms, when the
+compiler had probably not started again. Fast math made no difference.
+
+Stock clang 18 compiles the same source on Linux with a stand-in for Metal's library:
+10 seconds, 290 MB and 100,000 lines of LLVM IR in one function. The source is
+therefore not malformed. Whether Apple's compiler meets a memory limit or a bug is not
+known.
+
+SPIRV-Cross writes `static inline __attribute__((always_inline))` before every Metal
+function and ignores `DontInline`. The functions that `SpirvOutline` and the memory
+helpers create for shared code are therefore copied back into the caller on iOS.
+
+Of the shader's instructions, 253 blocks record a fault of the flattened resource
+table, each with an atomic loop, and 1,427 flush a denormal. With those, the products
+and the NaN rules in functions that are not inlined, and the three largest blocks in
+functions of their own, the largest function falls to 21,000 lines of IR.
+
+Version 11 of the tweak can compile versions of a shader before the game starts and use
+the first that works. The versions hold the game's code and are not in the repository.
+It is tested on the host only.
+
+**Sixth stop passed on the phone, seventh stop is Apple's shader compiler (December
+24, 2026, user log).** With the larger plan the gray start screen came within seconds
+and PRAGMATA ran for 18 seconds. Area 0 now reaches 12.5 GiB, just past the 12 GiB of
+the previous plan. The app used 5.5 GB and iOS allowed 2.6 GB more. The shader cache
+had 3,702 hits.
+
+The presenter thread then built a graphics pipeline whose fragment shader MoltenVK
+could not compile: `Compilation failed due to an interrupted connection:
+XPC_ERROR_CONNECTION_INTERRUPTED. This error occurred after multiple retries`. iOS
+compiles Metal source in a separate process, which ended each time it tried this
+shader. Whether it crashes or runs out of memory is not known, and the log does not
+name the shader. Turning fast math off, which avoids one known crash of that
+compiler on large fragment shaders, should not help: the game shaders ask for signed
+zeros, infinities and NaNs, so MoltenVK should already compile them without it.
+
+Version 10 of the stop-report tweak logs each pipeline's shaders, writes the Metal
+source of a failed shader to the log and compiles it again with other settings. It is
+tested on the host with a stand-in for Metal and has not run on a phone.
+
+**The larger plan is converted (December 24, 2026, user log).** The plan had been in
+the wrong folder. The next conversion found 837 cached objects and compiled three:
+`Image.s`, which is assembled every time so far, and two C++ files, as expected for the
+two places the plan changes. The game library's SHA-256 changed. RxProbe did not log the
+converter's `memory plan` lines, because it kept at most one ordinary line per second.
+It now always keeps them, and those about instructions without a translation. That
+change is not built yet.
+
+Each PRAGMATA conversion leaves about 2 GB in RxProbe's Documents: a 1.19 GB copy in
+`RecompileX-Linked`, the IPA and its ZIP.
+
+**The larger plan has not run yet (December 24, 2026, user log).** The test IPA works:
+the arena ends at `0x7bcfac8000` and the host got 16 GiB. The game still used the
+previous plan (area 1 at `0x7300000000`, the main pool at `0x7400000000`) and stopped
+at the same request. The converter never reuses an earlier linked game, so the
+conversion either did not run or did not find the plan in `Documents/MemoryPlans`.
+
+The shader cache lies in the app's own folder (`shader_cache` beside the executable),
+so every update of the app deletes it. This run wrote 3,883 entries again, about
+3.4 GB, with no hits, while the run before it had 816.
+
+**Fifth stop passed on the phone, sixth stop answered with a larger memory plan
+(December 24, 2026, user log).** PRAGMATA ran for 155 seconds and showed its gray
+start screen. It stopped when area 0 had no room for a block of 128 MiB: the game's
+allocator returned address 0, and `sceKernelBatchMap` rejected it. The area spanned
+12,180 of its 12,288 MiB, with 1,450 MiB mapped. Two reservations of 4 GiB took most
+of it. The app used 4,956 MB of memory, and iOS allowed 3,235 MB more.
+
+The host got half of the usable address space, 31 GiB, and the log shows it using
+about 1 GiB. It now gets at most 16 GiB, so the game's part grows from 31 to 47 GiB,
+and the [memory plan](RECOMPILER.md#memory-plan-for-one-title) gives area 0 31 GiB
+instead of 12. The rule and the plan are tested on the host only. For the phone, a
+test IPA carries Release 3's `libc.prx` with this rule changed in one instruction, and
+the plan can be replaced in the `MemoryPlans` folder without a new RxProbe.
+
+Four shaders fail because `v_permlanex16_b32` needs lanes that a host subgroup does
+not have, and four because the device has no multisampled storage images. 104 were
+left for their first use because they jump to a computed address.
+
+**Fourth stop passed on the phone, fifth stop fixed in the source (December 24, 2026,
+user log).** With the [memory plan](RECOMPILER.md#memory-plan-for-one-title) PRAGMATA
+maps blocks at `0x7500000000` and `0x7300000000`, 367 MiB in all, and registers its
+shaders. Areas 2 and 3 were not used yet. The game then stops at `0x554c39`:
+`lock bts [rdi], r8` had no translation. The translator handled `bt`, `bts`, `btr` and
+`btc` on memory only with a constant bit number. It now handles a register too, which
+selects a word before or after the address. `rx_bit_strings` compares all four, with
+and without `lock`, in 16, 32 and 64 bits, with the host CPU. This is not built or run
+on the phone yet.
+
+The conversion now logs every instruction without a translation, with its count.
+Version 9 of the stop report tweak listed the same from the converted game: `lock bts`
+and `lock btr` with a register, `adcx`, `vaesenc`, `vaeskeygenassist`, `cld` and
+`monitorx`. The compiler drops code behind such an instruction, so the list can miss
+their neighbours. The translator now has `adcx`, `adox`, all six AES instructions,
+`pclmulqdq`, `crc32`, `movntss` and `movntsd`. `cld`, `emms`, `clflush`, `clflushopt`,
+`monitorx` and `mwaitx` do nothing, which their definition allows for a program that
+never sets the direction flag. `rx_crypto` and `rx_crypto_vex` compare them with the host CPU, except the
+hints. Two functions for each of 1,119 intrinsics of GCC's headers for this CPU showed
+what is still missing: the AVX2 gathers, `vpcmpistrm`, `vpcmpestrm`, `vpcmpistri`,
+`vpcmpestri`, `vmpsadbw`, `vmaskmovdqu`, SHA, `pushfq`, `popfq` and `rdpmc`. No header
+that the cache key covers changed, and another game's translation is unchanged.
+
+The tweak also listed 828 imports. The libraries of Release 3 export all of them. Six
+only stop the game, all for PlayStation VR2 controllers (`scePadVrController...`).
+Functions that stop only in some cases were not searched completely.
+
+PRAGMATA imports 17 functions of `libSceAvPlayer.native`. That library had the fault of
+the third stop: it called the game's memory, file and event functions at guest
+addresses. The source converts them now. `guest_avplayer_stored_callbacks` crashes on
+the host without the conversion and passes with it. The library in the player IPA still
+has the fault. `libSceNpWebApi2` and `libSceShare` take callbacks too, but never call
+them.
+
+`0x3c00000000` at `0x8b7e7b5` is not an address: the game stores its halves as two
+32-bit values. The two other places that looked related, `0x1926302` and `0x1926515`,
+pack sizes and physical offsets in one number. The plan needs no more changes there.
+
+In the same log four shaders fail with `storage image multisampling is unavailable on
+the target device`, and MoltenVK reports `mesh=0`. Neither stopped the game.
+
+**Fourth stop explained (December 24, 2026, user log).** Version 7
+of the tweak shows that PRAGMATA chooses its graphics addresses itself, from
+constants in its code. One function registers four areas:
+
+| Area | Address | Size |
+| --- | --- | --- |
+| 0 | `0x2000000000` | `0x1c00000000` (112 GiB) |
+| 1 | `0x1d00000000` | `0x2ffff0000` (12 GiB less 64 KiB) |
+| 2 | `0x1b00000000` | `0x200000000` (8 GiB) |
+| 3 | `0x1ac0000000` | `0x40000000` (1 GiB) |
+
+It maps blocks of 64 KiB or 4 MiB into them with `sceKernelBatchMap`. All 133 GiB
+lie in the range iOS keeps unmappable. The space above `0x7000000000` ends at
+`0x7fc7d68000`, 63 GiB in total, and also holds the game library, the host and the
+rest of the guest's memory. Moving the areas is therefore not enough: they have to
+shrink too. Replacing the constants by value is unsafe, because the same values are
+used as bit flags: `0x2000000000` appears 72 times in the code. No general method
+that fits has been found. The remaining method is a memory plan for this title, a
+list of instruction addresses with replacement constants.
+
+**Third stop fixed on the phone, fourth stop open (December 24, 2026, user log).** With
+the `libSceJson2` fix PRAGMATA passes `Initializer::initialize`, starts its threads,
+opens its window and creates the Vulkan device and a 2034x1398 swapchain. It then
+allocates `0x2bcc00000` bytes of direct memory and calls `sceKernelBatchMap` for
+`0x10000` bytes at the fixed address `0x2000000000`, called from `0x5cba5a`. iOS keeps
+`0x1000000000` to `0x7000000000` unmappable, so the call stops the game. No reservation
+in the log returned that address, so the game chose it itself. Version 7 of the tweak
+logs where the address comes from, and leaves the signature check, which had answered
+its question, to a separate thorough build.
+
+**Third stop found and fixed, host-tested (December 24, 2026).** In the version 6
+run all 290,527 signed pages of the game library match and every code page loads, so
+the signature is not the cause. The last sample is inside
+`sce::Json::Initializer::initialize`, called from `0x1923fce`, where the game passes an
+allocator object. `libSceJson2` read the allocate method from the object's guest table
+and jumped to the guest address, which is not executable. Mortal Kombat's
+reachability callback failed the same way on December 18, where the crash report named
+a code-signing kill inside `rx_guest_image`. The library now converts the allocator's
+methods and the allocation functions of `AllocParamRtti` with `rx::GuestCallable`.
+`GuestJsonStoredCallbacks` runs both paths on Linux with `APS5_RX_GUEST`: the previous
+library jumps to the guest address and crashes, the fixed one passes.
+
+**Failed diagnostic run (December 24, 2026, user log).** Version 4 of the tweak
+stopped the game itself, so the run says nothing about PRAGMATA. It stood in for
+`Aps5StartGuest_nid_no_patch` and looked for the original with `RTLD_NEXT`, which
+on Apple searches only the libraries the caller was linked against. It also looked
+for `libkernel.prx` through a symbol that is in its symbol table but not in its
+exports. The log does show that import entries in `libc.prx` can be redirected and
+that the exception port is accepted on the phone. Version 5 replaces no function
+and exports none, a test checks that, and each symbol it looks up was checked
+against the export tries of the released libraries. It has not run on a phone.
+
+The player log also contains 16 duplicate SDL Objective-C class warnings
+involving `libSceAgcDriver.prx` and `libSceAudioOut.prx`, which both link
+`SDL2-static`. Dreaming Sarah prints the same warnings and plays. No SDL change is made.
+
+The existing Preview 4 task is suspended. The
+authenticated GitHub API shows the user-created prerelease draft at the
+requested title/tag, targeting `405ab8039d5a3dbb6d85fa46dbbe037a1bb1ec39`.
+Its body is empty and its only asset is `RxProbe-CURRENT-unsigned.ipa`,
+29,046,299 bytes, with API-reported digest
+`sha256:2ea4b03745aa57b22294eaa36d06e1e1efc28b1effffa7ff98c7caa236dd561a`.
+The binary could not be downloaded through the available GitHub API tool, so
+IPA/ZIP integrity, build provenance, architecture, toolchain, embedded player,
+licenses and the actual checksum remain unverified. No build manifest,
+conversion report, matching empty player or PRAGMATA screenshot is available
+locally. The repository About description still has its previous text; the
+browser session is signed out and no repository-description write tool is
+available. The physical milestone is recorded as user evidence only.
+
+User-reported measurements are kept distinct by attempt: the original full
+compilation completed 839 jobs over 84,258.5 seconds and produced
+1,298,573,720 bytes of object data before an older packaging bound rejected
+the output. A later cache-recovery report recorded 838 verified objects, one
+expected assembly miss, zero uncached C++ bytes and a 21.1-second compilation
+stage. The final report gives a 1,189,381,848-byte library, 443,485,195-byte
+IPA, 443,485,341-byte LiveContainer ZIP and a 32.9-second packaging stage.
+Those stage figures are not a single-run timing. The documented translation
+counts of 328,655 functions and 32,036,061 instructions are corroborated by
+the earlier physical conversion record. The latest generated-source byte
+count was not independently available, so it is omitted from release claims.
+
+The Preview 4 draft is in
+[`docs/dev/recompilex-preview-2026-12-23.md`](recompilex-preview-2026-12-23.md).
+It is not a published release. Its user-facing description must not call
+PRAGMATA playable. Dreaming Sarah and Mortal Kombat: Legacy Kollection retain
+their previously demonstrated gameplay status. For the current PRAGMATA
+runtime investigation, first identify why the branch target at the recorded
+guest address is not translated or bridged; examine the 16 duplicate SDL
+class warnings separately without assuming they caused the stop.
+
+## Historical conversion and recovery record (superseded where noted)
+
+- **PRAGMATA conversion and physical cache reuse (user-reported).** On iOS 27.3 through LiveContainer, the earlier attempt completed 839 compiler jobs in 84,258.5 seconds, produced 1,298,573,720 bytes of object data, and linked in 1.2 seconds. Packaging failed with “game library size is outside the supported bounds.” That build was `799a2775790c162f12b1b87c0709e74cf144f603`; its linked `Game.dylib` size was not supplied. `Documents/ConvertCache/PPSA02530` remains backed up (about 1,701 items / 1,189,971,602 bytes); no linked dylib was found there. On integrated revision `6cbfb6ef95f56034d9a7ea962a9f56afbe7580f8`, the later physical preflight found 838 verified object hits, one expected assembly miss and zero uncached C++ bytes. Translation took 51.8 s, compilation 21.1 s and linking 1.2 s. The app then force-closed at `preserve linked output…`; no `Documents/RecompileX-Linked` directory or actual linked-library size was reported. The newest interrupted attempt was recovered by the journal. Cache compatibility is now physically confirmed for those 838 objects; the preservation cause remains unknown.
+- **Preservation-stage source audit (focused implementation; physical cause unconfirmed).** In source revision `6cbfb6ef95f56034d9a7ea962a9f56afbe7580f8`, `ConvertGame` repeated `InspectBase` after native linking but before `PersistLinkedGame` created the recovery directory. The same base had already been inspected during the initial base stage. The repeated inspection parses ZIP central records and inflates bounded app metadata/executable entries (the metadata limit is 64 MiB), not the linked dylib. The correction reuses the inspected framework-name vector and does not retain the base Info.plist buffer through the long conversion. Before preservation, it logs the actual linked file size with checked 64-bit conversion. `PersistLinkedGame` checkpoints source size, Mach-O metadata/hash validation, base IPA hashing, bounded copy, copied-file hash, manifest sync and publication; copy progress is recorded every 256 MiB and cancellation is checked during the 1 MiB buffered loop. `InspectGameLibrary` reads a 32-byte header, load commands and export trie each bounded by the 64 MiB metadata policy, then hashes in fixed chunks; no whole-library allocation exists on that path. The absent recovery directory is consistent with termination before entering `PersistLinkedGame`, but no detailed pre-fix substage record exists, so this is not a confirmed root cause. Compiler job diagnostics also now identify the source after `-c`, skipping option operands such as `-I <image-dir>`; the previous report could label the assembly job as C++/`-I`.
+- **Packaging limit correction and linked-output preservation (local host validation; iPhone retest pending).** `GameArtifactStreamLimits` raises the app's member ceiling from the old 1 GiB default to the lesser of its 3 GiB aggregate expansion policy and ZIP32's reserved-sentinel-safe 4,294,967,294-byte maximum; aggregate expanded content remains 3 GiB and the archive wire-format ceiling remains 4,294,967,294 bytes. It does not remove archive bounds. A ZIP32 stored wrapper also cannot carry ZIP64 sizes. The packager still requires the unsigned RecompileX base, validates the ARM64 iPhoneOS `MH_DYLIB`, `@rpath/Game.dylib`, required exports, framework/system dependencies, load metadata and archive records, then verifies IPA and stored ZIP contents/hashes. Ad-hoc library signatures are permitted because LiveContainer re-signs the library; signed/provisioned base apps are rejected. Current parser ceilings are not a claim about LiveContainer or iOS installation-size limits. The newly created linked recovery copy is inspected and hashed before publication under `Documents/RecompileX-Linked/<attempt>/Game.dylib`; its manifest records the base IPA SHA-256. It is no-overwrite and separate from compiler cache. In-app cleanup now preserves direct paths under this recovery root. Host synthetic fixtures verify >1 GiB-profile selection, actual-size diagnostics above the 3 GiB bound, linked manifest hashes, no-overwrite and packaging from the retained output. The actual PRAGMATA library size is not available, so no artifact size comparison is claimed yet.
+- **Non-destructive cache preflight and user authorization (host-tested; prior physical result available).** Before compiler jobs, the converter reports verified cache hits and every miss reason (missing object, missing/malformed digest sidecar, wrong Mach-O type, digest mismatch or status/read error). The published object identity material and `recompilex-object-cache 1` version are unchanged; inspection does not delete or rewrite prior entries. The app asks before substantial uncached work: multiple C++ misses, at least 64 MiB aggregate uncached C++, an individual C++ unit at least 8 MiB, at least 100,000 instructions or a function at least 16 MiB. The user reports that integrated revision `6cbfb6ef95f56034d9a7ea962a9f56afbe7580f8` validated 838 object hits, one expected assembly miss and zero uncached C++ bytes. The backed-up cache itself is not mounted in this workspace.
+- **Pause/resume and journal recovery (host-tested; Apple UI not compiled here).** Pause is persisted immediately, takes effect at translation function checkpoints and stops further compiler-job admission while active in-process compiler calls finish. Linking pauses at stage boundaries; packaging checks pause in its streaming progress callback. The `Resume Conversion` button resumes an in-process pause, or after app restart/reboot/update reopens the local game-folder and base-IPA pickers and starts a cache-validated recovery attempt. Exact translation-stage resumption is not implemented: translation is repeated, and an interrupted active compiler job repeats unless its validated object was atomically published. Completed object entries remain reusable across compatible app updates. A successfully linked library is retained separately so packaging can be retried without compilation. The journal now chooses the newest attempt rather than allowing an older interrupted report to hide a newer terminal failure; it preserves bounded checkpoints/progress and reports whether terminal state was published and durable. UI refreshes the previous report when its contents or selected journal changes. No iOS physical pause/reboot test has been performed.
+- **Current preservation regression validation.** The full `test-host.sh` run passed, including the 38-case game-package suite (with a 1 GiB+1 sparse ARM64 library interrupted after 256 MiB, then retried and fully hashed/manifested), 70 PKG tests, 18 cache tests, 30 orchestration tests, 16 link-input tests (one existing skip), 115 nested preflight cases (104 passed, 11 existing skips), the assembly/C++ source-argument regression and the remaining host groups. The dedicated 38-case game-package suite also passed ASan/UBSan with LeakSanitizer disabled. Strict GCC conversion-warning checks, `check_conventions.py`, `debt_fold.py --check`, shell syntax and `git diff --check` passed. Revision `6cbfb6ef95f56034d9a7ea962a9f56afbe7580f8` did physically validate 838 existing objects; this new focused correction has not been Apple-built or physically tested.
+- **Measured performance work remains separate.** The latest run's 84,258.5-second compilation is evidence of a costly path, but no per-job journal or exact library size was provided here. No compiler optimization, LLVM pin, source-unit partition or cache-key change is included in the immediate recovery changes, protecting possible valid 799a277 cache hits. Diagnose the duration only after recovery has safely preserved and inspected the cache and a new report can identify hit/miss reasons and job timings.
+
+- **Earlier native compiler termination report (superseded by the completed 839-job report above).** The previous physical run completed 12/93 jobs and stopped with Part0000 active after Part0064 took 3,757.7 seconds. That run's footprint and free-storage readings do not describe the later successful compilation/linking report. Preserve this history, but do not use it as the current conversion state.
+
+- **First automated local-build preflight on the M4 Mac mini (user-reported, source `9f3e6edb8cf0f33eaccad48174df9a18cd42a06c`).** Launcher installation, `doctor`, LLVM cache validation and historical verified-baseline migration succeeded. The first automated local build stopped in the 30-test orchestration suite before an integrated Xcode build; two tests failed. The detached-worker test expected the Linux-only `require macOS` error, while Darwin correctly proceeded to the missing-origin error in its synthetic repository. The launcher test restricted `PATH` so `dirname` was unavailable, and the script then resolved its paths incorrectly. The regression now checks failure-state and lock-lifetime invariants without asserting an OS-specific message. `build-local.sh` derives its location with Bash parameter expansion and built-in `cd`/`pwd`, and uses a PATH-resolved Homebrew command before the standard `/opt/homebrew/bin/brew` fallback. The corrected orchestration suite passes 30/30; the full Linux host preflight passes 310 Python cases (298 passed, 12 existing skips), including 70/70 PKG tests. Shell/Python syntax, convention and debt checks pass. The M4 must rerun read-only preflight to establish macOS acceptance. LLVM, ccache, the migrated baseline and successful artifacts were not rebuilt or modified, and no integrated build started.
+- **Unified local Mac mini build automation (portable implementation; Darwin execution remains pending).** Published in `72d4d3de30243a64ec68301c1df0641c088a4280`. The user reports a successful, artifact-verified integrated baseline at `1ef6d96957bd179e3a3ebc6d475b1315c4e8bcc9`, on an M4/16 GB Mac mini with Xcode 27.3 build 27C47, iPhoneOS SDK 27.3, and the existing pinned LLVM 18.1.3 prefix (83 ARM64 archives, 209 MB; cache key `75f29e98cd19016ac0b807f256a2510003fc7f14daf6721b0e27a9d3d4ccc6eb`). Its IPA SHA-256 is `b202ffbb0c34848a5f38741d0dd8a9dda7ccfcff0f780ec92e50ad6b73b18f7b`; its LiveContainer ZIP SHA-256 is `80e4e535bf5d3fd9fd3820c1c23fd9cd94a4ed6a97559122dcb7b43d5142b96c`. The maintained shell launcher initializes Homebrew, optionally imports the existing `recompilex-env.sh`, explicitly selects Xcode AppleClang, and preserves the one existing ccache directory with a 4 GB default. The LLVM rebuild path alone defaults to four LLVM jobs. The detached worker propagates its flock descriptor through stage subprocesses, so a surviving child retains build exclusion if the Python worker exits; process-based tests cover that case. A synchronized change to the orchestration module triggers an in-place `exec` handoff pinned to the fetched revision while carrying the same attempt ID and lock descriptor. Build publication records `verified` before atomically replacing the latest-success pointer, then `published`; a failed pointer replacement preserves the prior pointer, and a post-pointer state write failure does not reverse published success. The prior Mac baseline can be registered only by `migrate-baseline`, after full app provenance, source revision, IPA, ZIP and manifest verification; the command will not overwrite a different existing latest success or any baseline file. `log --follow` follows the pending-log to revision-log hard-link transition and stops on terminal state; interruption of monitoring does not signal the build. Preflight is rerun for each attempt because current identity validation covers source, SDK, compiler and dependencies together; no cross-attempt reuse is claimed. The dedicated orchestration suite passes 30/30 and the complete host preflight includes 70/70 PKG cases. The current Linux workspace cannot validate Darwin `flock`, Homebrew, Xcode, `caffeinate`, or macOS filesystem synchronization behavior.
+- **Earlier PRAGMATA translation/compile checkpoint, superseded by the completed 839-job report above (user-provided, iPhone Duo/A20 Pro, iOS 27.3, LiveContainer).** This earlier report recorded 52.8 seconds translation, 0.7 seconds image generation, a 224,287,088-byte ELF, 328,655 functions and 32,036,061 instructions. It reported 5,902,705,266 generated bytes and a largest unit of 186,582,279 bytes. Compilation began with 35 misses and terminated before progress; its persistent journal recovered after relaunch. Its stage memory readings remain historical and did not establish compiler peak or a cause. The subsequent report confirms that a later attempt completed all 839 jobs and linked; it gives no updated translation metrics.
+- **Compiler diagnostics and resource admission update.** Job records expose the Clang driver call, frontend/IR invocation, optimizer-pipeline setup callback, and successful compiler-instance release when observed. These boundaries do not time individual LLVM passes. A 15-second sample identifies active units and their last callback boundary. The first object is serialized; after any successful first job, 5 GiB available memory permits two ordinary workers and 7 GiB permits up to three, capped by the request and three-worker ceiling. Complex units and assembly run exclusively. The 8 MiB complexity-weighted target and checked storage estimate are documented in `RECOMPILER.md`. Verified iOS object/source cleanup occurs only after object and digest validation. This change is host-tested; embedded LLVM 18, Apple SDK and physical validation remain outstanding.
+- **Whole-function compilation-unit targeting, measured on synthetic host fixtures.** A locally rebuilt GCC 14.2 host `rx` was run against original synthetic ELF code. On a 4 MiB executable/4,096 varied functions/4,176,486-instruction input, fixed 8-way output measured 65,930,364 generated bytes, 8,228,380-byte largest part, 2.913 s and 8,146,944 sampled RSS bytes; 64 KiB targeting emitted 65,983,803 bytes across 1,145 units, largest 185,105 bytes, 3.119 s and 8,015,872 sampled RSS bytes. Targeted inventory repeated byte-identically at 3.221 s/8,302,592 sampled RSS. On a 16 MiB executable/4,096 varied functions/16,759,398-instruction input, fixed 8-way output measured 259,027,161 source bytes, 32,444,676-byte largest part, 11.663 s and 20,787,200 sampled RSS; 64 KiB targeting emitted 259,176,856 bytes across 3,193 complete-function parts, largest 452,703 bytes, 12.456 s and 20,660,224 sampled RSS. Repeated targeted output was byte-identical. The larger fixture's maximum generated function was 452,656 bytes; a separate single-function case remained one 4,522,388-byte unit and was not split. The stripped synthetic unwind fixture discovered 256/256 functions. These are translator-only Linux measurements sampled at 100 ms; they do not measure Clang, objects, LLD, iOS memory or PRAGMATA code.
+- **PRAGMATA large-executable report (user-provided, 2026-12-21 04:21:32 UTC; physical iPhone, iOS 27.3, LiveContainer).** The locally available PRAGMATA game folder was recognized; its `eboot.bin` is reported as approximately 220 MB. The base IPA with 416 frameworks was processed in 0.1 s, SELF unwrap completed in 0.8 s, and relinking completed in 4.6 s. All 1,654 NID references were processed. The UI then displayed `translate...` and the app ended a few seconds later without reporting translation completion, ARM64 compilation or native linking. No corresponding new iOS Analytics entry was observed. This does not identify the cause. Memory pressure is a leading hypothesis only; a native fault, assertion, stack exhaustion, overflow or malformed analysis state remain possible. PLT replacement messages around `0x8fc1e30`–`0x8fc1f60` are not established errors and do not justify title-specific patches.
+- **First Mac mini integrated build and file-size portability correction (user-reported; source revision `f7102d6bcd9332511142872d24478e852ed961c6`).** The Mac host preflight passed, native recompiler CTest passed 4/4, and the Python host preflight passed 280 cases (269 passed, 11 skipped). Dense tests passed for a 220 MiB payload/1 MiB executable and a 64 MiB payload/32 MiB executable; dense 220 MiB guest-image streaming passed. Locally built LLVM 18.1.3 from pinned revision `c13b7485b87909fcf739f62cfa382b55407433c0` completed 2,515 reported build steps (283 host TableGen plus 2,232 iOS LLVM/Clang/LLD) in 14m43s; the installed prefix contains 83 static archives/209 MB and passed ARM64 checks. The full integrated build then failed at `tools/ios/convert/Convert.cpp:338`: `std::max(uint64_t, filesystem::file_size result)` deduced `unsigned long long` and `unsigned long` as different `_Tp` types. No IPA or physical PRAGMATA retest resulted. The correction adds checked normalization of filesystem sizes to 64-bit before aggregation and max comparisons, preserving error-code diagnostics and sum overflow checks; the ELF size reader and translation-output size reader use the same checked conversion. A regression explicitly instantiates `std::max` with a normalized source type distinct from `uint64_t` (selected as `unsigned long` or `unsigned long long` at compile time), and checks representable bounds. No LLVM pin, source-fetch/build script, or installed cache identity was changed. The new Linux tests and strict GCC checks pass; AppleClang/Xcode 27.3 compilation remains pending on the user's Mac. The next action is a local integrated IPA rebuild using the existing validated toolchain prefix, followed by physical PRAGMATA conversion testing; no remote build is authorized or needed.
+- **Second Mac mini integrated build and task VM metric correction (user-reported; source revision `85303ca7c7716983818cbca5fee4a6ed11d6aa5c`).** The corrected revision passed the Mac host preflight, the 70/70 dedicated PKG sanitizer cases, generated iPhoneOS SDK 27.3 settings and revision-bound host stamp; it reused the existing LLVM 18.1.3 prefix. The integrated build began 2026-12-21 21:37:26 PST and stopped at 21:38:05 PST (39 seconds, exit 1). The sole reported error was `Main.mm:93`: `task_vm_info` has no `peak_phys_footprint` member. The previous `Convert.cpp` `std::max` diagnostic did not recur. Official XNU 11215.1.10 source for the iOS 18 generation exposes `ledger_phys_footprint_peak` at VM-info revision 3 and computes it through `ledger_get_lifetime_max` for the physical-footprint ledger when the requested input count reaches `TASK_VM_INFO_REV3_COUNT`; `phys_footprint` is revision 1. The implementation requests revision 3, gates each value on its own returned-count threshold, and reports the peak as a kernel process-lifetime physical-footprint peak. It never substitutes `resident_size_peak` and treats a negative signed ledger value or short result as unavailable. The separate RxPlayer current-footprint overlay now requests/checks revision 1. Free storage is also reported unavailable if Foundation supplies no value instead of formatting a fabricated zero. References: [XNU 11215.1.10 task_info.h](https://github.com/apple-oss-distributions/xnu/blob/8d741a5de7ff4191bf97d57b9f54c2f6d4a15585/osfmk/mach/task_info.h) and [XNU 11215.1.10 task.c](https://github.com/apple-oss-distributions/xnu/blob/8d741a5de7ff4191bf97d57b9f54c2f6d4a15585/osfmk/kern/task.c). A portable helper test covers query failure, short revision counts, valid zero/current values, valid kernel peak and invalid negative peak. A Mac preflight syntax-only check now compiles `Main.mm` for base, toolchain-only and full conversion/player-update defines plus `Player.mm`, targeting arm64 iOS 18.0 before any full build; this check does not link. This workspace has no Apple SDK/Xcode, so neither the new Objective-C++ code nor the syntax preflight has run here. No IPA was generated and physical PRAGMATA retesting remains pending.
+- **Current implementation checkpoint — streamed large-file translation, host validated; Apple/iPhone validation pending.** `ElfImage::Load` maps the source ELF read-only and reads file-backed PT_LOAD spans on demand instead of allocating a contiguous buffer from the lowest to highest guest address. `ReadJumpImports` scans ELF dynamic metadata and relocations through bounded file reads without materializing `GuestImageLayout.bytes` before translation. The output-directory translation API counts source bytes first, then re-decodes and writes functions directly into compilation-unit files, releasing each function's decoded state instead of retaining all function definition strings and split-source buffers. Function and label address sets are compact sorted vectors; newly discovered functions merge in sorted batches rather than repeatedly inserting into the middle of the global vector. A differential test exposed and fixed a duplicate/unsorted label case for functions with both direct branches and indirect jumps; the streaming regression now checks indirect-dispatch case uniqueness. The Linux/reference API that returns a complete in-memory `SplitTranslation` remains for compatibility, but the iOS conversion route now uses the directory writer.
+- **Measured host comparisons.** GCC 14.2/Linux. The previously reported 16 MiB ELF fixture (64 KiB executable, 512 functions, 63,486 instructions) remains byte-identical at 74,788,864 bytes/0.135 s before and 3,293,184 bytes/0.072 s after file-map/streaming changes. On a 64 KiB single-function fixture (65,530 instructions), the retained-`Decoded` baseline sampled 77,877,248 bytes RSS and took 0.205 s; a latest counter/redecode run sampled 2,916,352 bytes and took 0.113 s. Both emitted 4,523,453 source bytes; the earlier direct baseline/current file-hash comparison was byte-identical. The latest sample is about 26.7 times smaller than the recorded baseline, but `/proc` polling every 10 ms is sampled RSS, not kernel peak RSS. Dense executable workloads used original synthetic code with mostly NOPs plus calls, branches and indirect dispatch. Results were: 1 MiB executable segment/4,096 functions/1,032,190 instructions => 14,007,982 source bytes, largest source unit 1,708,337 bytes, 4,882,432 sampled RSS bytes, 0.698 s; 4 MiB/4,096/4,177,918 => 51,800,494 source bytes, 6,436,145 largest unit, 8,069,120 RSS bytes, 2.793 s; 16 MiB/8,192/16,744,446 => 204,262,830 source bytes, 25,454,897 largest unit, 21,741,568 RSS bytes, 11.256 s; 32 MiB/16,384/33,488,894 => 408,407,846 source bytes, 25,454,897 largest unit, 41,414,656 RSS bytes, 22.148 s; 64 MiB/32,768/66,977,790 => 816,697,878 source bytes, 25,454,897 largest unit, 79,343,616 RSS bytes, 43.847 s; 128 MiB/65,536/133,955,582 => 1,633,277,942 source bytes, 25,454,897 largest unit, 153,358,336 RSS bytes, 87.185 s (271,253,888-byte ELF); 220 MiB/112,640/230,236,158 => 2,807,112,630 source bytes, 21,878,801 largest unit, 270,786,560 RSS bytes, 157.304 s (466,217,344-byte ELF). These are dense-code translation fixtures, not representative PRAGMATA code or full compiler/linker runs. A 220 MiB-file test with only 1 MiB executable bytes remains a large-file test, not a dense-code result. Stripped ELF with synthetic `.eh_frame_hdr`/FDE discovery translated 256/256 functions; direct valid/invalid interior branch and indirect-dispatch checks pass. The streaming guest-image test assembled materialized and streamed fixture output to byte-identical objects, including BSS, TLS, sparse gaps and a relocation crossing the 1 MiB chunk boundary. All fixtures are synthetic and do not establish iPhone scalability or title compatibility.
+- **Latest host and sanitizer validation.** `tools/ios/probe/test-host.sh` passed its full 310 Python cases (298 passed, 12 existing skips), including 70/70 dedicated PKG tests. The new C++ regression executables reported 9 translation-partition, 18 compilation-policy/activity, 7 ARM64 object-header and 8 cache cases passed, with strict GCC conversion-warning compilation. GCC 14.2 also passed strict `-Wall -Wextra -Wconversion -Wsign-conversion -Werror -fsyntax-only` checks for `Convert.cpp`, `Translator.cpp` and `main.cpp`. ASan/UBSan passed the same 42 new C++ helper cases and all 70 PKG cases with LeakSanitizer disabled. `python3 tools/check_conventions.py`, `python3 tools/debt_fold.py --check` and `git diff --check` passed. CMake/CTest could not run because CMake is unavailable; the LLVM submodule is not initialized in this workspace, so the modified in-process `Toolchain.cpp` was not built. No Apple SDK, AppleClang or Xcode is available here, so Objective-C++ integration and iOS link/package behavior remain unverified.
+- **Resource-metric host coverage and Apple preflight (local portable validation only).** `TaskMemoryMetrics` tests cover failed Mach queries, a returned count shorter than the current footprint field, a count containing current but not revision-3 fields, accepted current/peak values, valid zero current footprint and rejection of a negative signed ledger value. The Mac-only syntax preflight uses Xcode's `clang++`, the iPhoneOS SDK and `arm64-apple-ios18.0` for `Main.mm` in three macro configurations plus `Player.mm`; it is syntax-only and does not replace Xcode build/link/package verification. No Apple SDK compilation was possible in this Linux workspace.
+- **Persistent conversion diagnostics.** `ConversionJournal` now keeps separate bounded identity, rotating stage/progress, latest checkpoint, latest resource and terminal records. Payload limits total 384 KiB (one bounded atomic-replacement temporary may coexist); stage/checkpoint/resource sidecars survive progress rotation. The terminal state is a separate atomic record and does not depend on available journal space; write/fsync/rename failures remain visible and never claim durable success. Progress UI updates are throttled to 750 ms, journal progress to 1 s, checkpoints to 5 s, and resource samples to 15 s; stage transitions bypass those intervals. Recovery uses descriptor-relative, no-follow reads with per-file size caps and accepts only completed/failed/cancelled terminal states; malformed or missing markers classify as interrupted. It exposes the latest report through existing Copy/Export without replacing that report in the current app session. Host cases cover saturation/rotation, latest checkpoint/resources, completed/cancelled/failed states, an orphaned partial-publication temp, malformed terminal markers, symlink rejection and concurrent writes. Apple compilation/runtime behavior is unverified. A killed process can still persist only the latest successful checkpoint.
+- **Previous priority sequence, superseded by the December 23 physical entry-point result.** At that checkpoint, P0 was large-executable ARM64 compilation and linking, and P1 was PRAGMATA runtime compatibility. PRAGMATA has now physically completed conversion, compilation, linking, packaging, installation, library loading and entry-point execution. The current P0 is resolving its startup branch. Graphics, audio, controller input, gameplay and save/load remain unverified. Further PKG extraction and its eligibility discrepancy retest are deferred; preserve the accepted inspector/extractor. On-screen controls remain deferred. Preserve the full `rxprobe-toolchain-ipa` workflow and every accepted integrated action/toolchain feature.
+- **Exact work after `translate...`.** `ConvertGame` unwraps and relinks before translation. During the translate stage it logs ELF input and PT_LOAD sizes, read-only maps the relinked file, discovers functions (symbols or `PT_GNU_EH_FRAME`, then direct calls/jumps), parses bounded jump-import relocations, and runs `TranslateSplitToDirectory`: each function is sized through a counting stream, then emitted to disk-backed parts with another emitter run; each emitter decodes/analyzes/emits from mapped bytes instead of retaining every decoded instruction. The serialized translator does not use the requested three compiler jobs. Next, `WriteGuestImageFromFile` streams file-backed PT_LOAD ranges through a 1 MiB buffer and emits sparse zero ranges/fixups to `Image.s` and metadata to `Image.cpp`. Then in-process `CompileAll` compiles generated units/assembly with the configured 1–3 workers, caches completed objects, and in-process LLD links them before IPA packaging. The translation/image steps are now host-tested, but no large synthetic object compilation or LLD link was performed.
+- **Remaining scalability limits and cache status.** Individual translation no longer retains a decoded instruction vector; memory still grows with branch-label candidates and global function/relocation metadata. Large indirect-jump dispatch tables can still produce huge source. `ElfImage` maps the input file read-only with demand-backed pages, and pre-translation SELF/relink buffers have already been released before compilation. In-process Clang still builds a per-invocation VFS and copies embedded headers; its allocations and destruction timing are unaudited at runtime without LLVM headers here. Compiled objects remain available until link, and verified cache publication duplicates objects onto the cache volume. The digest-backed cache is content/toolchain keyed and refuses malformed, changed or half-published objects; old digest-less cache entries are preserved but not reused. Linker input/object memory, object output size, native link peak, physical footprint during compilation and resumable translation remain open. See [RECOMPILER](RECOMPILER.md#large-executable-translation-and-current-limits).
+- **Deferred PKG status.** Phase E's CNT `0x0100` structural-table rule remains physically accepted: the user reported 28/28 base records and 15/15 DLC records parsed, including public versions. Retail PFS remains unsupported. The latest 2026-12-21 04:17 synthetic extraction run extracted 4 files/264,955 bytes but failed a folder-input eligibility assertion; the later unified-validation correction is host-tested but not physically retested. Do not claim that correction is accepted, and do not initiate an extraction-only build.
+- **Latest physical result — descriptor-anchored extraction succeeded; self-test eligibility reporting still needs device confirmation (user-reported 2026-12-21 04:17:32 UTC, iOS 27.3 / LiveContainer).** The app extracted 4 synthetic files and reported 264,955/264,955 bytes after parsing 6/6 records. Source SHA-256 `978485529ae58b6c9753a46b371b0b9e8e653efaf8c9b1d4b894548c9e5c70ba` and manifest SHA-256 `3eb8ad683182efe52cba230d80276c5f8b4d0a020b1b147fc64b138e58eeeb6b` verified. Directory structure passed and a later preliminary check reported candidate, while the extraction result showed folder-input eligibility false. Cleanup passed in 0.01 s. Available-process-memory samples were 8,572,139,728 bytes before and 8,570,452,176 after; they are point samples, not peak measurements. This followed the earlier 02:13 report where root-to-leaf opening of `/private` failed with EPERM. Individual extracted-file hashes were not included in the 04:17 report, so the complete self-test is not accepted.
+- **Eligibility investigation and correction (host-validated; physical retest pending).** Both prior checks called the same `ValidateGameDirectoryInternal` on the published folder. Extraction passed the inspected CNT Title ID; the self-test passed pinned `PPSA00000`, which the earlier package inspection had already required. The validator sets `gameInputEligible` together with preliminary `Candidate`, so code review found no deterministic branch explaining the disagreement. A filesystem visibility or timing difference after promotion is possible but unconfirmed. The extractor no longer validates the published directory internally. Each consumer now validates once after the extraction transaction returns; the self-test uses that single result and checks candidate/eligibility consistency. Once extraction completes, all four expected file hashes are attempted before eligibility assertions are evaluated. A regression forces a title mismatch and confirms the self-test remains FAIL while still reporting all four successful file hashes. The actual **7. Convert Game** route passes the selected folder to `RxConvert::ConvertGame`; preliminary directory candidacy does not replace its full SELF and conversion validation. The complete host suite passed 280 cases (268 passed, 12 existing skips); the dedicated PKG suite passed 70/70, including ASan/UBSan with LeakSanitizer disabled, and GCC strict conversion warnings passed.
+- **Cleanup hardening.** Recursive cleanup rechecks device/inode identity before removing entries. Scratch setup only removes an empty directory still matching the identity recorded immediately after creation, leaving a replacement untouched. Directory-stream wrappers close duplicated descriptors when `fdopendir` fails. Host regression coverage passes; Darwin/iOS-specific behavior remains unverified.
+- **RxProbe plaintext self-test build compiled; final artifact verification exposed a flat-resource-layout mismatch (user-reported Apple build, source `78c34a8226001d140482bd49d388660ef2d8ca08`).** Xcode 26.6 / iPhoneOS SDK 26.5 completed ARM64 compilation and linking (`BUILD SUCCEEDED`); the compiled-app provenance and separately labeled non-installable recovery archive were reported verified. Final artifact verification then failed because the verifier expected `RxProbe.app/Resources/` while the actual IPA contains `Payload/RxProbe.app/RecompileX-Plaintext-CNT-self-test.cnt` and `Payload/RxProbe.app/RecompileX-Plaintext-CNT-self-test.cnt.selftest-manifest`. The user reports IPA ZIP/CRC integrity passed (28,969,315 bytes; SHA-256 `9a25e63d810492c6128128db24753fef31dc75ce6435c70548ef66d88b5ac6fb`), and both flat resources matched pinned size/hash checks: CNT 278,880 bytes, SHA-256 `978485529ae58b6c9753a46b371b0b9e8e653efaf8c9b1d4b894548c9e5c70ba`; manifest 466 bytes, SHA-256 `3eb8ad683182efe52cba230d80276c5f8b4d0a020b1b147fc64b138e58eeeb6b`. PlayerUpdate.zip and the five action labels were also reported present. At the artifact-verification stage this established successful compilation, not a validated IPA or completed physical self-test; the later device run is recorded below. The local correction makes the bundle-root resource layout authoritative for CMake, `NSBundle` lookup and artifact verification, and tests both missing/modified resources and permission/path inventory. CMake fixture generation can now explicitly replace stale build outputs during an incremental regeneration while the normal standalone generator still refuses overwrite. The recovered `.app` and archive were not available in this workspace; package-only recovery is feasible only if the user has retained the archive and it passes source-bound provenance verification. Keep the app's compiled source revision distinct from the verifier-fix revision. No additional build is needed if that recovery archive can be revalidated and package-only verification succeeds; otherwise the corrected integrated workflow may need one manual rebuild. No workflow was started here.
+- **Earlier physical plaintext self-test run (user-reported, 2026-12-20 23:41:13 UTC; superseded by the exact follow-up diagnosis above).** The same source and manifest digests matched and all six records parsed, but extraction produced 0 files and cleanup passed. Its generic diagnostic named a missing/non-directory/symlinked ancestor without a component or errno. Available-process-memory point samples were 8,569,059,440 bytes before and 8,567,519,344 after, not peak measurements. At that time an Apple path alias was only a hypothesis; the 2026-12-21 report later pinpointed EPERM opening `private` during component traversal.
+- **Paid-build reliability preflight implemented and Linux-validated (starting source `638c6c047d0c0a8233633eca67106a5649dc5ee7`; no provider build started).** The Codemagic 61/62 dedicated-test failure was a platform-dependent alias expectation, not an extraction failure. The preflight runs host tests, strict checks, deterministic fixtures and PKG sanitizers before LLVM preparation; on macOS it audits generated target-scoped Xcode settings. Its source-bound stamp skips only duplicate host tests. The pinned LLVM source fetch remains necessary because a restored prefix lacks `cc1as_main.cpp`. The earlier 02:13 physical report pinpointed the `/private`/EPERM component traversal issue; the 04:17 report confirms descriptor-anchored extraction then succeeded, with eligibility reporting still unresolved. Linux cannot validate Apple SDK behavior. No provider build was started.
+- **Pre-correction expanded physical reports (December 20, 2026; retained for history).** The base and DLC were opened without copying and reported record `0x0100` at CNT-relative `0x3560`, flags `0x60000000` / `0`, and name offset 0. The base had 28 declared entries and 4 parsed; its table and record ranges were both `[0x7DD093560,0x7DD0938E0)` (896 bytes). The DLC had 15 declared and 4 parsed; both ranges were `[0x83560,0x83740)` (480 bytes). They reported metadata unsupported, version unavailable, signature `0x00`, and PFS payload unavailable. These diagnostics motivated the structural rule; the later physical runs above supersede them. Their available-memory readings were point samples, not peak measurements.
+- **Current physical acceptance (user-provided; December 20, 2026).** The corrected CNT `0x0100` structural-descriptor handling has now passed read-only inspection on iPhone for both original local PRAGMATA packages. The base completed at 19:04:20 UTC: 33,905,156,566 bytes, 28 declared and 28 parsed records, version `01.200.000`, base-game classification, Title ID `PPSA02530`, Content ID `UP0102-PPSA02530_00-PRAGMATA00000000`, and 0.02 seconds. The DLC completed at 19:07:11 UTC: 1,124,227 bytes, 15 declared and 15 parsed records, version `01.000.000`, DLC classification, the same title ID, Content ID `UP0102-PPSA02530_00-PRGMATADLCDUPLEX`, and 0.02 seconds. Each report says the selected package was opened without copying. Both report `state=protected`, `metadata=protected`, `payload=unsupported`, signature mode `0x00`, and that public metadata is readable while the PFS layout is unsupported and no payload was extracted. Thus 43/43 declared table records parsed and both public versions were recognized. Available-process-memory point samples were 8,565,225,608 → 8,563,669,104 bytes (base) and 8,562,063,424 → 8,559,884,352 bytes (DLC); these are not peak-memory measurements. This establishes physical acceptance of the structural-descriptor correction and public metadata reporting only. It does not establish complete protected metadata access, authenticity, payload extraction, conversion readiness or gameplay.
+- **Plaintext CNT extraction uses one transaction engine with two trusted application-directory anchors.** `Extract Plaintext CNT` opens the Foundation-provided Documents directory directly; `Test Plaintext Extraction` opens `NSTemporaryDirectory()` directly. Both pass retained descriptors and OS-provided identity paths. Descendants use descriptor-relative traversal and no-follow checks; publication is atomic and non-overwriting. The December 21, 04:17 physical report confirms the self-test extracted 264,955 bytes across four files. The final eligibility assertion failed despite a later preliminary candidate report. Source investigation found no deterministic branch explaining this; the revised extractor returns without doing a directory pass; each caller performs one post-return validation, and the self-test hashes all four files before reporting eligibility failures. Both self-test and manual Documents extraction must be retested before the full self-test is marked accepted.
+- **Earlier physical PKG report (older diagnostic version; retained for history).** Before the expanded report exposed declared counts and entry details, the same packages were labelled malformed with four entries accepted and about 0.02 seconds elapsed. The base available-memory samples were 8,573,778,080 → 8,571,746,464 bytes; the DLC samples were 8,574,073,040 → 8,571,631,800 bytes. These earlier labels and counts were superseded by the expanded report and then by the accepted 43/43 result above; none were peak-memory measurements.
+- **CNT record semantics and license review.** The pinned public format document in LibProsperoPKG commit `748eabf1b7d17819528cabf367d8e27109d8fce3` defines the CNT table as fixed 0x20-byte records, the header’s 0x18 field as the first-record offset, and ID `0x0100` as “Metas.” The independently authored Packwright `CntBuilder.cs` at commit `216d0b18968a1642db8bad326b2da3666bda6455` allocates the Metas entry as `entryCount × 32` bytes and writes its offset into CNT header field 0x18. Together these sources establish the exact full-table descriptor rule implemented here; this is a narrowly verified semantic, not a claim that arbitrary overlaps are valid or that every package version uses the same layout. Packwright is GPL-3.0; LibProsperoPKG is GPL-3.0-or-later. Their source code and runtime dependencies were not reused. RecompileX remains GPL-2.0-only with no added dependency.
+
+- **Self-contained offline plaintext extraction self-test (resources, six-record inspection and four-file extraction physically exercised; complete PASS remains pending).** RxProbe contains the original 278,880-byte CNT and 466-byte digest manifest. On December 21 the user reports both pinned source/manifest hashes verified, 6/6 records parsed and 4/4 synthetic files extracted at 264,955/264,955 bytes, but the eligibility assertions disagreed and the report did not include each member hash. The revised implementation reports one validator result, every individual digest attempt and its diagnostic, and keeps preliminary candidacy separate from full conversion readiness. The synthetic `eboot.bin` is not a game input.
 
 The remaining dated entries preserve what was known at each milestone. Their
 contemporary “next”, “open” and “not yet built” phrases are historical
 snapshots; later device evidence below supersedes them. Current priorities and
 unresolved work are stated in the objectives above and `DEVELOPMENT_TASKS.md`.
 
-- **First gameplay milestone achieved.** On December 15, 2026, the user reports physical iPhone Duo testing through LiveContainer with interactive Dreaming Sarah gameplay, graphics, music, sound effects and GameSir G8+ controller input. The supplied screenshots document a gameplay scene and the main menu. This validates interactive gameplay in the tested scenes, not a full playthrough, save/load persistence or broad title compatibility. The later full offline objective and current Phase E package-ingestion priority supersede earlier “next P0” wording.
+- **First gameplay milestone achieved.** On December 15, 2026, the user reports physical iPhone Duo testing through LiveContainer with interactive Dreaming Sarah gameplay, graphics, music, sound effects and GameSir G8+ controller input. The supplied screenshots document a gameplay scene and the main menu. This validates interactive gameplay in the tested scenes, not a full playthrough, save/load persistence or broad title compatibility. The current P0 is large-executable translation scalability; full offline conversion remains the ultimate objective.
 - **Unfolded black screen fixed and physically confirmed; December 18 preview published (December 18, 2026).** Codemagic build 12 of `b164fbe6` (Xcode 26.6 build 17F113, iOS SDK 26.5) produced `RxProbe-unsigned.ipa` `15ba021f…d8f933` (28,890,774 bytes) and the LiveContainer ZIP `7c2e16bd…44e0f4`, both matching the manifest; its `PlayerUpdate.zip` (`522c3b99…066f5e51`) holds RxPlayer `02378b0f…6046e` (169,536 bytes) with the active-scene windows, file games, removal and geometry logging, and RxProbe has **8. Update RecompileX**, the conversion cache, file-game install and `setjmp`. After **8. Update RecompileX**, the user reports RecompileX and its games fill the screen when launched unfolded, so the closed-landscape workaround is no longer needed. The user published the release as `recompilex-preview-2026-12-18` with this RxProbe and the unchanged December 17 RxPlayer base. Still open: adding a game as a file and Mortal Kombat past `setjmp` on the phone, and the PC route, whose player base predates the fix.
 - **Games were never added as files; fixed (December 19, 2026).** After deleting Mortal Kombat from the library and converting it again (onto an IPA that already held it, reusing the conversion cache), the user found nothing in LiveContainer's Tweaks tab, and RxProbe ended with the import message and no "Could not add" line: it never saw a Tweaks folder. LiveContainer's `LCBootstrap.m` sets `LC_GLOBAL_TWEAKS_FOLDER`, but `TweakLoader.m` reads it and calls `unsetenv` in its constructor, before RxProbe or the player run. Both now use `rx::player::LiveContainerTweaksFolder()`: the variable if still set, otherwise `LC_HOME_PATH/Documents/Tweaks` if that folder exists. Host test `rx_livecontainer_tweaks`. Confirmed with Codemagic build 16 of `d57aa48b` (RxProbe IPA `25390ee8…ac40`, ZIP `e75a1612…0d96`, player `70ada313…334c`): converting Mortal Kombat again wrote `RecompileX-Game-PPSA28068.dylib.disabled` and its JSON to LiveContainer's Tweaks folder (shown switched off in the Tweaks tab), and after **8. Update RecompileX** the library listed the game and it started (user, 5:43 PST). Starting it then failed `dlopen` with "missing code signature": LiveContainer does not sign switched-off tweaks when an app opens, contrary to what the docs assumed. After the user tapped the signing button in LiveContainer's Tweaks tab (game left switched off), the game started (5:47 PST). RxProbe's message, the player's load error and the guides now give that step; the strings need an RxProbe build. Release 3 uses build 16 with the step in its notes.
 - **Display modes confirmed on the iPhone; release 3 prepared (December 19, 2026).** Codemagic build 15 of `908b8e82` (RxProbe IPA `fbd1b18e…b0a5`, LiveContainer ZIP `681017a9…dec26`, RxProbe executable unchanged at `12d67254…0516`, player `8f4a665b…0889`), applied by **8. Update RecompileX**: at 3:57 PST the user reported that Fit, Fill, Stretch and Zoom work. Release 3 (suggested tag `recompilex-preview-2026-12-19`, published by the user) pairs this RxProbe with the empty player base `d6e9e080…e688`, which carries the phone-tested libc and NpManager. At the user's request the base was repacked from `d6066a8f…22fc5` with only the ZIP file dates changed (December 19, 2026): all 437 members keep their names, order, permissions, method and contents, and converting Mortal Kombat onto either base gave the same 440 members.
@@ -23,12 +1363,12 @@ unresolved work are stated in the objectives above and `DEVELOPMENT_TASKS.md`.
 - **Mortal Kombat past `mktime`; NpManager reachability callback fixed, host-tested (December 18, 2026).** With the `libc.prx` swap (`8142c07d`, SHA-256 `861068d8…290dcb`) in the user's RecompileX IPA, Mortal Kombat opens its `anims`, `particles` and `sprites` folders, starts more threads and then is killed by iOS with a black screen. The crash report (`EXC_BAD_ACCESS`, code-signing invalid page) puts the program counter inside `rx_guest_image`, called from `sceNpCheckCallback`: `sceNpRegisterNpReachabilityStateCallback` took its callback as `void*`, so the bridge passed the raw guest address and the host jumped into guest code. The parameter is now `NpReachabilityStateCallback`, which the bridge turns into a host thunk; the NpManager tests pass on Linux. A `recompilex-npmanager-library` Codemagic workflow builds only `libSceNpManager.prx`, and `replace-ios-library-in-ipa.py --library libSceNpManager` swaps it in without new exports.
 - **Mortal Kombat past `setjmp`; `struct tm` overrun fixed in libc, host-tested (December 18, 2026).** With build 12 and a reconverted library, Mortal Kombat: Legacy Kollection presents at 2,670×1,878 unfolded, builds its graphics (four shaders that need multisampled storage images, which MoltenVK lacks, are skipped), starts its threads and then stops at guest `0x4e5a8f` calling `__stack_chk_fail`. Read locally from the user's own converted library: the function decodes a DOS date into a 36-byte `struct tm` right below its stack guard and calls `mktime` (`n7AepwR0s34`), and libc wrote the 56-byte layout back over the guard. Dreaming Sarah's `gmtime_s` and `localtime_s` buffers are also 36 bytes apart. libc now reads and writes only the nine fields of a caller's `struct tm`; the libc time tests pass on Linux, with a new guard test. The fix ships in `libc.prx`, so no reconversion is needed.
 - The fifth targeted AGC artifact's first rendered frame and Vulkan instance/device/surface/swapchain initialization remain physically validated. MoltenVK 1.4.2 detected the Apple A20 Pro and Metal 4.0; the loader reported `VK_KHR_portability_enumeration` unavailable, left it disabled and successfully presented graphics. Game textures, audio, menus and fonts loaded. The earlier libc `RetainLocale` abort and `/savedata0/-saveindex` miss remain documented as prior diagnostics; they are not the status of the newly reported gameplay session.
-- The December 17 roadmap transition described fully offline on-device recompilation as the next P0. Phase E now owns that objective's remaining package-ingestion work; Phases A–D are completed milestones, not future tasks. Continue preserving the C++ reference backend, Linux conversion pipeline and separate RxPlayer; do not add JIT, an interpreter backend or conventional emulation.
+- The December 17 roadmap transition described fully offline on-device recompilation as the next P0. The current P0 is now large-executable translation scalability from the user-provided local PRAGMATA game folder; Phases A–D remain completed milestones and Phase E inspection/extraction is deferred. Preserve the C++ reference backend, Linux conversion pipeline and separate RxPlayer; do not add JIT, an interpreter backend or conventional emulation.
 - **Official branding physically validated.** The user confirms the official RecompileX icon and application display name are visible inside LiveContainer. The RecompileX artwork, 15 iOS icon derivatives, native RxPlayer bundle metadata and local unsigned-IPA branding utility remain integrated; the `RxPlayer` executable and bundle ID are preserved.
 - **Official RecompileX website live (user-confirmed).** The user physically confirmed the published GitHub Pages homepage loads with official branding and the first gameplay milestone. The integrated routes remain homepage, converter, progress, history, badges and input mapper. Independent lightweight HTTP checks for all five public routes were attempted from this Cloud task but outbound connections were denied by the managed network; those checks are unverified here. Do not redeploy or pursue caching/performance work absent a correctness issue. On December 17, 2026 the homepage source (`website/`) gained a dated roadmap through Phase D (in testing) with a pending end-to-end entry, updated status wording and a Get started section linking the new user guides `docs/user/IOS-PLAY.md` and `docs/user/PC-CONVERT.md`; the README matches. Deployed the same day by the user-authorized Pages run #11 (`workflow_dispatch` on `main` at `4bcf8df9`, homepage input checked): the roadmap, Get started section and `/converter/` are live. Run #10 had skipped both jobs because the homepage input was left unchecked.
 - Preserve LiveContainer compatibility and the shared IPA/ZIP artifact path. No game binaries, firmware, keys or private logs are included in the branding assets.
 - Preserve LiveContainer compatibility and the shared IPA/ZIP artifact path. No game files or device logs enter GitHub or provider artifacts.
-- **P0 — full offline on-device Dreaming Sarah recompilation from original package files.** The acceptance run must begin with original local PS5 files and finish with newly translated native ARM64 code, a linked Game.dylib, branded unsigned IPA export, LiveContainer signing/import and interactive gameplay with graphics/audio/controller input, all offline and without a computer. Existing physical gameplay and the December 17 offline phone conversion begin from a game folder and are intermediate evidence, not the fresh-original-PKG acceptance. No clean original-PKG acceptance run has occurred.
+- **Ultimate acceptance objective — fully offline on-device Dreaming Sarah recompilation from original local PS5 files.** The acceptance run must begin with original local PS5 files and finish with newly translated native ARM64 code, a linked Game.dylib, branded unsigned IPA export, LiveContainer signing/import and interactive gameplay with graphics/audio/controller input, all offline and without a computer. Existing physical gameplay and the December 17 offline phone conversion begin from a game folder and are intermediate evidence, not the fresh-original-PKG acceptance. No clean original-PKG acceptance run has occurred. Current staged priority: P0 large-executable translation, P1 ARM64 compile/link scalability, P2 PRAGMATA runtime compatibility.
 - **Phase A physically accepted (December 16, 2026).** RxProbe built on Codemagic (run 10, `cbbd3bc0`) generated fresh random ARM64 challenges on the iPhone, packaged each into an unsigned IPA/ZIP, and after LiveContainer import and re-signing each returned its value natively (`PASS`): 1239 (networking on), 13777 and 33277 (both entirely in Airplane Mode, user-confirmed). Details, hashes and limits are under "RxProbe build reliability audit" below. Phase B and the later Phases C–D were subsequently completed and accepted; this dated note is not a pending handoff.
 - **Phase B physically passed (December 16, 2026, user-reported success).** `tools/ios/probe/GamePackage.*` streams an RxPlayer base IPA and a game library into a new IPA and LiveContainer ZIP with full validation, read-back verification and transactional output; RxProbe gains **4. Package Game**. On Linux it packaged the real 33 MB Dreaming Sarah `Game.dylib` into a 55 MB base in 2.0 s with a 13 MB peak resident size, byte-identical on read-back; 21 synthetic tests pass with `clang++-18` and `g++`. Codemagic run 11 built `fca60ee7` (Xcode 26.6, SDK 26.5; only the advisory duplicate `-lobjc`): IPA `dbc6b579244f8e7f1cc5b24441ad411ee90c4e61dfa382f581ad23e2b35d98f0` (123,522 bytes), ZIP `4c2ec7734a8d3a2992e20acf2ed1ad37b51b1080f01d9e85a7b130f7170f8a9b`, unsigned executable `2c2c16e663c516541b272096912a720d10c4c94fc231681a751bad47024b665e` (345,848 bytes). The recovery archive verified and extracted, the IPA and ZIP recheck to the provider's manifest (apart from the uploaded ZIP's name), and the downloaded `.app` matches. On the iPhone, RxProbe run 11 packaged `Game.dylib` (33,457,768 bytes, SHA-256 `0aa48a293a229bb9e94b77533489f9cacc4c8d81a479bf766f91af39f415a26a`, extracted on the phone from the user's known-good IPA) into the branded base `PPSA02929-RecompileX-branded.ipa` (438 members, 65,654,838 bytes, existing `Game.dylib` replaced in place) in 1.8 s. It produced IPA `55acc5dfbfa98434b5d4459a238676d6e3245bf41226a8d5ed43a2f194d43da1` (65,634,582 bytes, 438 members) and ZIP `620181e234651c730d8920558ef9e8e1aab9ac0ada1061a0a07314a9210be68d`. On Linux the IPA passes `zipfile` CRC checks, holds no signature or provisioning files, keeps bundle `com.recompilex.player`/`RxPlayer`, and its `Game.dylib` (mode 0755) matches the recorded SHA-256; the ZIP stores exactly that IPA. After LiveContainer import, with Airplane Mode on throughout, the user reports the game starts and runs; controller input was not tested in this run (no controller or on-screen controls at hand; it worked in the December 15 gameplay session); `player.log` shows the guest arena, game start, save data mounts, resource loading through `END C2 BOOT`, audio and shader cache activity. The base already carried a Dreaming Sarah library, possibly identical, so this run proves on-device packaging of a game-sized IPA rather than a library change. Remaining before Phase C: none required; a later run can package a library the base did not contain. Details in [iOS](IOS.md#phase-b-game-ipa-packaging).
 - **Phase C step 1 implemented and host-tested (December 16, 2026): generated code needs no system headers.** With `RX_FREESTANDING`, the new `rx/Std.hpp` supplies the standard names the generated code uses from compiler builtins, and `Image.cpp` no longer includes `<cstdint>`, so the generated files need only the seven `rx` headers and no SDK, libc++ or clang resource headers. On Linux, Dreaming Sarah's 32 parts, `Module.cpp` and `Image.cpp` compile with `-nostdinc -nostdinc++ -DRX_FREESTANDING` at `-O1` for `arm64-apple-ios18.0` to objects byte-identical to the December 12 build with the Linux headers. The differential tests pass 10/10 both with their generated code built this way (`RX_TEST_FREESTANDING`) and normally. `convert_game.py` uses the new flags and `tools/ios/host-headers` is removed. At this dated step, Apple/device validation and later Phase C steps were still pending; subsequent completed build and device evidence supersede that snapshot. See [iOS](IOS.md#phase-c-on-device-compilation-and-linking).
@@ -63,6 +1403,49 @@ unresolved work are stated in the objectives above and `DEVELOPMENT_TASKS.md`.
 - Keep this document current for Codex and the Game Troubleshooting and Development ChatGPT project. Keep raw logs and investigation notes out of the repository.
 
 ### RxProbe build reliability audit
+
+**Paid-build preflight and cost review.** The newest reported Codemagic failure
+was the test expectation described above; the extractor's missing-parent
+diagnostic was correct and may report alias resolution either way on Darwin.
+The integrated `rxprobe-toolchain-ipa` workflow now runs the standalone
+preflight immediately after installing the small build utilities, before
+Zydis checkout or LLVM work. The gate runs portable regressions, strict
+conversion warnings, the 62-case PKG ASan/UBSan suite, deterministic fixture
+coverage and (on macOS) a fresh CMake iOS project plus target-scoped Release
+settings for RxProbe and RxReference. Its revision stamp requires a clean tree
+and exact `HEAD`; the later build skips only the duplicate host suite. The
+full prefix-enabled project still gets its own settings audit, build,
+post-link checks and artifact verification.
+
+The `fetch-llvm-source.sh` step is retained because the app build compiles
+`cc1as_main.cpp` from the pinned source checkout even when the LLVM library
+prefix is restored from cache; the prefix itself does not include that source.
+It performs no compilation, and the preflight now runs before it. LLVM prefix
+reuse remains keyed by source revision, builder-script hash, Xcode version and
+deployment target. The host stamp removes only the duplicate regression run
+after LLVM. Related portable failures now stop before source retrieval and the
+expensive compile stage. This is a cost reduction, not a remote-build
+recommendation.
+
+Cross-platform review found no evidence justifying weaker path or archive
+checks. The tests now do not assume Linux's temporary path shape; path
+collision tests exercise both case-sensitive and case-folded semantics; ZIP
+permissions and inventory are explicit; shell scripts are syntax-checked one
+at a time; and package publication remains no-replace with platform-specific
+atomic calls. The root-to-leaf output walk continues `O_NOFOLLOW` and opens
+each directory descriptor; whether all iOS/LiveContainer sandbox ancestors
+permit those opens is not confirmed. No iOS `O_SEARCH`/alternate traversal
+change is justified without Apple SDK/device evidence. `/tmp` or `/var`
+aliasing remains a plausible, not proven, explanation for the old physical
+generic error.
+
+The current Linux environment has GCC and Python but no `clang++`, CMake,
+`xcodebuild`, Apple SDK or iOS simulator. Host tests and source checks can run
+here; Xcode target-setting queries and AppleClang sanitizer coverage cannot.
+`docs/dev/IOS.md` contains a copy-ready Linux preflight command and a local
+Mac mini procedure that reuses the validated prefix and host stamp while
+producing a fresh application build directory. No provider build, dispatch,
+game-file transfer or remote packaging was performed.
 
 The last user-authorized Codemagic log reached the final app link after
 Objective-C++ compilation and `RxReference` linking. The link failed for
@@ -394,28 +1777,35 @@ implementation is part of website work.
 
 The project publishes routine instructions in [Development tasks](DEVELOPMENT_TASKS.md). The latest task file was read before this investigation.
 
-### Recompilation roadmap: accepted work and remaining package boundary
+### Recompilation roadmap: PRAGMATA startup after large-scale conversion
 
-Phases A–D are completed milestones, including the user's physical acceptance
-of fresh challenge execution, native IPA packaging, on-device compiler/linker
-checks and Dreaming Sarah conversion from a local game folder. Earlier
-roadmap notes below this section were written before those milestones; they
-are not current work instructions. The present P0 is Phase E: safely inspect
-original PS5 packages and determine whether a supported plaintext payload
-format can feed the already-working on-device converter. The user has now
-opened the original PRAGMATA base and DLC locally on iPhone; each is recognized
-as finalized PS5 PKG but both stop at an unresolved CNT table-overlap rule.
-The structures, full metadata and payload accessibility remain unverified.
+Phases A–D remain completed and physically accepted milestones. Large-scale
+PRAGMATA conversion, ARM64 compilation, linking, packaging, automatic
+LiveContainer installation, library loading and guest entry-point execution
+are now user-reported physical milestones. Startup stops at an unresolved
+branch into untranslated guest code; graphics and gameplay remain unverified.
+The current P0 is general runtime branch/bridge compatibility investigation,
+not further translation scalability. Separate the reported 16 duplicate SDL
+Objective-C class warnings from the branch investigation until evidence links
+them. The reported user-device output sizes and cache timings are summarized
+at the top of this status file and in the Preview 4 draft; no release artifact
+or report is mounted for independent hash verification.
 
-| Pipeline element | Established implementation | Remaining package-ingestion work |
+Phase E's CNT `0x0100` table handling remains physically accepted for the
+PRAGMATA base and DLC (43/43 records and public versions). The inspector and
+plaintext extraction functionality remain preserved. Further extraction and
+the self-test eligibility retest are deferred. Protected retail PFS remains
+unsupported. On-screen controls remain deferred.
+
+| Pipeline element | Established implementation | Current limitation or next stage |
 | --- | --- | --- |
-| Orchestration and inputs | `tools/ios/convert/Convert.*` provides the native folder-to-IPA path; the Python CLI remains the Linux reference. | Connect an independently verified extracted game directory to the existing route without changing folder conversion behavior. |
-| SELF/ELF and relinking | `SelfUnwrap.*` and the C++ relinker are used by the native converter; Phase E directory checks reuse `UnwrapSelf`. | Establish a verified package payload layout before extraction can produce a game input. |
-| x86-64 translation | The C++ `core/recompiler` translator and Zydis remain the reference native backend. | Reuse unchanged when a supported complete game directory is available. |
-| ARM64 compilation and linking | In-process Clang/LLD integration and physical challenge/part validation are recorded in the Phase C evidence above. | Reuse unchanged for the folder route; no desktop executable or network service is part of conversion. |
-| Runtime and libraries | The native RxPlayer, generic runtime and validated PRX set are imported locally and checked by manifests. | Package inspection must not imply these inputs or a complete conversion are ready. |
-| IPA creation | `IpaArchive.*` and `GamePackage.*` provide bounded native ZIP/IPA creation and LiveContainer packaging; Phase B was physically exercised. | Reuse after successful native conversion; Phase E metadata extraction is not a substitute for game payload input. |
-| PS5 package inspection | `PkgInspector.*` recognizes FIH, LIH and CNT metadata, checks segment bounds, reports metadata/payload state and classifies reviewed PS4/CNT content facts. | Add payload extraction only for documented, accessible, unprotected structures. PFS remains unsupported. |
+| Orchestration and inputs | `tools/ios/convert/Convert.*` provides the native folder-to-IPA path; the Python CLI remains the Linux reference. Persistent conversion journals recover the last compiler checkpoint; the Resume action re-enters folder/base selection and validates durable object-cache entries. | Translation is regenerated after process termination; in-flight Clang work repeats unless its object and digest were atomically published. Exact translation continuation is not implemented. |
+| SELF/ELF, relinking and translation | `SelfUnwrap.*`, the C++ relinker, translator and Zydis are used by the native converter. PRAGMATA conversion was physically reported complete; an earlier report recorded 328,655 functions and 32,036,061 instructions. | The final successful attempt's generated-source inventory is not independently available; do not combine the distinct source-byte reports. |
+| ARM64 compilation and linking | In-process Clang/LLD integration is physically validated. PRAGMATA compiled, linked and packaged. The first full compilation and later cache recovery are distinct attempts. | First-time compilation took about 23 h 24 min. Startup now stops after entry-point execution at an unresolved branch; no gameplay acceptance. |
+| Conversion cache | New cache entries require a valid ARM64 MH_OBJECT header and matching SHA-256 sidecar; identity includes generated input, compiler version, arguments and header/image inputs. The existing `recompilex-object-cache 1` identity remains unchanged. The user reports 838 verified hits on integrated revision 6cbfb6ef95f56034d9a7ea962a9f56afbe7580f8. | The cache backup is not available to inspect in this workspace. The next app must report current hits/misses before expensive compiler jobs; old/digest-less objects are preserved and treated as misses. |
+| Runtime and libraries | Native RxPlayer, runtime and validated PRX assets are imported locally and manifest-checked. | Keep runtime investigation separate until conversion reaches link/package/game launch. |
+| IPA creation | `IpaArchive.*` and `GamePackage.*` provide bounded native ZIP/IPA creation. PRAGMATA packaging was physically reported successful; the report gives a 1,189,381,848-byte library, 443,485,195-byte IPA and 443,485,341-byte LiveContainer ZIP. | Artifact bytes and hashes are not available for independent verification here. The app cap is 3 GiB per member and aggregate, with ZIP32 separately capped at 4,294,967,294 bytes. These do not establish an iOS/LiveContainer loader ceiling. |
+| PS5 package inspection | `PkgInspector.*` retains FIH, LIH and CNT metadata inspection and supported plaintext metadata handling. | Deferred. Protected PFS payload access remains unsupported; metadata readability does not imply conversion readiness. |
 
 The current package inspector uses the iOS system zlib only where IPA ZIP
 operations require it; Phase E adds no archive or runtime dependency. It does
@@ -1596,9 +2986,9 @@ replace only libc, and package the new unsigned IPA separately:
 
 ```bash
 cd "$HOME/RecompileX"
-CONVERTED=/mnt/c/Games/converted
+CONVERTED="${CONVERTED_DIR:?set CONVERTED_DIR to the local converted-games directory}"
 IPA="$CONVERTED/PPSA02929-agc-vulkan-e7c4084fd565.ipa"
-ARTIFACT=/mnt/c/Games/RecompileX_1_artifacts_lib.zip
+ARTIFACT="${ARTIFACT_ZIP:?set ARTIFACT_ZIP to the local artifact archive}"
 MANIFEST="$CONVERTED/RecompileX_1-libc-manifest.json"
 PRX="$CONVERTED/RecompileX_1-libc.prx"
 BASE_COMMIT=abb1ee929055b745966af8a4d634b5a0ea01b092
@@ -1682,7 +3072,7 @@ and recovered the actual fifth IPA's AGC metadata to the verified 7,289-export
 list. The libc replacement initially stopped at four additional locale bridge
 exports; the narrowly reviewed compatibility rule for exactly those four is
 implemented and covered by regression tests. The Cloud workspace does not
-mount `/mnt/c/Games`, so the actual replacement execution remains a WSL task.
+mount the user's converted-games directory, so the actual replacement execution remains a WSL task.
 The later physical gameplay report confirms interactive scenes, but does not
 identify the exact libc artifact revision used. Do not infer artifact
 provenance beyond the user's report.
@@ -1693,7 +3083,7 @@ reuse the previously verified baseline, manifest and extracted libc PRX:
 ```bash
 cd "$HOME/RecompileX"
 git pull --ff-only origin main
-CONVERTED=/mnt/c/Games/converted
+CONVERTED="${CONVERTED_DIR:?set CONVERTED_DIR to the local converted-games directory}"
 IPA="$CONVERTED/PPSA02929-agc-vulkan-e7c4084fd565.ipa"
 MANIFEST="$CONVERTED/RecompileX_1-libc-manifest.json"
 PRX="$CONVERTED/RecompileX_1-libc.prx"
@@ -1716,14 +3106,14 @@ bash tools/ios/package-unsigned-ipa.sh "$OUTPUT"
 
 The user supplied the WSL paths and the original IPA's full-library source
 revision `abb1ee929055b745966af8a4d634b5a0ea01b092`. That commit exists in the
-repository history. This workspace does not mount `/mnt/c/Games/converted`, so
+repository history. This workspace does not mount the user's converted-games directory, so
 the following commands are recorded for the user's WSL checkout. They preserve
 the original IPA and verify the PRX against the fourth artifact's own
 manifest; they do not use a hash from an earlier build.
 
 ```bash
 cd "$HOME/RecompileX"
-CONVERTED=/mnt/c/Games/converted
+CONVERTED="${CONVERTED_DIR:?set CONVERTED_DIR to the local converted-games directory}"
 IPA="$CONVERTED/PPSA02929.ipa"
 ARTIFACT="$CONVERTED/RecompileX_4_artifacts.zip"
 MANIFEST="$CONVERTED/agc-relocation-1665abf6010f.json"
@@ -2224,8 +3614,7 @@ still exits 1 with the same ten findings against upstream.
 
 ## Pending user decisions and authorizations
 
-- The existing unsigned Dreaming Sarah IPA remains at the user's WSL path
-  `/mnt/c/Games/converted/PPSA02929.ipa`, with full-library source revision
+- The existing unsigned Dreaming Sarah IPA remains in the user's local converted-games directory, with full-library source revision
   `abb1ee929055b745966af8a4d634b5a0ea01b092`. It is not mounted in this
   workspace; run the documented WSL comparison and replacement there. Physical
   iPhone retest remains user performed; keep game data and raw diagnostics local.

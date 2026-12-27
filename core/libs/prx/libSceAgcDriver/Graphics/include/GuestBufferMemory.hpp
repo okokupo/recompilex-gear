@@ -383,6 +383,12 @@ struct RetainedAddressSpace {
 };
 void ClearRetainedSpaces(VkDevice device);
 void ClearUploadCopies(VkDevice device);
+struct UploadCopyCounts {
+    std::uint64_t copiedBytes = 0;
+    std::uint64_t keptBytes = 0;
+};
+UploadCopyCounts UploadCopyTotals();
+std::uint64_t ReleaseIdleUploadCopies(std::uint64_t rounds);
 std::size_t RetainedSpaceCount();
 
 struct AddressCopy {
@@ -440,6 +446,7 @@ public:
     void AllowPassStaging() { passStaging = true; }
     void DisallowAddressStaging() { addressStaging = false; }
     void AllowAdjustedRegions() { adjustedRegions = true; }
+    void AllowLargeAdjustedRegions() { largeAdjustedRegions = true; }
     std::vector<const ImageMirror*> HeldMirrors() const;
     bool EvictMirror(const std::shared_ptr<ImageMirror>& mirror);
     bool WasEvicted(std::uint64_t address) const;
@@ -465,7 +472,8 @@ public:
     // RecordCopyBacks copies it back again. Nothing to do without staged regions.
     void RecordStagingCopies(Recorder& recorder);
     bool StagingDecisionsCurrent() const;
-    void AddSnapshot(const GuestMemorySnapshot& snapshot);
+    std::pair<std::uint64_t, std::uint64_t> AddSnapshot(const GuestMemorySnapshot& snapshot);
+    void AddSnapshots(std::span<const GuestMemorySnapshot> snapshots);
     // Upload is the two stages below back to back. UploadPrepare needs no device lock: it merges the
     // regions, binds the image mirrors and host imports that already serve them (an import pointer is
     // re-checked against the registry epoch later) and copies read-only regions. UploadFinish runs
@@ -496,6 +504,7 @@ public:
     void WriteBack();
     bool WritesOverlap(std::uint64_t address, std::size_t bytes) const;
     bool CopiedWritesOverlap(std::uint64_t address, std::size_t bytes) const;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> CopiedWriteRanges() const;
     // Guest ranges the shader may write through descriptors, as [begin, end).
     const std::vector<std::pair<std::uint64_t, std::uint64_t>>& Writes() const { return writes; }
     // Whether any written range lives in a copied buffer, so a write-back must run once the GPU is done.
@@ -503,6 +512,7 @@ public:
     // Reports writes into host-imported memory (made by the GPU in place, or copied back into it by
     // RecordCopyBacks) to the write tracking now.
     void MarkDirectWrites() const;
+    bool MarksEveryWrite() const;
     // Records, into the recorder's open batch, the copy of every written sub-range of a region the
     // GPU copied out of a host import (see Region::gpuCopy) back into the import: what the shader
     // wrote lands in guest memory by the GPU, ordered after the recorded work, so the region needs
@@ -659,6 +669,7 @@ private:
     // The region containing `address`: this build's own regions (sorted after UploadPrepare) or
     // the space's base regions, or null.
     const Region* owner(std::uint64_t address, std::uint64_t end) const;
+    bool copiedWrite(std::uint64_t begin, std::uint64_t end) const;
     // Builds this build's regions from a lease as the per-build path always did: `base` gets the
     // ranges served in place (imports, mirrors), `copied` the ones copied per build.
     struct CopiedRange {
@@ -697,13 +708,21 @@ private:
     bool adaptiveInPlace(const Region& region, bool use) const;
     bool overlayCandidate(const Region& inside, bool readOnly) const;
     void resolveOverlays();
-    bool bindableInPlace(std::uint64_t offset, bool addressable) const;
+    bool bindableInPlace(const Region& region, std::uint64_t offset, bool addressable) const;
     // Records the import-to-buffer copies of the given gpuCopy regions into the open batch, with
     // the barriers that order them after earlier recorded writes and before the shaders reading them.
     void recordGpuCopies(std::span<Region* const> copies, bool addressable);
     void addAddressStoreSpans();
     bool joinPassShadows(Recorder& recorder, std::span<Region* const> copies);
     std::shared_ptr<Buffer> regionShadow(Region& region, bool addressable) const;
+    struct UnusedSpace;
+    struct UnusedStores;
+    static std::shared_ptr<const UnusedSpace> collectUnused(const Context& context, const GuestAllocations::Lease& lease);
+    using ZeroRanges = std::vector<ShaderRecompiler::BdaAbi::Range>;
+    static std::shared_ptr<const ZeroRanges> collectUnbacked(const Context& context, const GuestAllocations::Lease& lease);
+    static std::vector<ShaderRecompiler::BdaAbi::Range> withUnused(std::vector<ShaderRecompiler::BdaAbi::Range> ranges, const UnusedSpace* unused, const ZeroRanges* unbacked);
+    void takeUnusedForDescriptor(std::uint64_t begin, std::uint64_t end);
+    void storeUnusedPages();
     void takeHeapReferences();
     void recordHeapReferences();
     std::span<const std::byte> heapReference(std::uint64_t begin);
@@ -719,10 +738,15 @@ private:
     void freezeContainedSnapshots(std::span<const std::uint32_t> order);
     bool snapshotRangeIdle(const Region& region) const;
     void reportConflict(std::span<const std::uint32_t> order, std::uint32_t current) const noexcept;
+    bool largeAdjustedRegions = false;
     bool addressStores = false;
     std::size_t declaredWrites = 0;
     std::optional<std::vector<std::pair<std::uint64_t, std::uint64_t>>> storedPages;
     std::vector<StorePage> storePageEntries;
+    std::shared_ptr<const UnusedSpace> unusedSpace;
+    std::shared_ptr<const ZeroRanges> unbackedRanges;
+    std::shared_ptr<const UnusedStores> unusedStores;
+    bool tookUnused = false;
     GuestAllocations::Lease lease;
     // The cached address space this build maps through (its lease pins the ranges); `regions` then
     // holds only the regions outside it (V#s, snapshots, ranges copied per build).

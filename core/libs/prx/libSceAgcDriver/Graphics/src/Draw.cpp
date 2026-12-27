@@ -80,6 +80,18 @@ bool DrawFaultTokens() {
     return enabled;
 }
 
+GpuDraw describeDraw(std::span<const CompiledShader> shaders, const Pm4::DrawParameters& draw, const Pm4::DrawParameters::IndirectDraw* args) {
+    GpuDraw described;
+    described.count = draw.indexCount;
+    described.instances = draw.instanceCount;
+    described.arguments = args != nullptr ? args->arguments : 0;
+    for (const auto& shader : shaders) {
+        if (shader.program == nullptr) continue;
+        (shader.stage == ShaderRecompiler::ShaderStage::Fragment ? described.pixel : described.vertex) = shader.program->variantId;
+    }
+    return described;
+}
+
 void noteDrawFaultToken(const Context& context, Recorder& recorder, VkCommandBuffer commands, std::span<const CompiledShader> shaders, const Pm4::DrawParameters& draw, std::uint32_t stage, const Pm4::DrawParameters::IndirectDraw* args) {
     try {
         if (!DrawFaultTokens()) return;
@@ -678,8 +690,10 @@ void recordCmaskClear(const Context& context, Recorder& recorder, const HostImpo
     if (resident != nullptr && !resident->Cached()) recorder.KeepBytes(resident.get(), static_cast<std::size_t>(resident->BudgetBytes()));
     recorder.Keep(resident);
     context.detiler->DispatchCmaskClear(commands, import.buffer, HostImportOffset(import, address), bytes, view, color.extent.width, color.extent.height, color.elementBytes, color.clearWords, color.dccAddress == 0, color.cmaskSlice);
+    const auto noted = recorder.WriteNoteCount();
     recorder.NotePendingWrite(address, bytes);
     proveCmask(address, bytes, GuestMemory::MarkWritten(address, bytes));
+    recorder.StampWritesSince(noted);
 }
 
 bool gcnCmaskTileCleared(std::uint32_t code, bool oneFragment) {
@@ -1551,9 +1565,9 @@ MeshArguments ResolveMeshArguments(const Pm4::DrawArguments& record, const MeshA
     return {groups, groups != 0 ? record.instances : 0u, layers, effective, first};
 }
 
-std::shared_ptr<std::vector<std::shared_ptr<ShaderResources>>> DrawCopiedWriters() {
+std::shared_ptr<CopiedWriters> DrawCopiedWriters() {
     // Never destroyed: a completion action of a batch still in flight at static teardown may erase from it.
-    static auto* const writers = new std::shared_ptr<std::vector<std::shared_ptr<ShaderResources>>>(std::make_shared<std::vector<std::shared_ptr<ShaderResources>>>());
+    static auto* const writers = new std::shared_ptr<CopiedWriters>(std::make_shared<CopiedWriters>());
     return *writers;
 }
 
@@ -1619,12 +1633,7 @@ bool IndirectRecordsPending(const Context& context, std::uint64_t address, std::
     if (bytes == 0) return false;
     const std::array<std::pair<std::uint64_t, std::uint64_t>, 1> ranges{{{address, address + bytes}}};
     if (StorageTexture::AnyPendingOverlaps(ranges)) return true;
-    GuestMemory::TagGpuLockSite(GuestMemory::GpuLockSite::Indirect);
-    std::lock_guard lock(GuestMemory::GpuMutex());
-    const auto overlaps = [&](const auto& writer) { return writer->CopiedWritesOverlap(address, bytes); };
-    if (context.copiedWriters != nullptr && std::any_of(context.copiedWriters->begin(), context.copiedWriters->end(), overlaps)) return true;
-    const auto drawWriters = DrawCopiedWriters();
-    return std::any_of(drawWriters->begin(), drawWriters->end(), overlaps);
+    return (context.copiedWriters != nullptr && context.copiedWriters->Overlap(address, bytes)) || DrawCopiedWriters()->Overlap(address, bytes);
 }
 
 std::uint64_t EmptyIndirectDrawCount() {
@@ -2859,10 +2868,30 @@ bool materializeMipClear(const Context& context, const ColorTarget& color, std::
     return true;
 }
 
+bool scissorCovers(const State& state, const ColorTarget& color) {
+    return state.scissor.offset.x <= 0 && state.scissor.offset.y <= 0 && state.scissor.extent.width >= color.extent.width && state.scissor.extent.height >= color.extent.height;
+}
+
+std::string describeTargetUse(const State& state, const ColorTarget& color) {
+    std::string use = scissorCovers(state, color) ? "drawn to" : "drawn to in part";
+    for (std::size_t index = 0; index < state.colors.size() && index < state.blends.size(); ++index) {
+        if (state.colors[index].address != color.address) continue;
+        constexpr VkColorComponentFlags All = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+        if (state.blends[index].blendEnable != VK_FALSE) use += ", blended";
+        if ((state.blends[index].colorWriteMask & All) != All) use += ", masked";
+        break;
+    }
+    if (state.depth) use += ", with depth";
+    if (color.dccAddress != 0) use += ", DCC";
+    return use;
+}
+
 template<typename TLookup>
 std::shared_ptr<StorageTexture> refreshResidentTarget(const Context& context, const State& state, const ColorTarget& color, DrawOutcome& outcome, bool profile, const TLookup& lookup) {
     const auto lookupStart = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     const auto walkedBefore = profile ? GuestMemory::ThreadCollectedBytes() : 0;
+    const auto use = profile ? describeTargetUse(state, color) : std::string();
+    const StorageTexture::UseScope named(use.empty() ? nullptr : use.c_str());
     std::shared_ptr<StorageTexture> resident;
     try {
         resident = lookup();
@@ -2885,8 +2914,7 @@ std::shared_ptr<StorageTexture> refreshResidentTarget(const Context& context, co
         }
         outcome.lookupUs += lookupUs;
         outcome.pagesWalked += (GuestMemory::ThreadCollectedBytes() - walkedBefore) / 4096;
-        const bool fullScissor = state.scissor.offset.x <= 0 && state.scissor.offset.y <= 0 && state.scissor.extent.width >= color.extent.width && state.scissor.extent.height >= color.extent.height;
-        ++(fullScissor ? outcome.fullScissorLookups : outcome.partialLookups);
+        ++(scissorCovers(state, color) ? outcome.fullScissorLookups : outcome.partialLookups);
     }
     return resident;
 }
@@ -3396,11 +3424,11 @@ void keepRecordedDraw(Recorder& recorder, const std::shared_ptr<ShaderResources>
         // registration (a throw there leaves nothing behind).
         auto writers = DrawCopiedWriters();
         recorder.OnComplete([resources, writers] {
-            writers->erase(std::remove(writers->begin(), writers->end(), resources), writers->end());
+            writers->Remove(resources);
             resources->WriteBackBuffers();
         });
-        recorder.OnDiscard([resources, writers] { writers->erase(std::remove(writers->begin(), writers->end(), resources), writers->end()); });
-        writers->push_back(resources);
+        recorder.OnDiscard([resources, writers] { writers->Remove(resources); });
+        writers->Add(resources);
         GuestMemory::BreakProofs();
     } else if (completion) {
         if (use != nullptr) recorder.OnComplete([resources, use] { resources->CompleteDrawUse(*use); });
@@ -3866,6 +3894,7 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
     // The draw's [gputime] class range: from its first barrier to the pass's trailing barrier (a
     // continued draw lies inside its pass's range).
     const auto drawTiming = !continued ? recorder->BeginGpuTiming(CommandClass::Draw) : Recorder::NoTiming;
+    recorder->NoteDraw(describeDraw(shaders, draw, args));
     if (!continued && Recorder::BarrierValidate()) {
         auto reads = resources.InPlaceReads();
         reads.insert(reads.end(), inputs.inPlaceReads.begin(), inputs.inPlaceReads.end());
@@ -5558,6 +5587,7 @@ void recordDrawWork(const Context& context, const State& state, const Pm4::DrawP
     APS5_LOG_CHARS_OUT_DEBUG("CommandBatch created");
     // The draw's [gputime] class range: from its first barrier to the download barrier.
     const auto drawTiming = recorded ? recorder->BeginGpuTiming(CommandClass::Draw) : Recorder::NoTiming;
+    if (recorded) recorder->NoteDraw(describeDraw(shaders, draw, args));
     if (recorded && Recorder::BarrierValidate()) {
         auto reads = resources->InPlaceReads();
         reads.insert(reads.end(), inputs.inPlaceReads.begin(), inputs.inPlaceReads.end());

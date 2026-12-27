@@ -4,6 +4,7 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <iterator>
@@ -41,8 +42,10 @@
 #include "prx/libc/include/specifics/linux/ElfTypes.hpp"
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
+#include <fcntl.h>
 #include <string>
 #include <sys/mman.h>
+#include <sys/mount.h>
 #include <unistd.h>
 #else
 #include <windows.h>
@@ -438,6 +441,75 @@ void ZeroReusedPhysical(std::uint64_t start, std::size_t bytes) {
 }
 #endif
 
+#if defined(__APPLE__)
+constexpr std::uint64_t PhysicalFileSpace = std::uint64_t{8} << 30u;
+
+int PhysicalFile() {
+    static const int file = [] {
+        const char* folder = std::getenv("APS5_DIRECT_MEMORY_FOLDER");
+        if (folder == nullptr || *folder == 0) return -1;
+        struct statfs volume{};
+        if (::statfs(folder, &volume) != 0) {
+            std::fprintf(stderr, "[memory] direct memory stays without a file: %s\n", std::strerror(errno));
+            return -1;
+        }
+        const auto available = static_cast<std::uint64_t>(volume.f_bavail) * volume.f_bsize;
+        if (available < PhysicalFileSpace) {
+            std::fprintf(stderr, "[memory] direct memory stays without a file: %llu MiB of storage are free and it needs %llu\n", static_cast<unsigned long long>(available >> 20u), static_cast<unsigned long long>(PhysicalFileSpace >> 20u));
+            return -1;
+        }
+        std::string path = std::string(folder) + "/direct-memory-XXXXXX";
+        const int created = ::mkstemp(path.data());
+        if (created < 0) {
+            std::fprintf(stderr, "[memory] direct memory stays without a file: %s\n", std::strerror(errno));
+            return -1;
+        }
+        ::unlink(path.c_str());
+        ::fcntl(created, F_SETFD, FD_CLOEXEC);
+        std::fprintf(stderr, "[memory] a file backs direct memory, %llu MiB of storage are free\n", static_cast<unsigned long long>(available >> 20u));
+        return created;
+    }();
+    return file;
+}
+
+std::uint64_t PhysicalFileFrom() {
+    static const std::uint64_t from = [] {
+        const char* text = std::getenv("APS5_DIRECT_MEMORY_FILE_FROM_MIB");
+        return text == nullptr ? std::uint64_t{0} : static_cast<std::uint64_t>(std::strtoull(text, nullptr, 10)) << 20u;
+    }();
+    return from;
+}
+
+std::atomic<std::uint64_t> physicalBytes{0};
+std::atomic<bool> physicalFileUsed{false};
+
+bool PhysicalFileWanted() {
+    return physicalBytes.load(std::memory_order_relaxed) >= PhysicalFileFrom() && PhysicalFile() >= 0;
+}
+
+std::int64_t TakePhysicalFileRange(std::size_t bytes) {
+    constexpr std::int64_t Step = std::int64_t{256} << 20u;
+    static std::mutex mutex;
+    static std::int64_t next = 0;
+    static std::int64_t size = 0;
+    if (!PhysicalFileWanted()) return -1;
+    std::lock_guard lock(mutex);
+    while (next + static_cast<std::int64_t>(bytes) > size) {
+        if (::ftruncate(PhysicalFile(), size + Step) != 0) return -1;
+        size += Step;
+    }
+    physicalFileUsed.store(true, std::memory_order_release);
+    return std::exchange(next, next + static_cast<std::int64_t>(bytes));
+}
+
+void DropPhysicalFileRange(std::int64_t offset, std::size_t bytes) noexcept {
+    fpunchhole_t hole{};
+    hole.fp_offset = offset;
+    hole.fp_length = static_cast<off_t>(bytes);
+    ::fcntl(PhysicalFile(), F_PUNCHHOLE, &hole);
+}
+#endif
+
 #ifdef _WIN32
 bool SectionPoolEnabled() {
     static const bool enabled = std::getenv("APS5_NO_DIRECT_MEMORY_SECTION_POOL") == nullptr;
@@ -504,10 +576,8 @@ public:
             throw std::system_error(error, std::system_category(), message);
         }
 #elif defined(__APPLE__)
-        static_cast<void>(start);
-        memory_object_size_t size = bytes;
-        const auto result = mach_make_memory_entry_64(mach_task_self(), &size, 0, MAP_MEM_NAMED_CREATE | VM_PROT_ALL, &entry, MACH_PORT_NULL);
-        if (result != KERN_SUCCESS) throw std::runtime_error(std::string("create direct memory backing: ") + mach_error_string(result));
+        origin = start;
+        chunks.resize((bytes + ChunkBytes - 1) / ChunkBytes);
 #else
         file = PhysicalFile();
         fileOffset = start;
@@ -539,7 +609,24 @@ public:
             CloseHandle(section);
         }
 #elif defined(__APPLE__)
-        mach_port_deallocate(mach_task_self(), entry);
+        std::int64_t from = -1;
+        std::size_t dropped = 0;
+        for (std::size_t chunk = 0; chunk < chunks.size(); ++chunk) {
+            const auto file = chunks[chunk].file;
+            const auto size = ChunkSize(chunk);
+            if (chunks[chunk].Placed()) physicalBytes.fetch_sub(size, std::memory_order_relaxed);
+            if (file < 0) {
+                drop(chunks[chunk], size);
+                continue;
+            }
+            if (from + static_cast<std::int64_t>(dropped) != file) {
+                if (dropped != 0) DropPhysicalFileRange(from, dropped);
+                from = file;
+                dropped = 0;
+            }
+            dropped += size;
+        }
+        if (dropped != 0) DropPhysicalFileRange(from, dropped);
 #else
         if (hostWriteView != nullptr) ::munmap(hostWriteView, bytes);
 #endif
@@ -556,31 +643,118 @@ public:
 #elif defined(_WIN32)
         GuestArena::GuestArenaMapDirect_nid_postfix(reinterpret_cast<void*>(address), bytes, section, offset, WinProtFromPosix(protection));
 #elif defined(__APPLE__)
-        auto target = static_cast<mach_vm_address_t>(address);
-        const auto result = mach_vm_map(mach_task_self(), &target, bytes, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, entry, offset, FALSE, protection, VM_PROT_ALL, VM_INHERIT_SHARE);
-        if (result != KERN_SUCCESS) throw std::runtime_error(std::string("map direct memory backing: ") + mach_error_string(result));
+        for (std::size_t done = 0; done < bytes;) {
+            const auto chunk = static_cast<std::size_t>((offset + done) / ChunkBytes);
+            const auto within = (offset + done) % ChunkBytes;
+            const auto piece = std::min<std::size_t>(bytes - done, ChunkBytes - within);
+            auto& backing = chunks[chunk];
+            if (!backing.Placed()) {
+                if (piece != ChunkSize(chunk)) backing.file = TakePhysicalFileRange(ChunkSize(chunk));
+                if (!backing.Placed()) {
+                    const auto result = createEntry(ChunkSize(chunk), backing.entry);
+                    if (result != KERN_SUCCESS) throw std::runtime_error(std::string("create direct memory backing: ") + mach_error_string(result));
+                }
+                physicalBytes.fetch_add(ChunkSize(chunk), std::memory_order_relaxed);
+            }
+            const auto result = mapChunk(backing, address + done, piece, within, protection);
+            if (result != KERN_SUCCESS) throw std::runtime_error(std::string("map direct memory backing: ") + mach_error_string(result));
+            done += piece;
+        }
 #else
         if (::mmap(reinterpret_cast<void*>(address), bytes, protection, MAP_SHARED | MAP_FIXED, file, static_cast<off_t>(fileOffset + offset)) == MAP_FAILED) throw std::system_error(errno, std::generic_category(), "map direct memory backing");
 #endif
     }
 
+#if defined(__APPLE__)
+    static constexpr std::size_t ChunkBytes = std::size_t{1} << 20u;
+
+    std::uint64_t Origin() const { return origin; }
+
+    std::size_t ChunkSize(std::size_t chunk) const { return std::min(ChunkBytes, bytes - chunk * ChunkBytes); }
+
+    bool FileBacked(std::size_t chunk) const { return chunks[chunk].file >= 0; }
+
+    bool Renew(std::size_t chunk, std::uintptr_t address, int protection) const {
+        Chunk fresh;
+        if (createEntry(ChunkSize(chunk), fresh.entry) != KERN_SUCCESS) return false;
+        return place(chunk, fresh, address, protection);
+    }
+
+    bool MoveToFile(std::size_t chunk, std::uintptr_t address, int protection) const {
+        const auto size = ChunkSize(chunk);
+        Chunk moved;
+        moved.file = TakePhysicalFileRange(size);
+        if (moved.file < 0) return false;
+        void* view = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, PhysicalFile(), moved.file);
+        if (view == MAP_FAILED) {
+            drop(moved, size);
+            return false;
+        }
+        const std::array<std::byte, PS5_PAGE_SIZE> zeros{};
+        for (std::size_t at = 0; at < size; at += PS5_PAGE_SIZE) {
+            const auto* page = reinterpret_cast<const std::byte*>(address + at);
+            const auto bytes = std::min<std::size_t>(PS5_PAGE_SIZE, size - at);
+            if (std::memcmp(page, zeros.data(), bytes) != 0) std::memcpy(static_cast<std::byte*>(view) + at, page, bytes);
+        }
+        const bool placed = place(chunk, moved, address, protection);
+        ::munmap(view, size);
+        return placed;
+    }
+#endif
+
 private:
+#if defined(__APPLE__)
+    struct Chunk {
+        mach_port_t entry = MACH_PORT_NULL;
+        std::int64_t file = -1;
+
+        bool Placed() const { return entry != MACH_PORT_NULL || file >= 0; }
+    };
+
+    static void drop(const Chunk& chunk, std::size_t bytes) noexcept {
+        if (chunk.entry != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), chunk.entry);
+        if (chunk.file >= 0) DropPhysicalFileRange(chunk.file, bytes);
+    }
+
+    static kern_return_t mapChunk(const Chunk& chunk, std::uintptr_t address, std::size_t bytes, std::uint64_t offset, int protection) {
+        if (chunk.file < 0) return mapEntry(chunk.entry, address, bytes, offset, protection);
+        void* target = reinterpret_cast<void*>(address);
+        return ::mmap(target, bytes, protection & ~PROT_EXEC, MAP_SHARED | MAP_FIXED, PhysicalFile(), chunk.file + static_cast<off_t>(offset)) == target ? KERN_SUCCESS : KERN_FAILURE;
+    }
+
+    bool place(std::size_t chunk, const Chunk& fresh, std::uintptr_t address, int protection) const {
+        const auto size = ChunkSize(chunk);
+        if (mapChunk(fresh, address, size, 0, protection) != KERN_SUCCESS) {
+            drop(fresh, size);
+            return false;
+        }
+        drop(std::exchange(chunks[chunk], fresh), size);
+        return true;
+    }
+
+    static kern_return_t createEntry(std::size_t bytes, mach_port_t& entry) {
+        memory_object_size_t size = bytes;
+        return mach_make_memory_entry_64(mach_task_self(), &size, 0, MAP_MEM_NAMED_CREATE | VM_PROT_ALL, &entry, MACH_PORT_NULL);
+    }
+
+    static kern_return_t mapEntry(mach_port_t entry, std::uintptr_t address, std::size_t bytes, std::uint64_t offset, int protection) {
+        auto target = static_cast<mach_vm_address_t>(address);
+        return mach_vm_map(mach_task_self(), &target, bytes, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, entry, offset, FALSE, protection, VM_PROT_ALL, VM_INHERIT_SHARE);
+    }
+#endif
+
     std::size_t bytes;
 #if defined(__EMSCRIPTEN__)
 #elif defined(_WIN32)
     HANDLE section = nullptr;
 #elif defined(__APPLE__)
-    mach_port_t entry = MACH_PORT_NULL;
+    std::uint64_t origin = 0;
+    mutable std::vector<Chunk> chunks;
 #else
     int file = -1;
     void* hostWriteView = nullptr;
     std::uint64_t fileOffset = 0;
 #endif
-};
-
-struct PhysicalPage {
-    std::shared_ptr<PhysicalBacking> backing;
-    std::uint64_t offset;
 };
 
 struct PhysicalBlock {
@@ -618,7 +792,6 @@ struct DirectMemoryState {
     std::map<std::uint64_t, PhysicalSpan> physicalSpans;
     std::mutex directLock;
     std::map<std::uint64_t, PhysicalBlock> physBlocks;
-    std::map<std::uint64_t, PhysicalPage> physPages;
     std::map<std::uintptr_t, DirectMapping> directMappings;
     std::map<std::uint64_t, std::uint64_t> releaseClaims;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> mapHolds;
@@ -639,7 +812,6 @@ std::vector<bool>& PhysicalUsed() { return MemoryState().physicalUsed; }
 
 auto& g_directLock = MemoryState().directLock;
 auto& g_physBlocks = MemoryState().physBlocks;
-auto& g_physPages = MemoryState().physPages;
 auto& g_directMappings = MemoryState().directMappings;
 auto& g_releaseClaims = MemoryState().releaseClaims;
 auto& g_mapHolds = MemoryState().mapHolds;
@@ -935,6 +1107,13 @@ bool FlexibleBacking(std::uintptr_t address, std::size_t bytes, int* file, std::
 #endif
 
 #if defined(__linux__)
+static const PhysicalBlock* PhysicalBlockAt(std::uint64_t phys) {
+    const auto next = g_physBlocks.upper_bound(phys);
+    if (next == g_physBlocks.begin()) return nullptr;
+    const auto& block = std::prev(next)->second;
+    return phys < block.end ? &block : nullptr;
+}
+
 bool SharedBacking(std::uintptr_t address, std::size_t bytes, int* file, std::uint64_t* offset) {
     if (FlexibleBacking(address, bytes, file, offset)) return true;
     std::lock_guard lock(g_directLock);
@@ -944,8 +1123,8 @@ bool SharedBacking(std::uintptr_t address, std::size_t bytes, int* file, std::ui
     if (address >= it->second.end) return false;
     const auto backing = it->second.backing;
     const auto phys = it->second.phys + (address - it->first);
-    const auto page = g_physPages.find(phys - phys % PS5_PAGE_SIZE);
-    if (page == g_physPages.end() || page->second.backing != backing) return false;
+    const auto* block = PhysicalBlockAt(phys);
+    if (block == nullptr || block->backing != backing) return false;
     const auto end = address + bytes;
     for (auto covered = it->second.end; covered < end;) {
         const auto following = std::next(it);
@@ -956,7 +1135,7 @@ bool SharedBacking(std::uintptr_t address, std::size_t bytes, int* file, std::ui
     const int duplicate = fcntl(backing->File(), F_DUPFD_CLOEXEC, 0);
     if (duplicate < 0) throw std::system_error(errno, std::generic_category(), "duplicate direct memory backing");
     *file = duplicate;
-    *offset = backing->FileOffset() + page->second.offset + phys % PS5_PAGE_SIZE;
+    *offset = backing->FileOffset() + (phys - block->base);
     return true;
 }
 
@@ -978,10 +1157,10 @@ bool SharedBackingRuns(std::uintptr_t address, std::size_t bytes, int* file, Gue
     for (auto cursor = address; cursor < end;) {
         if (it == g_directMappings.end() || it->first > cursor || it->second.backing->File() != backingFile) return false;
         const auto phys = it->second.phys + (cursor - it->first);
-        const auto page = g_physPages.find(phys - phys % PS5_PAGE_SIZE);
-        if (page == g_physPages.end() || page->second.backing != it->second.backing) return false;
+        const auto* block = PhysicalBlockAt(phys);
+        if (block == nullptr || block->backing != it->second.backing) return false;
         const auto stop = std::min(end, static_cast<std::uintptr_t>(it->second.end));
-        const auto offset = it->second.backing->FileOffset() + page->second.offset + phys % PS5_PAGE_SIZE;
+        const auto offset = it->second.backing->FileOffset() + (phys - block->base);
         if (filled != 0 && runs[filled - 1].offset + runs[filled - 1].bytes == offset) {
             runs[filled - 1].bytes += stop - cursor;
         } else {
@@ -1013,9 +1192,9 @@ bool WriteSharedBacking(std::uintptr_t address, const void* source, std::size_t 
     for (auto cursor = address; cursor < end; ++it) {
         if (it == g_directMappings.end() || it->first > cursor || cursor >= it->second.end) return false;
         const auto physical = it->second.phys + (cursor - it->first);
-        const auto page = g_physPages.find(physical - physical % PS5_PAGE_SIZE);
-        if (page == g_physPages.end() || page->second.backing != it->second.backing) return false;
-        const auto offset = page->second.offset + physical % PS5_PAGE_SIZE;
+        const auto* block = PhysicalBlockAt(physical);
+        if (block == nullptr || block->backing != it->second.backing) return false;
+        const auto offset = physical - block->base;
         const auto length = std::min(end, it->second.end) - cursor;
         auto* destination = it->second.backing->HostWriteData(offset, length);
         if (destination == nullptr) return false;
@@ -2183,11 +2362,7 @@ void CreateDirectMemoryBacking(int64_t start, size_t len) {
 #if defined(__linux__)
     RegisterSharedBacking();
 #endif
-    const auto backing = std::make_shared<PhysicalBacking>(len, first);
-    std::map<std::uint64_t, PhysicalPage> pages;
-    for (std::size_t offset = 0; offset < len; offset += PS5_PAGE_SIZE) pages.emplace(first + offset, PhysicalPage{backing, offset});
-    g_physBlocks.emplace(first, PhysicalBlock{last, first, backing});
-    g_physPages.merge(pages);
+    g_physBlocks.emplace(first, PhysicalBlock{last, first, std::make_shared<PhysicalBacking>(len, first)});
     Trace("allocate physical 0x%llx+0x%zx", static_cast<unsigned long long>(first), len);
 }
 
@@ -2198,7 +2373,6 @@ void ForgetDirectMemory(int64_t start, size_t len) {
     SplitPhysicalBlock(first);
     SplitPhysicalBlock(first + len);
     g_physBlocks.erase(g_physBlocks.lower_bound(first), g_physBlocks.lower_bound(first + len));
-    g_physPages.erase(g_physPages.lower_bound(first), g_physPages.lower_bound(first + len));
     ErasePhysMappings(first, first + len);
     Trace("release physical 0x%llx+0x%zx", static_cast<unsigned long long>(first), len);
 }
@@ -2342,6 +2516,123 @@ bool DirectMemoryAliased(std::uintptr_t address, std::size_t bytes) {
         if (MappingsSharingPhys(phys, phys + (last - first)).size() > 1) return true;
     }
     return false;
+}
+
+namespace {
+
+std::map<std::uintptr_t, DirectMapping>::iterator directMappingsOver(std::uintptr_t begin, std::uintptr_t end) {
+    auto first = g_directMappings.upper_bound(begin);
+    if (first == g_directMappings.begin()) return g_directMappings.end();
+    --first;
+    auto reached = begin;
+    for (auto it = first; it != g_directMappings.end() && it->first <= reached && reached < end; ++it) reached = std::max(reached, it->second.end);
+    return reached < end ? g_directMappings.end() : first;
+}
+
+#if defined(__APPLE__)
+struct MappedChunk {
+    const PhysicalBacking* backing;
+    std::size_t chunk;
+    std::uintptr_t address;
+    std::size_t bytes;
+    bool whole;
+};
+
+template<class Visit>
+void visitChunks(std::map<std::uintptr_t, DirectMapping>::iterator it, std::uintptr_t begin, std::uintptr_t end, Visit&& visit) {
+    for (; it != g_directMappings.end() && it->first < end; ++it) {
+        const auto& mapping = it->second;
+        if (mapping.end <= begin) continue;
+        const auto& backing = *mapping.backing;
+        const auto firstPhys = mapping.phys + (std::max(begin, it->first) - it->first);
+        const auto lastPhys = mapping.phys + (std::min(end, mapping.end) - it->first);
+        for (auto chunk = static_cast<std::size_t>((firstPhys - backing.Origin()) / PhysicalBacking::ChunkBytes); backing.Origin() + chunk * PhysicalBacking::ChunkBytes < lastPhys; ++chunk) {
+            const auto phys = backing.Origin() + chunk * PhysicalBacking::ChunkBytes;
+            const auto bytes = backing.ChunkSize(chunk);
+            const auto address = it->first + (phys - mapping.phys);
+            const bool whole = phys >= mapping.phys && address + bytes <= mapping.end && MappingsSharingPhys(phys, phys + bytes).size() == 1;
+            visit(MappedChunk{&backing, chunk, address, bytes, whole});
+        }
+    }
+}
+#endif
+
+}
+
+GuestWriteWatch::ZeroPages DirectMemoryZeros(std::uintptr_t begin, std::uintptr_t end, [[maybe_unused]] std::uintptr_t low, [[maybe_unused]] std::uintptr_t high, std::uint64_t& renewed) {
+    using GuestWriteWatch::ZeroPages;
+    using GuestWriteWatch::ZeroScan;
+    renewed = 0;
+    std::lock_guard lock(g_directLock);
+    const auto first = directMappingsOver(begin, end);
+    if (first == g_directMappings.end()) return ZeroPages::Unknown;
+#if defined(__APPLE__)
+    auto scan = ZeroScan::Touched;
+    visitChunks(first, begin, end, [&](const MappedChunk& at) {
+        if (at.backing->FileBacked(at.chunk)) scan = ZeroScan::All;
+    });
+    const auto outcome = GuestWriteWatch::GuestWriteWatchZeros_nid_no_patch(begin, end - begin, scan, nullptr, nullptr);
+    if (outcome != ZeroPages::Held) return outcome;
+    bool all = true;
+    visitChunks(first, begin, end, [&](MappedChunk at) {
+        if (!at.whole || at.address < low || at.address + at.bytes > high || at.backing->FileBacked(at.chunk)) {
+            all = false;
+            return;
+        }
+        const auto result = GuestWriteWatch::GuestWriteWatchZeros_nid_no_patch(at.address, at.bytes, ZeroScan::Touched, [](void* context, int protection) {
+            const auto& wanted = *static_cast<const MappedChunk*>(context);
+            return wanted.backing->Renew(wanted.chunk, wanted.address, protection);
+        }, &at);
+        if (result == ZeroPages::Released) renewed += at.bytes;
+        else if (result != ZeroPages::Untouched) all = false;
+    });
+    return all ? ZeroPages::Released : ZeroPages::Held;
+#else
+    return GuestWriteWatch::GuestWriteWatchZeros_nid_no_patch(begin, end - begin, ZeroScan::All, nullptr, nullptr);
+#endif
+}
+
+bool DirectMemoryFileBacked([[maybe_unused]] std::uintptr_t begin, [[maybe_unused]] std::uintptr_t end) {
+    bool backed = false;
+#if defined(__APPLE__)
+    if (!physicalFileUsed.load(std::memory_order_acquire)) return false;
+    std::lock_guard lock(g_directLock);
+    auto first = g_directMappings.upper_bound(begin);
+    if (first != g_directMappings.begin()) --first;
+    visitChunks(first, begin, end, [&](const MappedChunk& at) { backed = backed || at.backing->FileBacked(at.chunk); });
+#endif
+    return backed;
+}
+
+std::size_t DirectMemoryPlainPieces([[maybe_unused]] std::uintptr_t begin, [[maybe_unused]] std::uintptr_t end, [[maybe_unused]] std::pair<std::uintptr_t, std::size_t>* pieces, [[maybe_unused]] std::size_t capacity) {
+    std::size_t count = 0;
+#if defined(__APPLE__)
+    if (!PhysicalFileWanted()) return 0;
+    std::lock_guard lock(g_directLock);
+    auto first = g_directMappings.upper_bound(begin);
+    if (first != g_directMappings.begin()) --first;
+    visitChunks(first, begin, end, [&](const MappedChunk& at) {
+        if (count < capacity && at.whole && !at.backing->FileBacked(at.chunk)) pieces[count++] = {at.address, at.bytes};
+    });
+#endif
+    return count;
+}
+
+bool DirectMemoryMoveToFile([[maybe_unused]] std::uintptr_t address, [[maybe_unused]] std::size_t bytes) {
+    bool moved = false;
+#if defined(__APPLE__)
+    std::lock_guard lock(g_directLock);
+    const auto first = directMappingsOver(address, address + bytes);
+    if (first == g_directMappings.end()) return false;
+    visitChunks(first, address, address + bytes, [&](MappedChunk at) {
+        if (at.address != address || at.bytes != bytes || !at.whole || at.backing->FileBacked(at.chunk)) return;
+        moved = GuestWriteWatch::GuestWriteWatchZeros_nid_no_patch(address, bytes, GuestWriteWatch::ZeroScan::None, [](void* context, int protection) {
+            const auto& wanted = *static_cast<const MappedChunk*>(context);
+            return wanted.backing->MoveToFile(wanted.chunk, wanted.address, protection);
+        }, &at) == GuestWriteWatch::ZeroPages::Released;
+    });
+#endif
+    return moved;
 }
 
 std::optional<DirectMemoryView> FirstPhysicalView(std::uint64_t first, std::uint64_t last) {

@@ -12,6 +12,8 @@
 #include "ViewportLayout.hpp"
 #import "GearMenu.h"
 #import "LauncherSettingsVC.h"
+#include "TaskMemoryMetrics.hpp"
+#include "ThreadUse.hpp"
 
 #include <cerrno>
 #include <crt_externs.h>
@@ -26,6 +28,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <exception>
 #include <vector>
 
@@ -46,6 +49,7 @@ bool quitting = false;
 rx::player::ParkWatch parkWatch;
 
 NSString* const DiagnosticsKey = @"RXShowDiagnostics";
+NSString* const DrawThreadsKey = @"RXDrawOnMoreCores";
 NSString* const HiddenGamesKey = @"RXHiddenGames";
 NSString* const FileGamePrefix = @"RecompileX-Game-";
 NSString* const FileGameSuffix = @".dylib.disabled";
@@ -282,6 +286,62 @@ NSString* SceneState(UISceneActivationState state) {
     case UISceneActivationStateBackground: return @"background";
     default: return @"unattached";
     }
+}
+
+void ReportAppState(NSString* event) {
+    const double available = static_cast<double>(os_proc_available_memory()) / (1024.0 * 1024.0);
+    NSProcessInfo* process = NSProcessInfo.processInfo;
+    std::fprintf(stderr, "player: app state %s, %.0f MB free, heat %ld, low power %d\n", event.UTF8String, available, static_cast<long>(process.thermalState), process.lowPowerModeEnabled ? 1 : 0);
+}
+
+std::vector<rx::player::ThreadTimes> CurrentThreadTimes() {
+    std::vector<rx::player::ThreadTimes> times;
+    thread_act_array_t threads = nullptr;
+    mach_msg_type_number_t count = 0;
+    if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS) return times;
+    times.reserve(count);
+    constexpr std::uint64_t Second = 1000000000;
+    constexpr std::uint64_t Microsecond = 1000;
+    for (mach_msg_type_number_t index = 0; index < count; ++index) {
+        thread_identifier_info_data_t identity{};
+        thread_basic_info_data_t basic{};
+        thread_extended_info_data_t extended{};
+        mach_msg_type_number_t identityCount = THREAD_IDENTIFIER_INFO_COUNT;
+        mach_msg_type_number_t basicCount = THREAD_BASIC_INFO_COUNT;
+        mach_msg_type_number_t extendedCount = THREAD_EXTENDED_INFO_COUNT;
+        if (thread_info(threads[index], THREAD_IDENTIFIER_INFO, reinterpret_cast<thread_info_t>(&identity), &identityCount) == KERN_SUCCESS &&
+            thread_info(threads[index], THREAD_BASIC_INFO, reinterpret_cast<thread_info_t>(&basic), &basicCount) == KERN_SUCCESS) {
+            rx::player::ThreadTimes entry;
+            entry.id = identity.thread_id;
+            entry.user = static_cast<std::uint64_t>(basic.user_time.seconds) * Second + static_cast<std::uint64_t>(basic.user_time.microseconds) * Microsecond;
+            entry.system = static_cast<std::uint64_t>(basic.system_time.seconds) * Second + static_cast<std::uint64_t>(basic.system_time.microseconds) * Microsecond;
+            if (thread_info(threads[index], THREAD_EXTENDED_INFO, reinterpret_cast<thread_info_t>(&extended), &extendedCount) == KERN_SUCCESS)
+                entry.name.assign(extended.pth_name, strnlen(extended.pth_name, sizeof(extended.pth_name)));
+            times.push_back(std::move(entry));
+        }
+        mach_port_deallocate(mach_task_self(), threads[index]);
+    }
+    vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(threads), count * sizeof(thread_act_t));
+    return times;
+}
+
+dispatch_source_t StartThreadReports() {
+    constexpr std::uint64_t Interval = 10 * NSEC_PER_SEC;
+    constexpr std::size_t Shown = 28;
+    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+    if (timer == nil) return nil;
+    __block rx::player::ThreadUse use;
+    __block std::uint64_t before = 0;
+    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, Interval), Interval, NSEC_PER_SEC);
+    dispatch_source_set_event_handler(timer, ^{
+        const std::uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        const std::string report = use.Report(CurrentThreadTimes(), before == 0 ? 0 : now - before, Shown);
+        before = now;
+        NSProcessInfo* process = NSProcessInfo.processInfo;
+        if (!report.empty()) std::fprintf(stderr, "player: %s; heat %ld, low power %d\n", report.c_str(), static_cast<long>(process.thermalState), process.lowPowerModeEnabled ? 1 : 0);
+    });
+    dispatch_resume(timer);
+    return timer;
 }
 
 void ReportGeometry(NSString* moment, NSArray<UIWindow*>* windows) {
@@ -630,11 +690,14 @@ BOOL AttachWindow(UIWindow* window) {
     return total;
 }
 
-- (double)footprintMB {
+- (NSString*)footprintText {
     task_vm_info_data_t info{};
-    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
-    if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS) return -1;
-    return static_cast<double>(info.phys_footprint) / (1024.0 * 1024.0);
+    mach_msg_type_number_t count = TASK_VM_INFO_REV1_COUNT;
+    const kern_return_t result = task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count);
+    const auto footprint = rx::player::TaskCurrentFootprintFromInfo(result == KERN_SUCCESS, static_cast<std::uint32_t>(count),
+        static_cast<std::uint32_t>(TASK_VM_INFO_REV1_COUNT), static_cast<std::uint64_t>(info.phys_footprint));
+    if (!footprint) return @"unavailable";
+    return [NSString stringWithFormat:@"%.0f MB", static_cast<double>(*footprint) / (1024.0 * 1024.0)];
 }
 
 - (NSString*)heat {
@@ -662,8 +725,87 @@ BOOL AttachWindow(UIWindow* window) {
     self.lastFrames = frames;
     self.lastTime = now;
     const double available = static_cast<double>(os_proc_available_memory()) / (1024.0 * 1024.0);
-    self.label.text = [NSString stringWithFormat:@"  FPS %.0f   CPU %.0f%%  \n  内存 %.0f MB，可用 %.0f MB  \n  温度 %@   电量 %@  ",
-                       fps, [self cpuPercent], [self footprintMB], available, [self heat], [self battery]];
+    self.label.text = [NSString stringWithFormat:@"  FPS %.0f   CPU %.0f%%  \n  Memory %@, %.0f MB free  \n  Heat %@   Battery %@  ",
+                       fps, [self cpuPercent], [self footprintText], available, [self heat], [self battery]];
+}
+
+@end
+
+@interface RxDrawThreads : NSObject
+@end
+
+@implementation RxDrawThreads
+
++ (BOOL)enabled {
+    NSUserDefaults* defaults = [NSUserDefaults standardUserDefaults];
+    return [defaults objectForKey:DrawThreadsKey] == nil || [defaults boolForKey:DrawThreadsKey];
+}
+
++ (void)setEnabled:(BOOL)enabled {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:DrawThreadsKey];
+}
+
++ (void)apply {
+    const BOOL enabled = [RxDrawThreads enabled];
+    Report(enabled ? @"draws are prepared on more cores" : @"draws are prepared on fewer cores");
+    if (!enabled) return;
+    setenv("APS5_DRAW_PIPELINE", "1", 0);
+    setenv("APS5_PIPELINED_DRAWS", "32", 0);
+    setenv("APS5_PIPELINE_DISPATCH", "1", 0);
+    setenv("APS5_PIPELINE_DISPATCH_MISSES", "1", 0);
+}
+
+@end
+
+@interface RxBuildNotice : NSObject
+@property(nonatomic, strong) UIWindow* window;
+@property(nonatomic, strong) UILabel* label;
+@property(nonatomic, strong) NSTimer* timer;
+@end
+
+@implementation RxBuildNotice
+
+- (void)watchInScene:(UIWindowScene*)scene {
+    if (self.timer != nil) return;
+    self.window = scene ? [[RxPassthroughWindow alloc] initWithWindowScene:scene] : [[RxPassthroughWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    self.window.windowLevel = UIWindowLevelNormal + 40;
+    self.window.backgroundColor = UIColor.clearColor;
+    self.window.userInteractionEnabled = NO;
+    UIViewController* controller = [[UIViewController alloc] init];
+    controller.view.backgroundColor = UIColor.clearColor;
+    controller.view.userInteractionEnabled = NO;
+    self.window.rootViewController = controller;
+    self.label = [[UILabel alloc] init];
+    self.label.translatesAutoresizingMaskIntoConstraints = NO;
+    self.label.numberOfLines = 0;
+    self.label.textAlignment = NSTextAlignmentCenter;
+    self.label.font = [UIFont monospacedDigitSystemFontOfSize:14 weight:UIFontWeightSemibold];
+    self.label.textColor = UIColor.whiteColor;
+    self.label.backgroundColor = [UIColor colorWithWhite:0 alpha:0.7];
+    self.label.layer.cornerRadius = 8;
+    self.label.layer.masksToBounds = YES;
+    [controller.view addSubview:self.label];
+    UILayoutGuide* safe = controller.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [self.label.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
+        [self.label.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-16],
+    ]];
+    self.window.hidden = YES;
+    self.timer = [NSTimer timerWithTimeInterval:1.0 target:self selector:@selector(update) userInfo:nil repeats:YES];
+    [[NSRunLoop mainRunLoop] addTimer:self.timer forMode:NSRunLoopCommonModes];
+}
+
+- (void)update {
+    constexpr std::uint32_t Noticeable = 3;
+    static std::uint32_t (*running)() = nullptr;
+    if (running == nullptr) running = reinterpret_cast<std::uint32_t (*)()>(dlsym(RTLD_DEFAULT, "AgcDriverPipelineBuildSeconds_nid_no_patch"));
+    const std::uint32_t seconds = running != nullptr ? running() : 0;
+    if (seconds < Noticeable) {
+        self.window.hidden = YES;
+        return;
+    }
+    self.label.text = [NSString stringWithFormat:@"  Building a shader for this scene: %u s  \n  This happens once. A large one can take a few minutes.  ", static_cast<unsigned>(seconds)];
+    self.window.hidden = NO;
 }
 
 @end
@@ -748,8 +890,8 @@ BOOL AttachWindow(UIWindow* window) {
 }
 
 - (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0) return @"把每个游戏的文件夹（含 eboot.bin 和 sce_sys 的那个）拷进本 app 的 Documents 文件夹。在游戏上向左轻扫可移除，下拉刷新。";
-    return @"游戏中三指轻点屏幕，或点按屏幕顶部的悬浮圆点，呼出 RecompileX 菜单：显示方式、诊断浮层、按键设置和退回游戏库。";
+    if (section == 0) return @"Copy each game's folder, the one with eboot.bin and sce_sys, into this app's Documents folder. Swipe left on a game to remove it. Pull down to refresh.";
+    return @"In a game, tap the screen with three fingers for the RecompileX menu: display size, diagnostics and quitting to this library. Switch \"Draw on more cores\" off if a game stops or shows a wrong picture; it counts from the next start.";
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
@@ -765,12 +907,13 @@ BOOL AttachWindow(UIWindow* window) {
             return cell;
         }
         UIListContentConfiguration* content = [UIListContentConfiguration valueCellConfiguration];
-        content.text = @"在游戏中显示诊断浮层";
+        const BOOL threads = indexPath.row == 1;
+        content.text = threads ? @"Draw on more cores" : @"Show diagnostics in games";
         cell.contentConfiguration = content;
         UISwitch* toggle = [[UISwitch alloc] init];
-        toggle.on = [RxDiagnostics enabled];
+        toggle.on = threads ? [RxDrawThreads enabled] : [RxDiagnostics enabled];
         toggle.onTintColor = AccentColor();
-        [toggle addTarget:self action:@selector(toggleDiagnostics:) forControlEvents:UIControlEventValueChanged];
+        [toggle addTarget:self action:threads ? @selector(toggleDrawThreads:) : @selector(toggleDiagnostics:) forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = toggle;
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         cell.backgroundColor = PanelColor();
@@ -975,6 +1118,10 @@ BOOL AttachWindow(UIWindow* window) {
 
 - (void)toggleDiagnostics:(UISwitch*)toggle {
     [RxDiagnostics setEnabled:toggle.on];
+}
+
+- (void)toggleDrawThreads:(UISwitch*)toggle {
+    [RxDrawThreads setEnabled:toggle.on];
 }
 
 @end
@@ -1668,6 +1815,7 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
 @property(nonatomic, strong) UILabel* status;
 @property(nonatomic, strong) RxGame* game;
 @property(nonatomic, strong) RxDiagnostics* diagnostics;
+@property(nonatomic, strong) RxBuildNotice* buildNotice;
 @property(nonatomic, strong) UIWindow* menuWindow;
 @property(nonatomic, strong) RxGearMenu* gearMenu;
 @property(nonatomic, strong) NSHashTable<UIWindow*>* watchedWindows;
@@ -1684,6 +1832,8 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
 @property(nonatomic, assign) rx::player::ViewportOffset previewOffset;
 @property(nonatomic, assign) double pinchBase;
 @property(nonatomic, assign) BOOL pinching;
+@property(nonatomic, strong) dispatch_source_t memoryPressure;
+@property(nonatomic, strong) dispatch_source_t threadReports;
 @end
 
 @implementation RxPlayerDelegate
@@ -1692,6 +1842,7 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
     CountPresentedFrames();
     self.watchedWindows = [NSHashTable weakObjectsHashTable];
     self.diagnostics = [[RxDiagnostics alloc] init];
+    self.buildNotice = [[RxBuildNotice alloc] init];
     UIWindowScene* scene = ActiveWindowScene();
     self.window = scene ? [[UIWindow alloc] initWithWindowScene:scene] : [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
     self.window.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
@@ -1709,8 +1860,28 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
     [self.window makeKeyAndVisible];
     for (NSNotificationName name in @[UISceneDidActivateNotification, UISceneWillEnterForegroundNotification, UISceneWillConnectNotification])
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(sceneChanged:) name:name object:nil];
+    for (NSNotificationName name in @[UIApplicationWillResignActiveNotification, UIApplicationDidBecomeActiveNotification, UIApplicationDidEnterBackgroundNotification, UIApplicationWillEnterForegroundNotification, UIApplicationDidReceiveMemoryWarningNotification, NSProcessInfoThermalStateDidChangeNotification, NSProcessInfoPowerStateDidChangeNotification])
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appStateChanged:) name:name object:nil];
+    [self watchMemoryPressure];
     ReportGeometry(@"launch", @[self.window]);
     return YES;
+}
+
+- (void)appStateChanged:(NSNotification*)notification {
+    ReportAppState(notification.name);
+}
+
+- (void)watchMemoryPressure {
+    self.memoryPressure = dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0, DISPATCH_MEMORYPRESSURE_NORMAL | DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+    if (self.memoryPressure == nil) return;
+    __weak RxPlayerDelegate* weakSelf = self;
+    dispatch_source_set_event_handler(self.memoryPressure, ^{
+        dispatch_source_t source = weakSelf.memoryPressure;
+        if (source == nil) return;
+        const unsigned long level = dispatch_source_get_data(source);
+        ReportAppState(level & DISPATCH_MEMORYPRESSURE_CRITICAL ? @"memory pressure critical" : level & DISPATCH_MEMORYPRESSURE_WARN ? @"memory pressure warning" : @"memory pressure normal");
+    });
+    dispatch_resume(self.memoryPressure);
 }
 
 - (NSArray<UIWindow*>*)ownedWindows {
@@ -1722,6 +1893,7 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
     if (self.diagnostics.window) [windows addObject:self.diagnostics.window];
     if (self.gearMenu.window) [windows addObject:self.gearMenu.window];
     if (self.adjustWindow) [windows addObject:self.adjustWindow];
+    if (self.buildNotice.window) [windows addObject:self.buildNotice.window];
     return windows;
 }
 
@@ -1988,7 +2160,7 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
 }
 
 - (void)watchWindow:(UIWindow*)window {
-    if (window == self.menuWindow || window == self.diagnostics.window || window == self.gearMenu.window || window == self.adjustWindow ||
+    if (window == self.menuWindow || window == self.diagnostics.window || window == self.buildNotice.window || window == self.gearMenu.window || window == self.adjustWindow ||
         [self.watchedWindows containsObject:window]) return;
     [self.watchedWindows addObject:window];
     UITapGestureRecognizer* tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(showMenu:)];
@@ -2021,6 +2193,10 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
         style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
         [weakSelf showDisplayMenu];
     }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Report picture problem" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
+        [weakSelf closeMenu];
+        [weakSelf reportPicture];
+    }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"按键设置" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
         [weakSelf showButtonSettings];
     }]];
@@ -2039,6 +2215,30 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
 
 - (void)closeMenu {
     self.menuWindow.hidden = YES;
+}
+
+- (void)reportPicture {
+    const auto request = reinterpret_cast<void (*)()>(dlsym(RTLD_DEFAULT, "AgcDriverReportPicture_nid_no_patch"));
+    const auto pending = reinterpret_cast<bool (*)()>(dlsym(RTLD_DEFAULT, "AgcDriverPictureReportPending_nid_no_patch"));
+    if (request == nullptr || pending == nullptr) return;
+    request();
+    __weak RxPlayerDelegate* weakSelf = self;
+    [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer* timer) {
+        if (pending()) return;
+        [timer invalidate];
+        [weakSelf showNotice:@"Picture report written" message:@"It is in player.log, with small copies of this picture and parts of the game's shaders. Share it only with someone you trust."];
+    }];
+}
+
+- (void)showNotice:(NSString*)title message:(NSString*)message {
+    if (self.menuWindow == nil || !self.menuWindow.hidden) return;
+    self.menuWindow.hidden = NO;
+    UIAlertController* notice = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
+    __weak RxPlayerDelegate* weakSelf = self;
+    [notice addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
+        [weakSelf closeMenu];
+    }]];
+    [self.menuWindow.rootViewController presentViewController:notice animated:YES completion:nil];
 }
 
 - (void)presentationControllerDidDismiss:(UIPresentationController*)presentationController {
@@ -2249,6 +2449,36 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
     else [self.diagnostics hide];
 }
 
+- (void)keepShaderCache {
+    NSFileManager* files = NSFileManager.defaultManager;
+    NSString* caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+    if (caches == nil) return;
+    [files createDirectoryAtPath:caches withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString* kept = [caches stringByAppendingPathComponent:@"shader_cache"];
+    NSString* bundled = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"shader_cache"];
+    if (![files fileExistsAtPath:kept] && [files fileExistsAtPath:bundled]) [files moveItemAtPath:bundled toPath:kept error:nil];
+    setenv("ANYPS5_SHADER_CACHE_DIR", kept.fileSystemRepresentation, 0);
+}
+
+- (void)limitShaderMemory {
+    setenv("APS5_RESOURCE_PLAN_MB", "96", 0);
+    setenv("APS5_RESULT_MEMO_MB", "64", 0);
+    setenv("APS5_NO_RESULT_MEMO_GROWTH", "1", 0);
+}
+
+- (void)skipReplacedCopies {
+    setenv("APS5_PROVEN_OVERWRITE", "1", 0);
+}
+
+- (void)importOnlyUsedMemory {
+    setenv("APS5_UNUSED_MEMORY_FROM_MIB", "768", 0);
+}
+
+- (void)keepGameMemoryInFile {
+    setenv("APS5_DIRECT_MEMORY_FOLDER", NSTemporaryDirectory().fileSystemRepresentation, 0);
+    setenv("APS5_DIRECT_MEMORY_FILE_FROM_MIB", "768", 0);
+}
+
 - (void)startGame {
     RxGame* game = self.game;
     NSString* documents = DocumentsPath();
@@ -2265,6 +2495,13 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
     setenv("ANYPS5_VULKAN_LIBRARY", vulkan.fileSystemRepresentation, 1);
     setenv("SDL_VULKAN_LIBRARY", vulkan.fileSystemRepresentation, 1);
     [self prepareInputMapping];
+    [self keepShaderCache];
+    [self limitShaderMemory];
+    [self skipReplacedCopies];
+    [self importOnlyUsedMemory];
+    [self keepGameMemoryInFile];
+    [RxDrawThreads apply];
+    if (NSString* roots = [NSBundle.mainBundle pathForResource:@"TrustedRoots" ofType:@"pem"]; roots != nil) setenv("SSL_CERT_FILE", roots.fileSystemRepresentation, 0);
     if (chdir(root.fileSystemRepresentation) != 0) {
         [self report:@"无法打开游戏文件夹。"];
         return;
@@ -2294,6 +2531,8 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(windowBecameVisible:) name:UIWindowDidBecomeKeyNotification object:nil];
     [self watchWindows];
     if ([RxDiagnostics enabled]) [self.diagnostics showInScene:self.window.windowScene];
+    [self.buildNotice watchInScene:self.window.windowScene];
+    self.threadReports = StartThreadReports();
     std::fprintf(stderr, "player: starting the game at %#llx\n", static_cast<unsigned long long>(*base + *entry));
     start(RunGuest, guestArguments.data());
 }

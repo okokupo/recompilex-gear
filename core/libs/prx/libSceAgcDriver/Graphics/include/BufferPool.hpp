@@ -60,6 +60,7 @@ public:
     explicit BufferPool(const Context& context);
     static VkDeviceSize DeviceBudget(const VkPhysicalDeviceMemoryProperties& memory, const VkPhysicalDeviceMemoryBudgetPropertiesEXT* reported = nullptr, bool integratedGpu = false);
     static VkDeviceSize ReclaimTarget(VkDeviceSize bytes);
+    VkDeviceSize ReleaseRetained() { return trim(); }
     VkDeviceSize ReleaseIdle(std::chrono::steady_clock::duration idle, std::chrono::steady_clock::time_point now);
     ~BufferPool();
     BufferPool(const BufferPool&) = delete;

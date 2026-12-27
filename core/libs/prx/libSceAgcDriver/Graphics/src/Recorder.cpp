@@ -17,11 +17,13 @@
 #include "prx/libSceAgcDriver/Graphics/include/DrawStageTimingKeys.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BdaResources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/MemoryBudget.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ReferenceStorage.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DepthSurface.hpp"
 #include "prx/libkernel/Time/include/SleepWake.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/RuntimeSwitches.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ParallelCompare.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Texture.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DeferredDestruction.hpp"
@@ -1432,15 +1434,90 @@ void TeardownCheckpointMarkers() noexcept {
     state = CheckpointMarkerDevice{};
 }
 
+namespace {
+constexpr std::uint32_t CodeEnd = 0xbf9f0000u;
+constexpr std::size_t CodePageWords = 1024;
+constexpr std::size_t MostCodePages = 32;
+
+std::vector<std::uint32_t> guestCode(std::uint64_t program) {
+    std::vector<std::uint32_t> code;
+    for (std::size_t page = 0; page < MostCodePages; ++page) {
+        std::array<std::uint32_t, CodePageWords> words{};
+        try {
+            GuestMemory::ReadCommittedUnsynced(program + code.size() * sizeof(std::uint32_t), std::as_writable_bytes(std::span(words)));
+        } catch (const std::exception&) {
+            break;
+        }
+        const auto end = std::adjacent_find(words.begin(), words.end(), [](std::uint32_t left, std::uint32_t right) { return left == CodeEnd && right == CodeEnd; });
+        code.insert(code.end(), words.begin(), end);
+        if (end != words.end()) break;
+    }
+    return code;
+}
+
+void reportGuestCode(const GpuWork& work) {
+    constexpr std::size_t LineWords = 128;
+    static std::mutex mutex;
+    static std::unordered_set<std::uint64_t> reported;
+    {
+        std::lock_guard lock(mutex);
+        if (!reported.insert(work.program).second) return;
+    }
+    const auto code = guestCode(work.program);
+    std::fprintf(stderr, "[slow-gpu] code of program 0x%llx, %zu words\n", static_cast<unsigned long long>(work.program), code.size());
+    for (std::size_t at = 0; at < code.size(); at += LineWords) {
+        std::string line;
+        line.reserve(LineWords * 8);
+        for (auto word = at; word < std::min(code.size(), at + LineWords); ++word) {
+            char text[9];
+            std::snprintf(text, sizeof(text), "%08x", code[word]);
+            line += text;
+        }
+        std::fprintf(stderr, "[slow-gpu] shader part 0x%llx %zu %s\n", static_cast<unsigned long long>(work.program), at, line.c_str());
+    }
+}
+
+template <typename Totals>
+void reportCostlyCode(const std::vector<std::pair<std::uint64_t, Totals>>& programs, double perPresent) {
+    constexpr double CostlyMs = 2.0;
+    constexpr std::size_t MostPrograms = 6;
+    static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
+    static std::unordered_set<std::uint64_t> reported;
+    if (!profile) return;
+    for (const auto& [program, totals] : programs) {
+        if (totals.ms * perPresent < CostlyMs || reported.size() >= MostPrograms) return;
+        if (reported.insert(program).second) reportGuestCode({program});
+    }
+}
+
+bool readArguments(std::uint64_t address, std::span<std::uint32_t> words) {
+    try {
+        GuestMemory::ReadCommittedUnsynced(address, std::as_writable_bytes(words));
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+void reportLostDevice(GpuPace& pace) {
+    static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
+    static std::once_flag unread;
+    std::call_once(unread, BdaResources::ReportUnread);
+    if (profile) pace.ReportLost(GpuPace::Clock::now(), readArguments, reportGuestCode);
+    else pace.ReportLost(GpuPace::Clock::now(), readArguments);
+}
+}
+
 struct Recorder::ProgressWatcher {
     std::atomic<std::uint64_t> submitted{0};
     std::atomic<std::uint64_t> reached{0};
     std::atomic<bool> watching{true};
     std::atomic<bool> stop{false};
     std::atomic<std::uint32_t> wakes{0};
+    std::shared_ptr<GpuPace> pace;
     std::thread thread;
 
-    ProgressWatcher(VkDevice device, VkSemaphore timeline, PFN_vkWaitSemaphoresKHR waitSemaphores, PFN_vkGetSemaphoreCounterValueKHR counterValue) {
+    ProgressWatcher(VkDevice device, VkSemaphore timeline, PFN_vkWaitSemaphoresKHR waitSemaphores, PFN_vkGetSemaphoreCounterValueKHR counterValue, std::shared_ptr<GpuPace> batchPace) : pace(std::move(batchPace)) {
         thread = std::thread([this, device, timeline, waitSemaphores, counterValue] {
             CpuTopology::PinHelperThread("GPU progress watcher");
             std::uint64_t seen = 0;
@@ -1459,6 +1536,7 @@ struct Recorder::ProgressWatcher {
                 const auto result = waitSemaphores(device, &info, 50'000'000ull);
                 if (result == VK_TIMEOUT) continue;
                 if (result != VK_SUCCESS) {
+                    if (pace != nullptr) reportLostDevice(*pace);
                     std::fprintf(stderr, "[gpu] progress watcher: vkWaitSemaphoresKHR failed (%d), watcher stops\n", static_cast<int>(result));
                     watching.store(false, std::memory_order_release);
                     return;
@@ -1466,6 +1544,7 @@ struct Recorder::ProgressWatcher {
                 std::uint64_t value = target;
                 if (counterValue(device, timeline, &value) != VK_SUCCESS) value = target;
                 seen = std::max(target, value);
+                if (pace != nullptr) pace->Completed(seen, GpuPace::Clock::now());
                 reached.store(seen, std::memory_order_release);
                 KernelWakeSleepers_nid_no_patch();
             }
@@ -1526,6 +1605,7 @@ Recorder::Recorder(const Context& context, bool timelineSemaphores) : context(co
         timeline = VK_NULL_HANDLE;
         return;
     }
+    if (const auto slow = GpuPace::SlowBatch(); slow.count() != 0) pace = std::make_shared<GpuPace>(slow);
     fenceless = std::getenv("APS5_BATCH_FENCES") == nullptr;
     if (ProcTable() && context.deviceProc != nullptr) {
         getSemaphoreCounterValue = context.Function<PFN_vkGetSemaphoreCounterValueKHR>("vkGetSemaphoreCounterValueKHR");
@@ -2112,7 +2192,11 @@ std::atomic<std::uint64_t> overlapDeferred{0}, overlapJoined{0}, overlapFlushed{
 }
 
 bool Recorder::DispatchOverlapEnabled() {
+#ifdef __APPLE__
+    static const bool enabled = std::getenv("APS5_DISPATCH_OVERLAP") != nullptr;
+#else
     static const bool enabled = std::getenv("APS5_NO_DISPATCH_OVERLAP") == nullptr;
+#endif
     return enabled;
 }
 
@@ -2932,6 +3016,14 @@ void Recorder::NoteAccess(CommandClass which, const Access& access) {
     for (const auto& [begin, end] : access.reads) tracker.reads.push_back({begin, end, access.stages});
     for (const auto& [begin, end] : access.writes) tracker.writes.push_back({begin, end, access.stages});
     for (const auto& [image, written] : access.images) tracker.images.push_back({image, written, access.stages});
+}
+
+std::vector<std::uint32_t> Recorder::GuestCode(std::uint64_t program) {
+    return guestCode(program);
+}
+
+bool Recorder::ReadGuestWords(std::uint64_t address, std::span<std::uint32_t> words) {
+    return readArguments(address, words);
 }
 
 void Recorder::CountPresent() {
@@ -4021,6 +4113,7 @@ void Recorder::readGpuTiming(Batch& batch) {
     AgcDriver::ProfilePrint_nid_no_patch("[gputime] %.0f ms of GPU time in %llu batches over 10 s (batch %.0f ms first to last command; classes %.0f ms, all ranges %.0f ms, untimed %.0f ms outside every range%s; %llu presents; %llu ranges dropped at the %u cap); by program:", timingProgramMs, static_cast<unsigned long long>(timingBatches), timingBatchMs, timingClassMs, timingUnionMs, timingBatchMs - timingUnionMs, sampling, static_cast<unsigned long long>(presents), static_cast<unsigned long long>(timingDropped.exchange(0, std::memory_order_relaxed)), MaxTimedRanges * MaxTimingPools);
     for (std::size_t i = 0; i < hot.size() && i < 12; ++i) AgcDriver::ProfilePrint_nid_no_patch(" %s x%llu %.0fms", Recorder::TimingKeyLabel(hot[i].first).c_str(), static_cast<unsigned long long>(hot[i].second.count), hot[i].second.ms);
     AgcDriver::ProfilePrint_nid_no_patch("; by class:%s\n", classes.c_str());
+    reportCostlyCode(hot, perPresent);
     timingByKey.clear();
     timingProgramMs = timingClassMs = timingUnionMs = timingBatchMs = timingUnsampledBatchMs = 0;
     timingBatches = 0;
@@ -4134,14 +4227,108 @@ void Recorder::KeepBytes(const void* owner, std::size_t bytes) {
     if (open->keptOwners.insert(owner).second) open->keptBytes += bytes;
 }
 
+namespace {
+void reportKeptBytes(std::size_t limit, bool submitted, std::uint64_t waited) {
+    static const bool enabled = std::getenv("APS5_PROFILE_DRAW") != nullptr;
+    if (!enabled || (!submitted && waited == 0)) return;
+    static std::uint64_t submits = 0;
+    static std::uint64_t waits = 0;
+    static std::size_t lowest = std::numeric_limits<std::size_t>::max();
+    static auto reported = std::chrono::steady_clock::now();
+    submits += submitted ? 1u : 0u;
+    waits += waited;
+    lowest = std::min(lowest, limit);
+    const auto now = std::chrono::steady_clock::now();
+    if (now - reported < std::chrono::seconds(10)) return;
+    reported = now;
+    std::fprintf(stderr, "[kept-bytes] upload buffers reached the limit: %llu submits, %llu batches waited for, lowest limit %zu MiB a batch\n", static_cast<unsigned long long>(submits), static_cast<unsigned long long>(waits), lowest >> 20u);
+    submits = 0;
+    waits = 0;
+    lowest = std::numeric_limits<std::size_t>::max();
+}
+}
+
+std::size_t Recorder::KeptBytesLimit() {
+    constexpr std::uint64_t Share = 16;
+    const auto left = ProcessMemoryLeft();
+    if (!left) return KeptBytesBudget;
+    return static_cast<std::size_t>(std::clamp<std::uint64_t>(*left / Share, KeptBytesFloor, KeptBytesBudget));
+}
+
+std::size_t Recorder::InFlightKeptBytesLimit() {
+    constexpr std::uint64_t Share = 4;
+    const auto left = ProcessMemoryLeft();
+    if (!left) return 2 * KeptBytesBudget;
+    return static_cast<std::size_t>(std::clamp<std::uint64_t>(*left / Share, 2 * KeptBytesFloor, 2 * KeptBytesBudget));
+}
+
+void Recorder::NoteDispatch(const GpuWork& work) {
+    if (pace == nullptr || open == nullptr) return;
+    open->work.push_back(work);
+    static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
+    const bool slow = pace->Alone(work);
+    const bool untried = pace->Untried(work.program);
+    if (!slow && !untried) return;
+    open->endsAlone = true;
+    if (untried && profile && work.waiting == Waiting::Chain) reportGuestCode(work);
+    if (!slow) return;
+    if (profile && pace->TakeReport(work.program)) reportGuestCode(work);
+}
+
+void Recorder::SeparateSlowDispatch(const GpuWork& work) {
+    if (pace == nullptr || open == nullptr || (open->work.empty() && open->draws == 0) || !GuestMemory::GpuMutex().HeldByThisThread()) return;
+    if (pace->Alone(work) || pace->Untried(work.program)) Submit();
+}
+
+std::uint32_t Recorder::DispatchParts(const GpuWork& work) const {
+    return pace != nullptr ? pace->Parts(work) : 1u;
+}
+
+void Recorder::NoteDraw(const GpuDraw& draw) {
+    constexpr std::size_t MostDrawn = 1024;
+    if (pace == nullptr || open == nullptr) return;
+    ++open->draws;
+    auto& drawn = open->drawn;
+    if (!drawn.empty() && drawn.back().vertex == draw.vertex && drawn.back().pixel == draw.pixel && drawn.back().arguments == 0 && draw.arguments == 0) {
+        ++drawn.back().repeats;
+        drawn.back().count = std::max(drawn.back().count, draw.count);
+        drawn.back().instances = std::max(drawn.back().instances, draw.instances);
+        return;
+    }
+    if (drawn.size() == MostDrawn) drawn.erase(drawn.begin(), drawn.begin() + MostDrawn / 2);
+    drawn.push_back(draw);
+}
+
+void Recorder::NoteEndedLoop(std::uint64_t code) {
+    if (const auto* recorder = Active(); recorder != nullptr && recorder->pace != nullptr) recorder->pace->LoopEnded(code, readArguments);
+}
+
+void Recorder::ReportProgramCode(std::uint64_t program) {
+    reportGuestCode({program});
+}
+
 void Recorder::BoundKeptBytes() {
     if (!GuestMemory::GpuMutex().HeldByThisThread()) return;
     if (validationFailure != nullptr) DrainValidationFailure();
-    if (open != nullptr && open->keptBytes >= KeptBytesBudget) Submit();
-    if (DeferredBytes() != 0 && inFlightKeptBytes + DeferredBytes() > 2 * KeptBytesBudget) DestroyDeferred(TakeDeferred(), false);
-    while (!inFlight.empty() && inFlightKeptBytes > 2 * KeptBytesBudget) {
+    if (open != nullptr && open->endsAlone) Submit();
+    keepWorkingSetRoom();
+    const auto openBytes = open != nullptr ? open->keptBytes : 0;
+    if (openBytes < KeptBytesFloor && inFlightKeptBytes + DeferredBytes() <= 2 * KeptBytesFloor) return;
+    const auto limit = KeptBytesLimit();
+    const bool full = openBytes >= limit;
+    if (full) Submit();
+    const auto inFlightLimit = InFlightKeptBytesLimit();
+    if (DeferredBytes() != 0 && inFlightKeptBytes + DeferredBytes() > inFlightLimit) DestroyDeferred(TakeDeferred(), false);
+    std::uint64_t waited = 0;
+    finishInFlight([&] { return inFlightKeptBytes > inFlightLimit; }, waited);
+    reportKeptBytes(limit, full, waited);
+}
+
+void Recorder::finishInFlight(const std::function<bool()>& more, std::uint64_t& waited) {
+    while (!inFlight.empty() && more()) {
         auto batch = std::move(inFlight.front());
         inFlight.pop_front();
+        ++waited;
         try {
             finish(std::move(batch), true, 4, true);
         } catch (...) {
@@ -4149,6 +4336,30 @@ void Recorder::BoundKeptBytes() {
             DrainValidationFailure();
         }
     }
+}
+
+void Recorder::keepWorkingSetRoom() {
+    const auto now = WorkingSetRoom::Clock::now();
+    if (!room.Due(now)) return;
+    room.Keep(now, {
+        [&] { return ReadGpuWorkingSet(context.memoryProperties2, context.physical, context.memory); },
+        [&](std::uint64_t missing) {
+            static_cast<void>(ReleaseTextureCaches(missing));
+            if (context.bufferPool != nullptr) static_cast<void>(context.bufferPool->ReleaseRetained());
+            DestroyDeferredAtIdle(context, std::chrono::steady_clock::time_point::max());
+        },
+        [&] {
+            std::uint64_t waited = 0;
+            Submit();
+            finishInFlight([] { return true; }, waited);
+            if (DeferredBytes() != 0) DestroyDeferred(TakeDeferred(), false);
+        },
+    });
+}
+
+void Recorder::reportLost() {
+    if (pace != nullptr) reportLostDevice(*pace);
+    room.ReportLost(ReadGpuWorkingSet(context.memoryProperties2, context.physical, context.memory));
 }
 
 namespace {
@@ -4666,10 +4877,14 @@ void Recorder::notePendingRanges(std::span<const std::pair<std::uint64_t, std::u
 }
 
 void Recorder::NoteStampedWrites(std::span<const std::pair<std::uint64_t, std::uint64_t>> ranges) {
-    const auto first = writeNoteCount + 1;
+    const auto noted = writeNoteCount;
     NotePendingWrites(ranges);
+    StampWritesSince(noted);
+}
+
+void Recorder::StampWritesSince(std::uint64_t note) {
     if (open == nullptr) return;
-    for (auto note = first; note <= writeNoteCount; ++note) open->stampedNotes.push_back(note);
+    for (auto stamped = note + 1; stamped <= writeNoteCount; ++stamped) open->stampedNotes.push_back(stamped);
 }
 
 void Recorder::publishPendingWrites(std::span<const std::pair<std::uint64_t, std::uint64_t>> additions) const {
@@ -4876,6 +5091,17 @@ std::uint64_t Recorder::newestNote(std::uint64_t address, std::size_t bytes, boo
     if (open != nullptr) scan(*open);
     for (const auto& batch : inFlight) scan(*batch);
     return newest;
+}
+
+bool Recorder::PendingWritesStamped(std::uint64_t address, std::size_t bytes) const {
+    const auto end = address + bytes;
+    const auto stamped = [&](const Batch& batch) {
+        for (std::size_t i = 0; i < batch.writes.size(); ++i) {
+            if (address < batch.writes[i].second && batch.writes[i].first < end && !std::ranges::binary_search(batch.stampedNotes, batch.writeNotes[i])) return false;
+        }
+        return true;
+    };
+    return (open == nullptr || stamped(*open)) && std::ranges::all_of(inFlight, [&](const auto& batch) { return stamped(*batch); });
 }
 
 std::vector<Recorder::PendingWrite> Recorder::PendingWritesOver(std::uint64_t address, std::size_t bytes) const {
@@ -5518,6 +5744,7 @@ void Recorder::Submit() {
     if (result != VK_SUCCESS) ::AgcDriver::SubmitRing::NoteResult(ringSeq, static_cast<std::int32_t>(result));
     if (result == VK_ERROR_DEVICE_LOST) {
         ::AgcDriver::SubmitRing::NoteLost();
+        if (pace != nullptr) reportLostDevice(*pace);
         const auto idle = context.Function<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle")(context.device);
         if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST) std::terminate();
     }
@@ -5549,8 +5776,9 @@ void Recorder::Submit() {
     if (timeline != VK_NULL_HANDLE) {
         if (!progressWatcher) {
             progressWatcher = std::make_unique<ProgressWatcher>(context.device, timeline, context.Function<PFN_vkWaitSemaphoresKHR>("vkWaitSemaphoresKHR"),
-                                                                context.Function<PFN_vkGetSemaphoreCounterValueKHR>("vkGetSemaphoreCounterValueKHR"));
+                                                                context.Function<PFN_vkGetSemaphoreCounterValueKHR>("vkGetSemaphoreCounterValueKHR"), pace);
         }
+        if (pace != nullptr) pace->Submitted(batch->serial, std::move(batch->work), batch->draws, batch->submittedAt, std::move(batch->drawn));
         progressWatcher->Submitted(batch->serial);
     }
     inFlight.push_back(std::move(batch));
@@ -5949,6 +6177,7 @@ bool Recorder::syncThroughUnlocked(std::uint64_t address, std::uint64_t end, int
         Check(result, "vkWaitSemaphoresKHR recorder");
         return true;
     }
+    if (result == VK_ERROR_DEVICE_LOST) reportLost();
     Check(result, "vkWaitSemaphoresKHR recorder");
     if (validationFailure != nullptr) DrainValidationFailure();
     // The completions up to the target, under the mutex again; the fences are signaled, so the
@@ -6130,6 +6359,7 @@ void Recorder::finish(std::unique_ptr<Batch> batch, bool wait, int source, bool 
             Check(idle, "vkDeviceWaitIdle after recorder fence failure");
         }
         if (result != VK_SUCCESS) {
+            reportLost();
             release(*batch);
             Check(result, failedWait);
         }

@@ -163,7 +163,7 @@ constexpr std::array<VkDynamicState, 4> depthOrderDynamicStates{VK_DYNAMIC_STATE
 class SampleOrders {
 public:
     explicit SampleOrders(const Context& context) : context(context) {
-        this->context.bufferPool.reset();
+        this->context.DetachBufferPool();
     }
     ~SampleOrders() { release(); }
     SampleOrders(const SampleOrders&) = delete;

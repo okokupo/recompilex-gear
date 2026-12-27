@@ -1,10 +1,12 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
+#include "prx/libc/include/GuardedWriteRing.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <iterator>
 #include <map>
 #include <mutex>
@@ -44,6 +46,7 @@
 #include <sys/mman.h>
 #include <sys/ucontext.h>
 #include <unistd.h>
+#include "prx/libc/include/specifics/macos/GuestFaultCopy.hpp"
 #endif
 
 #if (defined(__linux__) && defined(PAGEMAP_SCAN) && defined(UFFD_FEATURE_WP_ASYNC)) || defined(__APPLE__)
@@ -63,6 +66,24 @@
 #endif
 
 namespace GuestWriteWatch {
+
+namespace {
+
+bool allZeros(std::uintptr_t begin, std::uintptr_t end) {
+    constexpr std::size_t Step = 65536;
+    const auto* bytes = reinterpret_cast<const unsigned char*>(begin);
+    const std::array<unsigned char, 16> zeros{};
+    for (std::size_t left = end - begin; left != 0;) {
+        const auto size = std::min(left, Step);
+        if (std::memcmp(bytes, zeros.data(), std::min(size, zeros.size())) != 0) return false;
+        if (size > zeros.size() && std::memcmp(bytes, bytes + zeros.size(), size - zeros.size()) != 0) return false;
+        bytes += size;
+        left -= size;
+    }
+    return true;
+}
+
+}
 namespace {
 
 #if defined(__linux__) && defined(PAGEMAP_SCAN) && defined(UFFD_FEATURE_WP_ASYNC)
@@ -1282,13 +1303,60 @@ public:
         return true;
     }
 
+    bool Guard(std::uintptr_t begin, std::uintptr_t end, bool guarded) {
+        if (!_available) return false;
+        begin = pageStart(begin);
+        end = pageEnd(end);
+        if (end <= begin) return false;
+        const Lock lock(_lock);
+        if (guarded && !covers(begin, end)) return false;
+        forEachPage(begin, end, [&](std::uintptr_t, std::uint8_t& state) {
+            state = static_cast<std::uint8_t>(guarded ? state | Guarded : state & ~Guarded);
+        });
+        return true;
+    }
+
+    ZeroPages Zeros(std::uintptr_t begin, std::uintptr_t end, ZeroScan scan, bool (*replace)(void*, int), void* context) {
+        if (!_available || end <= begin || begin != pageStart(begin) || end != pageStart(end)) return ZeroPages::Unknown;
+        const Lock lock(_lock);
+        if (!covers(begin, end)) return ZeroPages::Unknown;
+        int protection = -1;
+        bool readable = true;
+        bool settled = true;
+        bool uniform = true;
+        forEachPage(begin, end, [&](std::uintptr_t, std::uint8_t& state) {
+            const int wanted = state & ProtectionMask & ~PROT_WRITE;
+            uniform = uniform && (protection < 0 || protection == wanted);
+            protection = wanted;
+            readable = readable && (state & PROT_READ) != 0 && (state & ReadTrapped) == 0;
+            settled = settled && (state & Written) == 0 && ((state & PROT_WRITE) == 0 || (state & Protected) != 0);
+        });
+        if (!readable) return ZeroPages::Unknown;
+        bool touched = scan != ZeroScan::Touched;
+        if (scan == ZeroScan::Touched && !touchedPagesHoldZeros(begin, end, touched)) return ZeroPages::Written;
+        if (scan == ZeroScan::All && !allZeros(begin, end)) return ZeroPages::Written;
+        if (!settled) return ZeroPages::Open;
+        if (!touched) return ZeroPages::Untouched;
+        return replace != nullptr && uniform && replace(context, protection) ? ZeroPages::Released : ZeroPages::Held;
+    }
+
+    std::uint64_t GuardedWrites() const {
+        return _guardedWrites.Count();
+    }
+
+    bool TakeGuardedWrites(std::uint64_t& seen, std::uintptr_t* pages, std::size_t capacity, std::size_t* count) {
+        const Lock lock(_lock);
+        return _guardedWrites.Take(seen, pages, capacity, *count);
+    }
+
     void ProtectionChanged(std::uintptr_t begin, std::uintptr_t end, int protection) {
         if (!_available || end <= begin) return;
         begin = pageStart(begin);
         end = pageEnd(end);
         if (end <= begin) return;
         withoutTraps(begin, end, false, [&] {
-            forEachPage(begin, end, [&](std::uintptr_t, std::uint8_t& state) {
+            forEachPage(begin, end, [&](std::uintptr_t page, std::uint8_t& state) {
+                noteGuarded(page, state);
                 state = static_cast<std::uint8_t>(Written | (state & Fresh) | (protection & ProtectionMask));
             });
         });
@@ -1301,7 +1369,8 @@ public:
         return withoutTraps(first, last, true, [&] {
             if (::mprotect(reinterpret_cast<void*>(begin), end - begin, protection) != 0) return errno;
             if (first < last) {
-                forEachPage(first, last, [&](std::uintptr_t, std::uint8_t& state) {
+                forEachPage(first, last, [&](std::uintptr_t page, std::uint8_t& state) {
+                    noteGuarded(page, state);
                     state = static_cast<std::uint8_t>(Written | (state & Fresh) | (protection & ProtectionMask));
                 });
             }
@@ -1341,6 +1410,7 @@ public:
         _hostWrites.emplace_back(begin, end);
         forEachPage(begin, end, [&](std::uintptr_t page, std::uint8_t& state) {
             if ((state & Protected) != 0) ::mprotect(reinterpret_cast<void*>(page), _page, state & ProtectionMask);
+            noteGuarded(page, state);
             state = static_cast<std::uint8_t>((state & (ProtectionMask | Fresh)) | Written);
         });
     }
@@ -1446,6 +1516,7 @@ public:
 
 private:
     static constexpr std::uint8_t ProtectionMask = PROT_READ | PROT_WRITE | PROT_EXEC;
+    static constexpr std::uint8_t Guarded = 0x08;
     static constexpr std::uint8_t Written = 0x10;
     static constexpr std::uint8_t Protected = 0x20;
     static constexpr std::uint8_t Fresh = 0x40;
@@ -1558,8 +1629,14 @@ private:
     static void fault(int signal, siginfo_t* info, void* context) {
         auto& watch = Get();
         const bool write = isWriteFault(info, context);
+#if defined(__aarch64__)
+        if (!write && GuestFaultCopy::Resume(info, context)) return;
+#endif
         if (info->si_code > 0 && info->si_code < SI_USER && watch.resolveTrap(reinterpret_cast<std::uintptr_t>(info->si_addr), write)) return;
         if (write && watch.record(reinterpret_cast<std::uintptr_t>(info->si_addr))) return;
+#if defined(__aarch64__)
+        if (GuestFaultCopy::Resume(info, context)) return;
+#endif
         const auto& previous = signal == SIGBUS ? watch._previousBus : watch._previousSegv;
         if ((previous.sa_flags & SA_SIGINFO) != 0 && previous.sa_sigaction != nullptr) {
             previous.sa_sigaction(signal, info, context);
@@ -1595,7 +1672,10 @@ private:
                 while (count < limit && (pages[index + count] & (Protected | ReadTrapped)) == Protected && (pages[index + count] & ProtectionMask) == protection) ++count;
             }
             if (::mprotect(reinterpret_cast<void*>(page), count * _page, protection) != 0) return false;
-            for (std::size_t at = index; at < index + count; ++at) pages[at] = static_cast<std::uint8_t>((pages[at] & (ProtectionMask | Fresh)) | Written);
+            for (std::size_t at = index; at < index + count; ++at) {
+                noteGuarded(page + (at - index) * _page, pages[at]);
+                pages[at] = static_cast<std::uint8_t>((pages[at] & (ProtectionMask | Fresh)) | Written);
+            }
             return true;
         }
         if ((state & PROT_WRITE) == 0) return false;
@@ -1832,6 +1912,30 @@ private:
         });
     }
 
+    bool touchedPagesHoldZeros(std::uintptr_t begin, std::uintptr_t end, bool& touched) const {
+        constexpr int Touched = MINCORE_INCORE | MINCORE_REFERENCED | MINCORE_MODIFIED | MINCORE_REFERENCED_OTHER | MINCORE_MODIFIED_OTHER | MINCORE_PAGED_OUT;
+        std::array<char, 256> states{};
+        for (auto at = begin; at < end;) {
+            const auto pages = std::min<std::size_t>(states.size(), (end - at) / _page);
+            if (::mincore(reinterpret_cast<void*>(at), pages * _page, states.data()) != 0) return false;
+            for (std::size_t index = 0; index < pages;) {
+                auto next = index;
+                while (next < pages && (states[next] & Touched) != 0) ++next;
+                if (next != index) {
+                    touched = true;
+                    if (!allZeros(at + index * _page, at + next * _page)) return false;
+                }
+                index = next + 1;
+            }
+            at += pages * _page;
+        }
+        return true;
+    }
+
+    void noteGuarded(std::uintptr_t page, std::uint8_t state) {
+        if ((state & Guarded) != 0) _guardedWrites.Note(page);
+    }
+
     static int untrappedProtection(std::uint8_t state) {
         return (state & Protected) != 0 ? (state & ProtectionMask & ~PROT_WRITE) : (state & ProtectionMask);
     }
@@ -1928,6 +2032,7 @@ private:
     std::map<std::uintptr_t, Range> _ranges;
     std::vector<std::pair<std::uintptr_t, std::uintptr_t>> _hostWrites;
     std::vector<std::pair<std::uintptr_t, std::uintptr_t>> _ownStores;
+    GuardedWriteRing _guardedWrites;
     std::multimap<std::uintptr_t, std::uintptr_t> _traps;
     std::vector<Resolving> _resolving;
     std::vector<Resolving> _deferred;
@@ -2591,6 +2696,48 @@ int GuestWriteWatchProtection_nid_postfix(std::uintptr_t address, std::uintptr_t
     static_cast<void>(address);
     *runEnd = limit;
     return -1;
+#endif
+}
+
+bool GuestWriteWatchGuard_nid_no_patch(std::uintptr_t address, std::size_t bytes, bool guarded) {
+#if defined(__APPLE__)
+    return bytes != 0 && address + bytes > address && Watch::Get().Guard(address, address + bytes, guarded);
+#else
+    static_cast<void>(address);
+    static_cast<void>(bytes);
+    static_cast<void>(guarded);
+    return false;
+#endif
+}
+
+std::uint64_t GuestWriteWatchGuardedWrites_nid_no_patch() {
+#if defined(__APPLE__)
+    return Watch::Get().GuardedWrites();
+#else
+    return 0;
+#endif
+}
+
+bool GuestWriteWatchTakeGuardedWrites_nid_no_patch(std::uint64_t* seen, std::uintptr_t* pages, std::size_t capacity, std::size_t* count) {
+    *count = 0;
+#if defined(__APPLE__)
+    return Watch::Get().TakeGuardedWrites(*seen, pages, capacity, count);
+#else
+    static_cast<void>(seen);
+    static_cast<void>(pages);
+    static_cast<void>(capacity);
+    return false;
+#endif
+}
+
+ZeroPages GuestWriteWatchZeros_nid_no_patch(std::uintptr_t address, std::size_t bytes, ZeroScan scan, bool (*replace)(void* context, int protection), void* context) {
+    if (bytes == 0 || address + bytes < address) return ZeroPages::Unknown;
+#if defined(__APPLE__)
+    return Watch::Get().Zeros(address, address + bytes, scan, replace, context);
+#else
+    static_cast<void>(replace);
+    static_cast<void>(context);
+    return scan == ZeroScan::None || allZeros(address, address + bytes) ? ZeroPages::Held : ZeroPages::Written;
 #endif
 }
 

@@ -7,11 +7,15 @@
 #include "IpaArchive.hpp"
 #include "GamePackage.hpp"
 #include "PkgInspector.hpp"
+#include "PlaintextExtractionSelfTest.hpp"
+#include "SandboxPath.hpp"
+#include "../../../core/recompiler/player/TaskMemoryMetrics.hpp"
 #if defined(RXPROBE_TOOLCHAIN)
 #include "Toolchain.hpp"
 #endif
 #if defined(RXPROBE_CONVERT)
 #include "Convert.hpp"
+#include "ConversionJournal.hpp"
 #include "../../../core/recompiler/player/LiveContainerTweaks.hpp"
 #endif
 #include <dlfcn.h>
@@ -19,17 +23,37 @@
 #include <exception>
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstring>
 #include <chrono>
 #include <filesystem>
+#include <fcntl.h>
+#include <future>
 #include <memory>
+#include <mutex>
+#include <new>
 #include <optional>
-#include <exception>
 #include <os/proc.h>
+#include <mach/mach.h>
+#include <string>
+#include <string_view>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #if TARGET_OS_SIMULATOR || !defined(__arm64__)
 #error RxProbe requires a physical ARM64 iOS device
 #endif
+
+class RxProbeScopedDescriptor {
+public:
+    explicit RxProbeScopedDescriptor(int descriptor = -1) : descriptor_(descriptor) {}
+    ~RxProbeScopedDescriptor() { if (descriptor_ >= 0) static_cast<void>(::close(descriptor_)); }
+    RxProbeScopedDescriptor(const RxProbeScopedDescriptor&) = delete;
+    RxProbeScopedDescriptor& operator=(const RxProbeScopedDescriptor&) = delete;
+    int Get() const { return descriptor_; }
+private:
+    int descriptor_;
+};
 
 static NSString* appendRecord(NSString* stage) {
     NSURL* documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
@@ -53,8 +77,90 @@ static std::atomic_bool packagingInProgress{false};
 static std::atomic_bool packagingCancelled{false};
 static std::atomic_bool compilingInProgress{false};
 static std::atomic_bool conversionCancelled{false};
+#if defined(RXPROBE_CONVERT)
+static std::atomic_bool conversionPaused{false};
+static std::mutex activeConversionJournalMutex;
+static std::weak_ptr<RxConvert::ConversionJournal> activeConversionJournal;
+#endif
 static std::atomic_bool inspectionInProgress{false};
 static std::atomic_bool inspectionCancelled{false};
+static std::atomic_bool plaintextExtractionInProgress{false};
+static std::atomic_bool plaintextSelfTestInProgress{false};
+
+#if defined(RXPROBE_CONVERT)
+static void SetActiveConversionJournal(const std::shared_ptr<RxConvert::ConversionJournal>& journal) {
+    std::lock_guard lock(activeConversionJournalMutex);
+    activeConversionJournal = journal;
+}
+
+static std::shared_ptr<RxConvert::ConversionJournal> ActiveConversionJournal() {
+    std::lock_guard lock(activeConversionJournalMutex);
+    return activeConversionJournal.lock();
+}
+
+static NSString* ConversionJournalFinishWarning(const RxConvert::ConversionJournalFinish& finish) {
+    NSMutableArray<NSString*>* warnings = [NSMutableArray array];
+    if (!finish.terminalPublished) [warnings addObject:@"terminal marker was not published"];
+    else if (!finish.terminalDurable) [warnings addObject:@"terminal marker was published but directory durability is uncertain"];
+    if (!finish.resourcesPublished) [warnings addObject:@"final resource checkpoint was not published"];
+    if (!finish.stageRecorded) [warnings addObject:@"terminal stage history was not recorded"];
+    return warnings.count ? [NSString stringWithFormat:@"Conversion journal warning: %@. The last durable checkpoint remains available.",
+        [warnings componentsJoinedByString:@"; "]] : nil;
+}
+#endif
+
+static NSString* conversionResourceSample(NSURL* documents) {
+    task_vm_info_data_t memory{};
+    mach_msg_type_number_t count = TASK_VM_INFO_REV3_COUNT;
+    const kern_return_t result = task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&memory), &count);
+    const std::uint64_t available = os_proc_available_memory();
+    NSError* error = nil;
+    NSDictionary* attributes = [NSFileManager.defaultManager attributesOfFileSystemForPath:documents.path error:&error];
+    NSNumber* freeStorageValue = attributes[NSFileSystemFreeSize];
+    const auto physicalFootprint = rx::player::TaskCurrentFootprintFromInfo(result == KERN_SUCCESS, static_cast<std::uint32_t>(count),
+        static_cast<std::uint32_t>(TASK_VM_INFO_REV1_COUNT), static_cast<std::uint64_t>(memory.phys_footprint));
+    const auto lifetimePeak = rx::player::TaskKernelFootprintPeakFromInfo(result == KERN_SUCCESS, static_cast<std::uint32_t>(count),
+        static_cast<std::uint32_t>(TASK_VM_INFO_REV3_COUNT), memory.ledger_phys_footprint_peak);
+    NSString* footprintText = nil;
+    NSString* peakText = nil;
+    if (result != KERN_SUCCESS) {
+        footprintText = [NSString stringWithFormat:@"current process physical footprint unavailable (Mach error %d)", result];
+        peakText = [NSString stringWithFormat:@"kernel lifetime process physical-footprint peak unavailable (Mach error %d)", result];
+    } else {
+        footprintText = physicalFootprint ?
+            [NSString stringWithFormat:@"current process physical footprint=%llu bytes", static_cast<unsigned long long>(*physicalFootprint)] :
+            [NSString stringWithFormat:@"current process physical footprint unavailable (task_vm_info result count %u; need at least %u)",
+                static_cast<unsigned>(count), static_cast<unsigned>(TASK_VM_INFO_REV1_COUNT)];
+        peakText = lifetimePeak ?
+            [NSString stringWithFormat:@"kernel lifetime process physical-footprint peak=%llu bytes", static_cast<unsigned long long>(*lifetimePeak)] :
+            (count < TASK_VM_INFO_REV3_COUNT ?
+                [NSString stringWithFormat:@"kernel lifetime process physical-footprint peak unavailable (task_vm_info result count %u; need at least %u)",
+                    static_cast<unsigned>(count), static_cast<unsigned>(TASK_VM_INFO_REV3_COUNT)] :
+                @"kernel lifetime process physical-footprint peak unavailable (invalid negative ledger value)");
+    }
+    NSString* storageText = freeStorageValue ?
+        [NSString stringWithFormat:@"free storage=%llu bytes", [freeStorageValue unsignedLongLongValue]] :
+        (error ? [NSString stringWithFormat:@"free storage unavailable (filesystem query error %ld)", static_cast<long>(error.code)] :
+            @"free storage unavailable (filesystem free-space value missing)");
+    return [NSString stringWithFormat:@"resources: %@; %@; system-reported available process memory=%llu bytes; %@",
+        footprintText, peakText, static_cast<unsigned long long>(available), storageText];
+}
+
+struct ConversionReportThrottle {
+    std::mutex mutex;
+    std::chrono::steady_clock::time_point lastProgress{};
+    std::chrono::steady_clock::time_point lastCheckpoint{};
+    std::chrono::steady_clock::time_point lastResource{};
+    std::chrono::steady_clock::time_point lastUi{};
+};
+
+static bool ConversionStageTransition(std::string_view message) {
+    return message.ends_with("...") || message.find(" done in ") != std::string_view::npos ||
+        message.find(" complete:") != std::string_view::npos || message.starts_with("player library") ||
+        message.starts_with("player holds ") || message.starts_with("native compilation starting") ||
+        message.starts_with("linked output size before recovery") || message.starts_with("linked recovery") ||
+        message.starts_with("memory plan") || message.starts_with("without a translation");
+}
 
 @interface RxProbeController : UIViewController <UIDocumentPickerDelegate>
 @property(nonatomic, strong) UITextView* status;
@@ -63,13 +169,18 @@ static std::atomic_bool inspectionCancelled{false};
 @property(nonatomic) BOOL packagedChallengeChecked;
 @property(nonatomic) BOOL pickingGame;
 @property(nonatomic) BOOL pickingPackage;
+@property(nonatomic) BOOL pickingPlaintextCnt;
 @property(nonatomic) BOOL pickingChallenge;
 @property(nonatomic) BOOL pickingPart;
 @property(nonatomic) BOOL compiledChallenge;
 @property(nonatomic) BOOL pickingConvertFolder;
 @property(nonatomic) BOOL pickingConvertBase;
+@property(nonatomic) BOOL resumingConversion;
 @property(nonatomic) BOOL pickingUpdateBase;
 @property(nonatomic, strong) NSURL* convertFolder;
+@property(nonatomic, copy) NSString* previousConversionJournalReport;
+@property(nonatomic, copy) NSString* previousConversionJournalDirectory;
+@property(nonatomic, copy) NSString* previousConversionJournalState;
 @end
 
 @implementation RxProbeController
@@ -85,9 +196,35 @@ static std::atomic_bool inspectionCancelled{false};
 }
 
 - (BOOL)hasActiveDocumentPicker {
-    return self.pickingGame || self.pickingPackage || self.pickingChallenge || self.pickingPart ||
+    return self.pickingGame || self.pickingPackage || self.pickingPlaintextCnt || self.pickingChallenge || self.pickingPart ||
         self.pickingConvertFolder || self.pickingConvertBase || self.pickingUpdateBase;
 }
+
+#if defined(RXPROBE_CONVERT)
+- (void)refreshPreviousConversionReport {
+    NSURL* documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    const auto recovered = RxConvert::ConversionJournal::RecoverLatest(documents.fileSystemRepresentation);
+    if (!recovered) {
+        self.previousConversionJournalDirectory = nil;
+        self.previousConversionJournalReport = nil;
+        self.previousConversionJournalState = nil;
+        return;
+    }
+    NSString* contents = [NSString stringWithUTF8String:recovered->report.c_str()] ?: @"conversion report text is unavailable";
+    NSString* directory = [NSString stringWithUTF8String:recovered->directoryName.c_str()] ?: @"";
+    NSString* state = [NSString stringWithUTF8String:recovered->state.c_str()] ?: @"unknown";
+    const BOOL changed = ![self.previousConversionJournalDirectory isEqualToString:directory] ||
+        ![self.previousConversionJournalReport isEqualToString:contents];
+    self.previousConversionJournalDirectory = directory;
+    self.previousConversionJournalReport = contents;
+    self.previousConversionJournalState = state;
+    if (!changed) return;
+    NSString* label = [state isEqualToString:@"interrupted"] ?
+        @"The newest prior conversion has no terminal marker. Its latest checkpoint is preserved; tap Copy or Export to retrieve it. Tap Resume Conversion and re-select the same game and base to validate/reuse cached objects; translation or an interrupted active compiler job may repeat." :
+        [NSString stringWithFormat:@"Newest prior conversion terminal state: %@. Its bounded diagnostic report is preserved; tap Copy or Export to retrieve it. Resume Conversion can re-enter a failed or cancelled attempt through cache validation.", state];
+    [self report:[NSString stringWithFormat:@"%@\n%@", label, contents]];
+}
+#endif
 
 - (void)loadProbe:(NSURL*)file expected:(unsigned)expected generated:(BOOL)generated packaged:(BOOL)packaged {
     NSData* data = [NSData dataWithContentsOfURL:file];
@@ -239,7 +376,7 @@ static std::atomic_bool inspectionCancelled{false};
     (void)sender;
     if (inspectionInProgress.load(std::memory_order_acquire)) {
         inspectionCancelled.store(true, std::memory_order_release);
-        [self report:@"Cancellation requested. Package inspection stops at its next read checkpoint."];
+        [self report:@"Cancellation requested. The active package inspection or plaintext extraction stops at its next checkpoint."];
         return;
     }
     if (compilingInProgress.load(std::memory_order_acquire) || packagingInProgress.load(std::memory_order_acquire) || [self hasActiveDocumentPicker]) {
@@ -252,6 +389,142 @@ static std::atomic_bool inspectionCancelled{false};
     picker.delegate = self;
     self.pickingPackage = YES;
     [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)extractPlaintextCnt:(UIButton*)sender {
+    (void)sender;
+    if (inspectionInProgress.load(std::memory_order_acquire)) {
+        if (plaintextExtractionInProgress.load(std::memory_order_acquire)) {
+            inspectionCancelled.store(true, std::memory_order_release);
+            [self report:@"Cancellation requested. Plaintext CNT extraction will stop at its next checkpoint."];
+        } else {
+            [self report:@"Package inspection is active. Wait for it to finish before starting extraction."];
+        }
+        return;
+    }
+    if (compilingInProgress.load(std::memory_order_acquire) || packagingInProgress.load(std::memory_order_acquire) || [self hasActiveDocumentPicker]) {
+        [self report:@"Wait for the active package or conversion task before starting plaintext CNT extraction."];
+        return;
+    }
+    [self report:[NSString stringWithFormat:@"\n%@ · Plaintext CNT extraction", NSDate.date]];
+    [self report:@"Choose an accessible standalone unprotected CNT stored on this iPhone. Finalized PKG payloads, protected entries and PFS extraction are unsupported. Extraction writes a new folder into RxProbe Documents and never replaces an existing folder."];
+    UIDocumentPickerViewController* picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeData] asCopy:NO];
+    picker.delegate = self;
+    self.pickingPlaintextCnt = YES;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)testPlaintextExtraction:(UIButton*)sender {
+    (void)sender;
+    if (inspectionInProgress.load(std::memory_order_acquire)) {
+        if (plaintextSelfTestInProgress.load(std::memory_order_acquire)) {
+            inspectionCancelled.store(true, std::memory_order_release);
+            [self report:@"Cancellation requested. The plaintext extraction self-test will stop at its next checkpoint."];
+        } else {
+            [self report:@"Another package inspection or extraction is active. Wait for it to finish before running the self-test."];
+        }
+        return;
+    }
+    if (compilingInProgress.load(std::memory_order_acquire) || packagingInProgress.load(std::memory_order_acquire) || [self hasActiveDocumentPicker]) {
+        [self report:@"Wait for the active package or conversion task before running the plaintext extraction self-test."];
+        return;
+    }
+    bool expected = false;
+    if (!inspectionInProgress.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        [self report:@"Another package inspection or extraction became active. Retry the self-test when it finishes."];
+        return;
+    }
+    inspectionCancelled.store(false, std::memory_order_release);
+    plaintextSelfTestInProgress.store(true, std::memory_order_release);
+    NSURL* fixture = [NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"RecompileX-Plaintext-CNT-self-test.cnt" isDirectory:NO];
+    NSURL* manifest = [NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"RecompileX-Plaintext-CNT-self-test.cnt.selftest-manifest" isDirectory:NO];
+    if (!fixture || !manifest || ![NSFileManager.defaultManager fileExistsAtPath:fixture.path] ||
+        ![NSFileManager.defaultManager fileExistsAtPath:manifest.path]) {
+        const std::size_t availableMemoryAtStart = os_proc_available_memory();
+        const auto failureStart = std::chrono::steady_clock::now();
+        const std::size_t availableMemoryAtEnd = os_proc_available_memory();
+        const double elapsedSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - failureStart).count();
+        plaintextSelfTestInProgress.store(false, std::memory_order_release);
+        inspectionInProgress.store(false, std::memory_order_release);
+        [self report:[NSString stringWithFormat:
+            @"FAIL · Plaintext extraction self-test. Declared records: 0. Successfully parsed: 0. Extracted files: 0. Source integrity: not established. Manifest integrity: not established. Directory structure: not established. Preliminary executable candidacy: not established. Existing folder-input eligibility: not established. Full conversion readiness: not established. Temporary output cleanup: not required; no output was created. Diagnostic: embedded plaintext extraction fixture or digest manifest is missing from this RxProbe app bundle; rebuild and verify app resources. Elapsed: %.2f s. System-reported available process memory point samples: %llu bytes before and %llu bytes after; these are not peak-memory measurements.",
+            elapsedSeconds, static_cast<unsigned long long>(availableMemoryAtStart),
+            static_cast<unsigned long long>(availableMemoryAtEnd)]];
+        return;
+    }
+    [self report:[NSString stringWithFormat:@"\n%@ · Offline plaintext extraction self-test", NSDate.date]];
+    [self report:@"Uses only the deterministic synthetic fixture embedded in RxProbe. No file selection, internet access, or user-folder writes are required. Tap Test Plaintext Extraction again to cancel at a checkpoint."];
+    __weak RxProbeController* weakController = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+      @autoreleasepool {
+        const auto operationStart = std::chrono::steady_clock::now();
+        const std::size_t availableMemoryAtStart = os_proc_available_memory();
+        NSString* summary = nil;
+        try {
+            RxPkg::PlaintextSelfTestLimits limits;
+            limits.cancelled = &inspectionCancelled;
+            limits.progress = [weakController](std::uint64_t completed, std::uint64_t total) {
+                if (completed != total && completed % (64ull << 10) != 0) return;
+                NSString* progressText = [NSString stringWithFormat:@"Plaintext self-test extraction progress: %llu / %llu bytes.",
+                    static_cast<unsigned long long>(completed), static_cast<unsigned long long>(total)];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    RxProbeController* controller = weakController;
+                    if (controller) [controller report:progressText];
+                });
+            };
+            NSString* temporaryPath = NSTemporaryDirectory();
+            RxProbeScopedDescriptor temporaryParent(::open(temporaryPath.fileSystemRepresentation,
+                O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+            if (temporaryParent.Get() < 0)
+                throw std::runtime_error(RxPkg::Internal::FormatApplicationAnchorDiagnostic(
+                    "self-test anchor establishment", "open OS-provided temporary directory directly", "<trusted root>", errno, false));
+            const auto result = RxPkg::RunPlaintextExtractionSelfTestAt(fixture.fileSystemRepresentation,
+                manifest.fileSystemRepresentation, temporaryParent.Get(), temporaryPath.fileSystemRepresentation, limits);
+            NSMutableString* details = [NSMutableString stringWithFormat:
+                @"%@ · Plaintext extraction self-test. Declared records: %u. Successfully parsed: %u. Extracted files: %u. Source SHA-256: %@ (%@). Manifest SHA-256: %@ (%@). Directory structure: %@. Executable validation: %@. Preliminary executable candidacy: %@. Existing folder-input eligibility: %@. Eligibility consistency: %@. Full conversion readiness: %@. Temporary output cleanup: %@.",
+                result.passed ? @"PASS" : @"FAIL", static_cast<unsigned int>(result.declaredEntryCount),
+                static_cast<unsigned int>(result.parsedEntryCount), static_cast<unsigned int>(result.extractedFileCount),
+                [NSString stringWithUTF8String:result.actualSourceSHA256.c_str()] ?: @"unavailable",
+                result.sourceIntegrity ? @"verified" : @"failed or not established",
+                [NSString stringWithUTF8String:result.actualManifestSHA256.c_str()] ?: @"unavailable",
+                result.manifestIntegrity ? @"verified" : @"failed or not established",
+                result.directoryStructureValid ? @"valid" : @"not established",
+                [NSString stringWithUTF8String:result.executableCompatibility.c_str()] ?: @"not checked",
+                result.preliminaryExecutableCandidate ? @"candidate only" : @"not established",
+                result.gameInputEligible ? @"eligible for preliminary folder-input checks" : @"not eligible",
+                result.eligibilityConsistent ? @"passed" : @"FAILED",
+                result.fullConversionReady ? @"validated" : @"not established",
+                result.cleanupSucceeded ? @"passed" : @"FAILED"];
+            for (const auto& file : result.files) {
+                [details appendFormat:@"\n%@ · %@ · expected %@ · actual %@%@",
+                    file.verified ? @"SHA-256 verified" : @"SHA-256 FAILED",
+                    [NSString stringWithUTF8String:file.path.c_str()] ?: @"unknown member",
+                    [NSString stringWithUTF8String:file.expectedSHA256.c_str()] ?: @"unavailable",
+                    [NSString stringWithUTF8String:file.actualSHA256.c_str()] ?: @"unavailable",
+                    file.diagnostic.empty() ? @"" : [NSString stringWithFormat:@" · %@", [NSString stringWithUTF8String:file.diagnostic.c_str()] ?: @"unavailable"]];
+            }
+            [details appendFormat:@"\nDirectory validation: %@", [NSString stringWithUTF8String:result.directoryValidationDiagnostic.c_str()] ?: @"not established"];
+            [details appendFormat:@"\nDiagnostic: %@", [NSString stringWithUTF8String:result.diagnostic.c_str()] ?: @"no additional diagnostic"];
+            summary = details;
+        } catch (const std::exception& error) {
+            NSString* message = [NSString stringWithUTF8String:error.what()] ?: @"unknown self-test error";
+            summary = [NSString stringWithFormat:
+                @"FAIL · Plaintext extraction self-test stopped. Declared records: 0. Successfully parsed: 0. Extracted files: 0. Source integrity: not established. Manifest integrity: not established. Directory structure: not established. Preliminary executable candidacy: not established. Existing folder-input eligibility: not established. Full conversion readiness: not established. Temporary output cleanup: not established. Diagnostic: %@", message];
+        }
+        plaintextSelfTestInProgress.store(false, std::memory_order_release);
+        inspectionInProgress.store(false, std::memory_order_release);
+        const double elapsedSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - operationStart).count();
+        const std::size_t availableMemoryAtEnd = os_proc_available_memory();
+        NSString* completedSummary = [summary stringByAppendingFormat:
+            @"\nElapsed: %.2f s. System-reported available process memory point samples: %llu bytes before and %llu bytes after; these are not peak-memory measurements.",
+            elapsedSeconds, static_cast<unsigned long long>(availableMemoryAtStart),
+            static_cast<unsigned long long>(availableMemoryAtEnd)];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            RxProbeController* controller = weakController;
+            if (controller) [controller report:completedSummary];
+        });
+      }
+    });
 }
 
 - (void)inspectPackageURL:(NSURL*)url {
@@ -289,10 +562,13 @@ static std::atomic_bool inspectionCancelled{false};
                         NSString* version = [NSString stringWithUTF8String:result.version.c_str()] ?: @"unavailable";
                         NSString* diagnostic = [NSString stringWithUTF8String:result.diagnostic.c_str()] ?: @"no additional diagnostic";
                         const auto bytes = static_cast<unsigned long long>(result.fileBytes);
-                        summary = [NSString stringWithFormat:@"Package: %@ (%llu bytes). State: %@. Metadata: %@. Payload: %@. Signature mode: 0x%02x. Content: %@. Title ID: %@. Content ID: %@. Version: %@. Entries: %u declared, %u successfully parsed. %@. Metadata inspection does not establish payload conversion readiness.",
+                        summary = [NSString stringWithFormat:@"Package: %@ (%llu bytes). State: %@. Aggregate metadata status: %@. Public header metadata: %@. CNT entry table: %@. Successfully parsed entries marked protected: %u. Payload: %@. Signature mode: 0x%02x. Content: %@. Title ID: %@. Content ID: %@. Version: %@. Entries: %u declared, %u successfully parsed. %@. Metadata inspection does not establish payload conversion readiness.",
                             [NSString stringWithUTF8String:RxPkg::FormatName(result.format).c_str()], bytes,
                             [NSString stringWithUTF8String:RxPkg::AccessName(result.state).c_str()],
                             [NSString stringWithUTF8String:RxPkg::AccessName(result.metadata).c_str()],
+                            result.publicHeaderMetadataReadable ? @"readable" : @"not established",
+                            result.entryTableValidated ? @"validated" : @"not validated",
+                            static_cast<unsigned int>(result.parsedProtectedEntryCount),
                             [NSString stringWithUTF8String:RxPkg::AccessName(result.payload).c_str()], result.signatureMode,
                             [NSString stringWithUTF8String:RxPkg::ContentClassName(result.contentClass).c_str()],
                             titleId.length ? titleId : @"unavailable", contentId.length ? contentId : @"unavailable",
@@ -328,20 +604,122 @@ static std::atomic_bool inspectionCancelled{false};
     });
 }
 
+- (void)extractPlaintextCntURL:(NSURL*)url {
+    if (!url) {
+        [self report:@"No CNT file was selected for extraction."];
+        return;
+    }
+    bool expected = false;
+    if (!inspectionInProgress.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        [self report:@"Another package inspection or extraction is already active."];
+        return;
+    }
+    inspectionCancelled.store(false, std::memory_order_release);
+    plaintextExtractionInProgress.store(true, std::memory_order_release);
+    const BOOL scoped = [url startAccessingSecurityScopedResource];
+    NSURL* selected = url;
+    NSURL* documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    if (!documents) {
+        if (scoped) [selected stopAccessingSecurityScopedResource];
+        plaintextExtractionInProgress.store(false, std::memory_order_release);
+        inspectionInProgress.store(false, std::memory_order_release);
+        [self report:@"RxProbe Documents is unavailable; plaintext CNT extraction cannot start."];
+        return;
+    }
+    NSString* folderName = [@"RecompileX-Plaintext-CNT-" stringByAppendingString:NSUUID.UUID.UUIDString];
+    __weak RxProbeController* weakController = self;
+    [self report:[NSString stringWithFormat:@"Extracting named unprotected CNT files into Files > On My iPhone > RxProbe > %@. Tap Extract Plaintext CNT again to cancel at a checkpoint.", folderName]];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+      @autoreleasepool {
+        const auto operationStart = std::chrono::steady_clock::now();
+        const std::size_t availableMemoryAtStart = os_proc_available_memory();
+        __block NSString* summary = nil;
+        NSError* coordinationError = nil;
+        NSFileCoordinator* coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+        try {
+            [coordinator coordinateReadingItemAtURL:selected options:NSFileCoordinatorReadingWithoutChanges error:&coordinationError
+                byAccessor:^(NSURL* coordinatedURL) {
+                    try {
+                        RxPkg::PackageSource source(coordinatedURL.fileSystemRepresentation);
+                        RxPkg::ExtractLimits limits;
+                        limits.cancelled = &inspectionCancelled;
+                        limits.progress = [weakController](std::uint64_t completed, std::uint64_t total) {
+                            if (completed != total && completed % (16ull << 20) != 0) return;
+                            NSString* progressText = [NSString stringWithFormat:@"Plaintext CNT extraction progress: %llu / %llu bytes.",
+                                static_cast<unsigned long long>(completed), static_cast<unsigned long long>(total)];
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                                RxProbeController* controller = weakController;
+                                if (controller) [controller report:progressText];
+                            });
+                        };
+                        RxProbeScopedDescriptor documentsDescriptor(::open(documents.fileSystemRepresentation,
+                            O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+                        if (documentsDescriptor.Get() < 0)
+                            throw std::runtime_error(RxPkg::Internal::FormatApplicationAnchorDiagnostic(
+                                "manual Documents extraction anchor establishment", "open OS-provided Documents directory directly",
+                                "<trusted root>", errno, false));
+                        const auto result = RxPkg::ExtractPlaintextMetadataAt(source, documentsDescriptor.Get(),
+                            documents.fileSystemRepresentation, std::string(folderName.UTF8String ?: ""), limits);
+                        const auto validation = RxPkg::ValidateGameDirectory(result.directory, result.titleId);
+                        NSString* structure = validation.directoryStructureValid ? @"valid" : @"not established";
+                        NSString* eligible = validation.gameInputEligible ? @"candidate for the existing folder route" : @"not established";
+                        NSString* conversion = validation.fullConversionReady ? @"validated" : @"not established";
+                        const std::string executableStatus = RxPkg::ExecutableCompatibilityName(validation.executable);
+                        NSString* validationDiagnostic = [NSString stringWithUTF8String:validation.diagnostic.c_str()] ?: @"no additional directory diagnostic";
+                        summary = [NSString stringWithFormat:@"Plaintext CNT extraction completed. Files: %u. Bytes: %llu. Folder: %@. Directory structure: %@. Executable status: %@. Existing Convert Game folder-input eligibility: %@. Full conversion readiness: %@. Extraction: %@ Directory validation: %@",
+                            static_cast<unsigned int>(result.files), static_cast<unsigned long long>(result.bytes), folderName,
+                            structure, [NSString stringWithUTF8String:executableStatus.c_str()] ?: @"not checked",
+                            eligible, conversion, [NSString stringWithUTF8String:result.diagnostic.c_str()] ?: @"no additional extraction diagnostic",
+                            validationDiagnostic];
+                    } catch (const std::exception& error) {
+                        NSString* message = [NSString stringWithUTF8String:error.what()] ?: @"unknown extraction error";
+                        summary = [@"Plaintext CNT extraction failed: " stringByAppendingString:message];
+                    }
+                }];
+            if (!summary) {
+                NSString* message = coordinationError.localizedDescription ?: @"the selected file provider did not grant coordinated read access";
+                summary = [@"Plaintext CNT extraction could not access the selected file: " stringByAppendingString:message];
+            }
+        } catch (const std::exception& error) {
+            NSString* message = [NSString stringWithUTF8String:error.what()] ?: @"unknown extraction error";
+            summary = [@"Plaintext CNT extraction failed: " stringByAppendingString:message];
+        }
+        if (scoped) [selected stopAccessingSecurityScopedResource];
+        plaintextExtractionInProgress.store(false, std::memory_order_release);
+        inspectionInProgress.store(false, std::memory_order_release);
+        NSString* completedSummary = [summary copy] ?: @"Plaintext CNT extraction ended without a result.";
+        const double elapsedSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - operationStart).count();
+        const std::size_t availableMemoryAtEnd = os_proc_available_memory();
+        completedSummary = [completedSummary stringByAppendingFormat:
+            @" Elapsed: %.2f s. System-reported memory available to RxProbe: %llu bytes before and %llu bytes after extraction.",
+            elapsedSeconds, static_cast<unsigned long long>(availableMemoryAtStart),
+            static_cast<unsigned long long>(availableMemoryAtEnd)];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            RxProbeController* controller = weakController;
+            if (controller) [controller report:completedSummary];
+        });
+      }
+    });
+}
+
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController*)controller {
     (void)controller;
     if (self.pickingGame) [self report:@"Game file selection cancelled."];
     if (self.pickingPackage) [self report:@"Package inspection selection cancelled."];
+    if (self.pickingPlaintextCnt) [self report:@"Plaintext CNT extraction selection cancelled."];
     if (self.pickingChallenge) [self report:@"Challenge package selection cancelled."];
     if (self.pickingPart) [self report:@"Part selection cancelled."];
-    if (self.pickingConvertFolder || self.pickingConvertBase) [self report:@"Conversion cancelled before it started."];
+    if (self.pickingConvertFolder || self.pickingConvertBase)
+        [self report:self.resumingConversion ? @"Resume selection cancelled; saved cache entries and prior diagnostics remain available." : @"Conversion cancelled before it started."];
     if (self.pickingUpdateBase) [self report:@"Update cancelled."];
     self.pickingGame = NO;
     self.pickingPackage = NO;
+    self.pickingPlaintextCnt = NO;
     self.pickingChallenge = NO;
     self.pickingPart = NO;
     self.pickingConvertFolder = NO;
     self.pickingConvertBase = NO;
+    self.resumingConversion = NO;
     self.pickingUpdateBase = NO;
     self.convertFolder = nil;
 }
@@ -407,8 +785,11 @@ static std::atomic_bool inspectionCancelled{false};
       @autoreleasepool {
         const auto start = std::chrono::steady_clock::now();
         try {
-            const auto package = RxIpa::UpdatePlayer(base.fileSystemRepresentation, ipaURL.fileSystemRepresentation, "RxPlayer", playerUpdate.fileSystemRepresentation);
-            const auto stored = RxIpa::WrapStored(ipaURL.fileSystemRepresentation, "RecompileX-Updated.ipa", zipURL.fileSystemRepresentation);
+            const auto packageLimits = RxIpa::GameArtifactStreamLimits();
+            const auto package = RxIpa::UpdatePlayer(base.fileSystemRepresentation, ipaURL.fileSystemRepresentation, "RxPlayer",
+                                                      playerUpdate.fileSystemRepresentation, packageLimits);
+            const auto stored = RxIpa::WrapStored(ipaURL.fileSystemRepresentation, "RecompileX-Updated.ipa", zipURL.fileSystemRepresentation,
+                                                   packageLimits);
             const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
             NSMutableArray* games = [NSMutableArray array];
             for (const auto& game : package.games) [games addObject:[NSString stringWithUTF8String:game.c_str()]];
@@ -431,6 +812,56 @@ static std::atomic_bool inspectionCancelled{false};
     });
 }
 
+- (void)pauseConversion:(UIButton*)sender {
+    (void)sender;
+    if (!compilingInProgress.load(std::memory_order_acquire) || conversionPaused.exchange(true, std::memory_order_acq_rel)) {
+        [self report:compilingInProgress.load(std::memory_order_acquire) ? @"Conversion is already paused or waiting at a pause checkpoint." : @"No conversion is running."];
+        return;
+    }
+    if (auto journal = ActiveConversionJournal()) {
+        NSURL* documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+        NSString* resources = conversionResourceSample(documents);
+        if (!journal->Checkpoint("state=paused; pause requested; current atomic compiler job may finish before admission stops",
+                                 resources.UTF8String ?: "resource measurements unavailable"))
+            [self report:@"Pause was requested, but its checkpoint could not be persisted. The conversion will pause at its next safe boundary."];
+    }
+    [self report:@"Pause requested. Translation pauses at its next function checkpoint; compilation stops admitting jobs and lets active compiler jobs finish; linking pauses at its next stage boundary."];
+}
+
+- (void)resumeConversion:(UIButton*)sender {
+    (void)sender;
+    if (compilingInProgress.load(std::memory_order_acquire)) {
+        if (!conversionPaused.load(std::memory_order_acquire)) {
+            [self report:@"Conversion is not paused."];
+            return;
+        }
+        conversionPaused.store(false, std::memory_order_release);
+        if (auto journal = ActiveConversionJournal()) {
+            NSURL* documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+            NSString* resources = conversionResourceSample(documents);
+            if (!journal->Checkpoint("state=running; resumed from the in-process pause checkpoint",
+                                     resources.UTF8String ?: "resource measurements unavailable"))
+                [self report:@"Resume was requested, but its checkpoint could not be persisted."];
+        }
+        [self report:@"Resume requested. The converter continues at its next safe boundary."];
+        return;
+    }
+    if ([self hasActiveDocumentPicker] || inspectionInProgress.load(std::memory_order_acquire) || packagingInProgress.load(std::memory_order_acquire)) {
+        [self report:@"Finish the active selection or package operation before resuming a conversion."];
+        return;
+    }
+    if (!self.previousConversionJournalState.length || [self.previousConversionJournalState isEqualToString:@"completed"]) {
+        [self report:self.previousConversionJournalState.length ? @"The newest saved conversion is complete; no interrupted conversion is available to resume." : @"No saved conversion journal is available. Use 7. Convert Game to start a conversion."];
+        return;
+    }
+    self.resumingConversion = YES;
+    self.pickingConvertFolder = YES;
+    [self report:@"Resuming a saved conversion: select the same local game folder and base IPA. The converter validates cached objects before asking permission for any remaining compilation; unfinished translation or interrupted compiler jobs can repeat."];
+    UIDocumentPickerViewController* picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeFolder]];
+    picker.delegate = self;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
 - (void)convertWithBase:(NSURL*)base {
     if (inspectionInProgress.load(std::memory_order_acquire) || packagingInProgress.load(std::memory_order_acquire)) {
         [self report:@"Another package operation started before conversion could begin."];
@@ -447,6 +878,7 @@ static std::atomic_bool inspectionCancelled{false};
         return;
     }
     conversionCancelled.store(false);
+    conversionPaused.store(false);
     const BOOL scoped = [folder startAccessingSecurityScopedResource];
     UIApplication.sharedApplication.idleTimerDisabled = YES;
     NSString* stamp = NSUUID.UUID.UUIDString;
@@ -457,17 +889,72 @@ static std::atomic_bool inspectionCancelled{false};
     NSURL* zipURL = [ipaURL URLByAppendingPathExtension:@"zip"];
     NSURL* reportURL = [documents URLByAppendingPathComponent:[NSString stringWithFormat:@"RecompileX-Game-%@-convert.json", stamp]];
     const unsigned jobs = static_cast<unsigned>(std::clamp<NSUInteger>(NSProcessInfo.processInfo.activeProcessorCount, 1, 3));
+    NSString* identity = [NSString stringWithFormat:@"started=%@ gameFolder=%@ baseIPA=%@ jobs=%u cache=Documents/ConvertCache input=eboot.bin",
+        NSDate.date, folder.lastPathComponent, base.lastPathComponent, jobs];
+    std::string identityText(identity.UTF8String ?: "conversion identity unavailable");
+    const NSString* home = NSHomeDirectory();
+    const std::string homePath(home.UTF8String ?: "");
+    if (!homePath.empty()) {
+        std::size_t offset = 0;
+        while ((offset = identityText.find(homePath, offset)) != std::string::npos) {
+            identityText.replace(offset, homePath.size(), "<home>");
+            offset += 6;
+        }
+    }
+    std::shared_ptr<RxConvert::ConversionJournal> journal;
+    try {
+        auto created = RxConvert::ConversionJournal::Create(documents.fileSystemRepresentation, stamp.UTF8String, identityText);
+        journal = std::shared_ptr<RxConvert::ConversionJournal>(std::move(created));
+    } catch (const std::exception& error) {
+        if (scoped) [folder stopAccessingSecurityScopedResource];
+        UIApplication.sharedApplication.idleTimerDisabled = NO;
+        compilingInProgress.store(false);
+        [self report:[NSString stringWithFormat:@"Cannot create the bounded conversion journal. No conversion was started: %s", error.what()]];
+        return;
+    }
+    SetActiveConversionJournal(journal);
+    auto throttle = std::make_shared<ConversionReportThrottle>();
     [self report:[NSString stringWithFormat:@"Converting %@ with %u jobs. Keep RxProbe open; the screen stays on. Tap 7. Convert Game again to cancel.",
         folder.lastPathComponent, jobs]];
+    [self report:@"The job count applies to later compiler scheduling; translation itself is serialized and does not use that worker count."];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
       @autoreleasepool {
         const auto start = std::chrono::steady_clock::now();
         try {
             RxConvert::ConvertOptions options;
             options.jobs = jobs;
+            options.releaseCachedSources = true;
+            options.recoveryDocuments = documents.fileSystemRepresentation;
+            options.recoveryIdentifier = stamp.UTF8String ?: "conversion";
+            options.paused = &conversionPaused;
+            options.availableProcessMemory = [] { return std::optional<std::uint64_t>(static_cast<std::uint64_t>(os_proc_available_memory())); };
+            options.authorizeCompilation = [self](const RxConvert::CompilePreflight& preflight) {
+                auto decision = std::make_shared<std::promise<bool>>();
+                auto result = decision->get_future();
+                const auto message = [NSString stringWithFormat:
+                    @"Cache preflight found %lu verified object hits and %lu misses. %llu C++ source bytes require compilation. Reasons are recorded in the conversion journal. Continue with substantial native compilation?",
+                    static_cast<unsigned long>(preflight.verifiedHits), static_cast<unsigned long>(preflight.misses.size()),
+                    static_cast<unsigned long long>(preflight.uncachedCppSourceBytes)];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (!self.view.window || self.presentedViewController) {
+                        decision->set_value(false);
+                        return;
+                    }
+                    UIAlertController* confirmation = [UIAlertController alertControllerWithTitle:@"Compile uncached game units?"
+                        message:message preferredStyle:UIAlertControllerStyleAlert];
+                    [confirmation addAction:[UIAlertAction actionWithTitle:@"Not now" style:UIAlertActionStyleCancel
+                        handler:^(__unused UIAlertAction* action) { decision->set_value(false); }]];
+                    [confirmation addAction:[UIAlertAction actionWithTitle:@"Compile" style:UIAlertActionStyleDefault
+                        handler:^(__unused UIAlertAction* action) { decision->set_value(true); }]];
+                    [self presentViewController:confirmation animated:YES completion:nil];
+                });
+                return result.get();
+            };
             NSURL* cacheRoot = [[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject
                 URLByAppendingPathComponent:@"ConvertCache" isDirectory:YES];
             options.cache = cacheRoot.fileSystemRepresentation;
+            options.memoryPlans = {std::filesystem::path(documents.fileSystemRepresentation) / "MemoryPlans",
+                std::filesystem::path(NSBundle.mainBundle.bundlePath.fileSystemRepresentation) / "MemoryPlans"};
 #if defined(RXPROBE_PLAYER_UPDATE)
             NSString* playerUpdate = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"PlayerUpdate.zip"];
             if ([NSFileManager.defaultManager fileExistsAtPath:playerUpdate]) options.playerUpdate = playerUpdate.fileSystemRepresentation;
@@ -482,7 +969,53 @@ static std::atomic_bool inspectionCancelled{false};
                         converted->emplace(RxConvert::ConvertGame(coordinatedFolder.fileSystemRepresentation, base.fileSystemRepresentation,
                             work.fileSystemRepresentation, ipaURL.fileSystemRepresentation, zipURL.fileSystemRepresentation,
                             RxToolchain::EmbeddedHeaders(), options,
-                            [self](const std::string& message) { [self report:[NSString stringWithUTF8String:message.c_str()]]; }, &conversionCancelled));
+                            [self, journal, documents, throttle, homePath](const std::string& message) {
+                              @autoreleasepool {
+                                std::string safe = message;
+                                if (!homePath.empty()) {
+                                    std::size_t offset = 0;
+                                    while ((offset = safe.find(homePath, offset)) != std::string::npos) {
+                                        safe.replace(offset, homePath.size(), "<home>");
+                                        offset += 6;
+                                    }
+                                }
+                                const auto now = std::chrono::steady_clock::now();
+                                const bool stage = ConversionStageTransition(safe);
+                                const bool compilerJob = safe.starts_with("compiler job started:") || safe.starts_with("compiler job finished:") ||
+                                    safe.starts_with("exclusive compiler phase:");
+                                const bool compilerResource = safe.starts_with("compiler resource sample:");
+                                bool checkpoint = false;
+                                bool progress = false;
+                                bool resourceSample = false;
+                                bool updateUi = false;
+                                {
+                                    std::lock_guard lock(throttle->mutex);
+                                    checkpoint = stage || compilerJob || compilerResource || now - throttle->lastCheckpoint >= std::chrono::seconds(5);
+                                    progress = stage || compilerJob || now - throttle->lastProgress >= std::chrono::seconds(1);
+                                    resourceSample = stage || compilerResource || now - throttle->lastResource >= std::chrono::seconds(15);
+                                    updateUi = stage || now - throttle->lastUi >= std::chrono::milliseconds(750);
+                                    if (checkpoint) throttle->lastCheckpoint = now;
+                                    if (progress) throttle->lastProgress = now;
+                                    if (resourceSample) throttle->lastResource = now;
+                                    if (updateUi) throttle->lastUi = now;
+                                }
+                                std::string resources;
+                                if (resourceSample) {
+                                    NSString* sample = conversionResourceSample(documents);
+                                    resources = sample.UTF8String ?: "resource measurements unavailable";
+                                }
+                                bool journaled = true;
+                                if (stage) journaled = journal->Stage(safe, resources) && journaled;
+                                else if (checkpoint) journaled = journal->Checkpoint(safe, resources) && journaled;
+                                if (progress) journaled = journal->Progress(safe) && journaled;
+                                if (!journaled) NSLog(@"RxProbe conversion journal persistence failed; the previous durable checkpoint is retained");
+                                if (updateUi) {
+                                    NSString* text = [NSString stringWithUTF8String:safe.c_str()] ?: @"conversion progress could not be decoded as UTF-8";
+                                    if (!resources.empty()) text = [text stringByAppendingFormat:@"\n%s", resources.c_str()];
+                                    [self report:text];
+                                }
+                              }
+                            }, &conversionCancelled));
                     } catch (...) {
                         *conversionFailure = std::current_exception();
                     }
@@ -498,7 +1031,8 @@ static std::atomic_bool inspectionCancelled{false};
             const auto tweaks = rx::player::LiveContainerTweaksFolder();
             if (tweaks && result.package.libraryLayout) {
                 try {
-                    const auto installed = RxIpa::InstallGameFile(result.gameLibrary, {result.titleId, result.title}, *tweaks, result.package.base.frameworks);
+                    const auto installed = RxIpa::InstallGameFile(result.gameLibrary, {result.titleId, result.title}, *tweaks,
+                                                                  result.package.base.frameworks, RxIpa::GameArtifactStreamLimits());
                     added = [NSString stringWithUTF8String:installed.library.filename().c_str()];
                 } catch (const std::exception& error) {
                     addFailure = [NSString stringWithUTF8String:error.what()];
@@ -514,6 +1048,11 @@ static std::atomic_bool inspectionCancelled{false};
             NSMutableArray* games = [NSMutableArray array];
             for (const auto& game : result.package.games) [games addObject:[NSString stringWithUTF8String:game.c_str()]];
             NSString* title = [NSString stringWithUTF8String:result.title.c_str()] ?: @"";
+            NSString* resources = conversionResourceSample(documents);
+            const std::string resourceText(resources.UTF8String ?: "resource measurements unavailable");
+            const auto journalFinish = journal->FinishDetailed(RxConvert::ConversionTerminalState::Completed,
+                "CONVERSION COMPLETE", resourceText);
+            NSString* journalWarning = ConversionJournalFinishWarning(journalFinish);
             NSDictionary* record = @{@"kind": @"RecompileX on-device game conversion",
                                      @"titleId": [NSString stringWithUTF8String:result.titleId.c_str()],
                                      @"title": title,
@@ -521,8 +1060,11 @@ static std::atomic_bool inspectionCancelled{false};
                                      @"playerUpdated": @(result.package.playerUpdated),
                                      @"libraryGames": games,
                                      @"jobs": @(jobs), @"seconds": @(seconds), @"stages": stages,
-                                     @"functions": @(result.functions), @"instructions": @(result.instructions),
+                                     @"functions": @(result.functions), @"recoveredEntries": @(result.recoveredEntries), @"instructions": @(result.instructions),
+                                     @"generatedSourceBytes": @(result.generatedSourceBytes),
+                                     @"largestTranslationUnitBytes": @(result.largestTranslationUnitBytes),
                                      @"untranslatedInstructions": @(result.untranslated), @"compiledFiles": @(result.sources),
+                                     @"objectBytes": @(result.objectBytes),
                                      @"linkedLibraries": libraries, @"neededSymbols": @(result.link.neededSymbols), @"missingImports": missing, @"reusedObjects": @(result.reused),
                                      @"gameLibrarySHA256": [NSString stringWithUTF8String:result.package.library.sha256.c_str()],
                                      @"gameLibraryBytes": @(result.package.library.bytes),
@@ -530,12 +1072,21 @@ static std::atomic_bool inspectionCancelled{false};
                                      @"ipaBytes": @(result.package.ipaBytes),
                                      @"zipSHA256": [NSString stringWithUTF8String:result.stored.sha256.c_str()],
                                      @"zipBytes": @(result.stored.bytes),
+                                     @"diagnosticLog": [NSString stringWithUTF8String:journal->DirectoryName().c_str()],
+                                     @"linkedRecoveryPath": result.linkedRecovery.empty() ? @"" :
+                                         [NSString stringWithFormat:@"RecompileX-Linked/%@/Game.dylib",
+                                             [NSString stringWithUTF8String:options.recoveryIdentifier.c_str()]],
+                                     @"journalTerminalDurable": @(journalFinish.terminalDurable),
                                      @"liveContainerFile": added ?: @"", @"liveContainerFileError": addFailure ?: @""};
             NSData* json = [NSJSONSerialization dataWithJSONObject:record options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:nullptr];
             [json writeToURL:reportURL atomically:YES];
+            if (journalWarning) NSLog(@"%@", journalWarning);
+            SetActiveConversionJournal({});
+            conversionPaused.store(false, std::memory_order_release);
             dispatch_async(dispatch_get_main_queue(), ^{
                 [self report:[NSString stringWithFormat:@"Converted %@ (%@) in %.0f s: game library SHA-256 %@, IPA SHA-256 %@.",
                     title, record[@"titleId"], seconds, record[@"gameLibrarySHA256"], record[@"ipaSHA256"]]];
+                if (journalWarning) [self report:journalWarning];
                 if (added) {
                     [self report:[NSString stringWithFormat:@"Added %@ to RecompileX as a file (%@ in LiveContainer's Tweaks folder). Sign it once: in LiveContainer's Tweaks tab, tap the signing button at the top right and leave the game switched off. Then close RecompileX if it is open and open it from LiveContainer's app list; the library lists the game. Copy the game's folder into RecompileX's Documents folder if it is not there yet. Nothing to import, unless your RecompileX is older than this RxProbe and does not list the game: then import %@ from RxProbe's Documents folder once.",
                         title.length ? title : record[@"titleId"], added, zipURL.lastPathComponent]];
@@ -553,13 +1104,47 @@ static std::atomic_bool inspectionCancelled{false};
                 share.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
                 [self presentViewController:share animated:YES completion:nil];
             });
+        } catch (const std::bad_alloc&) {
+            NSString* failure = @"Conversion failed after an allocation request could not be satisfied. Check available storage and memory; no successful package was reported.";
+            NSString* resources = conversionResourceSample(documents);
+            const auto finish = journal->FinishDetailed(conversionCancelled.load() ? RxConvert::ConversionTerminalState::Cancelled : RxConvert::ConversionTerminalState::Failed,
+                failure.UTF8String, resources.UTF8String ?: "resource measurements unavailable");
+            if (NSString* warning = ConversionJournalFinishWarning(finish)) failure = [failure stringByAppendingFormat:@"\n%@", warning];
+            SetActiveConversionJournal({});
+            conversionPaused.store(false, std::memory_order_release);
+            [self report:failure];
         } catch (const std::exception& error) {
-            [self report:[NSString stringWithFormat:@"Conversion failed: %s", error.what()]];
+            NSString* failure = [NSString stringWithFormat:@"Conversion failed: %s", error.what()];
+            const auto recoveryPath = [documents URLByAppendingPathComponent:[NSString stringWithFormat:@"RecompileX-Linked/%@/Game.dylib", stamp]];
+            const auto recoveryManifest = [documents URLByAppendingPathComponent:[NSString stringWithFormat:@"RecompileX-Linked/%@/manifest.txt", stamp]];
+            if ([NSFileManager.defaultManager fileExistsAtPath:recoveryPath.path] &&
+                [NSFileManager.defaultManager fileExistsAtPath:recoveryManifest.path])
+                failure = [failure stringByAppendingFormat:@"\nValidated linked output is retained at Documents/RecompileX-Linked/%@/Game.dylib. Use 4. Package Game with the same base IPA to retry packaging without recompiling.", stamp];
+            NSString* resources = conversionResourceSample(documents);
+            const auto finish = journal->FinishDetailed(conversionCancelled.load() ? RxConvert::ConversionTerminalState::Cancelled : RxConvert::ConversionTerminalState::Failed,
+                failure.UTF8String ?: "conversion failure unavailable", resources.UTF8String ?: "resource measurements unavailable");
+            if (NSString* warning = ConversionJournalFinishWarning(finish)) failure = [failure stringByAppendingFormat:@"\n%@", warning];
+            SetActiveConversionJournal({});
+            conversionPaused.store(false, std::memory_order_release);
+            [self report:failure];
+        } catch (...) {
+            NSString* resources = conversionResourceSample(documents);
+            const auto finish = journal->FinishDetailed(conversionCancelled.load() ? RxConvert::ConversionTerminalState::Cancelled : RxConvert::ConversionTerminalState::Failed,
+                "Conversion failed with a non-standard exception.", resources.UTF8String ?: "resource measurements unavailable");
+            if (NSString* warning = ConversionJournalFinishWarning(finish))
+                [self report:[NSString stringWithFormat:@"Conversion failed with a non-standard exception. %@", warning]];
+            else
+                [self report:@"Conversion failed with a non-standard exception."];
+            SetActiveConversionJournal({});
+            conversionPaused.store(false, std::memory_order_release);
         }
         [NSFileManager.defaultManager removeItemAtURL:work error:nullptr];
         if (scoped) [folder stopAccessingSecurityScopedResource];
         compilingInProgress.store(false);
-        dispatch_async(dispatch_get_main_queue(), ^{ UIApplication.sharedApplication.idleTimerDisabled = NO; });
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIApplication.sharedApplication.idleTimerDisabled = NO;
+            [self refreshPreviousConversionReport];
+        });
       }
     });
 }
@@ -727,13 +1312,20 @@ static std::atomic_bool inspectionCancelled{false};
         NSURL* ipaURL = nil;
         NSURL* zipURL = nil;
         NSURL* reportURL = nil;
+        BOOL (^isPersistentLinkedRecoveryURL)(NSURL*) = ^BOOL(NSURL* url) {
+            NSURL* documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+            NSString* root = [[documents URLByAppendingPathComponent:@"RecompileX-Linked" isDirectory:YES].URLByStandardizingPath.path
+                stringByAppendingString:@"/"];
+            NSString* path = url.URLByStandardizingPath.path;
+            return path.length > root.length && [path hasPrefix:root];
+        };
         void (^removeInputs)(void) = ^{
-            [NSFileManager.defaultManager removeItemAtURL:baseURL error:nullptr];
-            [NSFileManager.defaultManager removeItemAtURL:libraryURL error:nullptr];
+            if (!isPersistentLinkedRecoveryURL(baseURL)) [NSFileManager.defaultManager removeItemAtURL:baseURL error:nullptr];
+            if (!isPersistentLinkedRecoveryURL(libraryURL)) [NSFileManager.defaultManager removeItemAtURL:libraryURL error:nullptr];
         };
         try {
             const auto started = std::chrono::steady_clock::now();
-            RxIpa::StreamLimits limits;
+            RxIpa::StreamLimits limits = RxIpa::GameArtifactStreamLimits();
             limits.cancelled = &packagingCancelled;
             auto lastDecile = std::make_shared<std::uint64_t>(11);
             RxProbeController* controller = self;
@@ -849,6 +1441,11 @@ static std::atomic_bool inspectionCancelled{false};
         [self inspectPackageURL:urls.firstObject];
         return;
     }
+    if (self.pickingPlaintextCnt) {
+        self.pickingPlaintextCnt = NO;
+        [self extractPlaintextCntURL:urls.firstObject];
+        return;
+    }
     if (self.pickingGame) {
         self.pickingGame = NO;
         [self packageGameWithURLs:urls];
@@ -859,7 +1456,15 @@ static std::atomic_bool inspectionCancelled{false};
     if (self.pickingConvertFolder) {
         self.pickingConvertFolder = NO;
         self.convertFolder = urls.firstObject;
-        [self report:[NSString stringWithFormat:@"Game folder: %@. Step 2 of 2: choose a RecompileX player IPA: RxPlayer-unsigned.ipa, or a RecompileX-Game IPA you made before to add this game to it.", self.convertFolder.lastPathComponent]];
+        if (!self.convertFolder) {
+            self.resumingConversion = NO;
+            [self report:@"Conversion folder selection returned no local folder."];
+            return;
+        }
+        NSString* prompt = self.resumingConversion ?
+            [NSString stringWithFormat:@"Game folder: %@. Choose the same RecompileX base IPA to resume with validated cache entries.", self.convertFolder.lastPathComponent] :
+            [NSString stringWithFormat:@"Game folder: %@. Step 2 of 2: choose a RecompileX player IPA: RxPlayer-unsigned.ipa, or a RecompileX-Game IPA you made before to add this game to it.", self.convertFolder.lastPathComponent];
+        [self report:prompt];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             UIDocumentPickerViewController* picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeData] asCopy:YES];
             picker.delegate = self;
@@ -870,6 +1475,7 @@ static std::atomic_bool inspectionCancelled{false};
     }
     if (self.pickingConvertBase) {
         self.pickingConvertBase = NO;
+        self.resumingConversion = NO;
         [self convertWithBase:urls.firstObject];
         return;
     }
@@ -1111,12 +1717,17 @@ static std::atomic_bool inspectionCancelled{false};
 }
 
 - (void)copyReport {
-    UIPasteboard.generalPasteboard.string = self.status.text;
+    NSString* text = self.status.text ?: @"";
+    if (self.previousConversionJournalReport.length)
+        text = [text stringByAppendingFormat:@"\n\nPrevious conversion report:\n%@", self.previousConversionJournalReport];
+    UIPasteboard.generalPasteboard.string = text;
 }
 
 - (void)exportReport:(UIButton*)sender {
+    NSMutableArray* items = [NSMutableArray arrayWithObject:self.status.text ?: @""];
+    if (self.previousConversionJournalReport.length) [items addObject:self.previousConversionJournalReport];
     UIActivityViewController* sheet = [[UIActivityViewController alloc]
-        initWithActivityItems:@[self.status.text] applicationActivities:nil];
+        initWithActivityItems:items applicationActivities:nil];
     sheet.popoverPresentationController.sourceView = sender;
     sheet.popoverPresentationController.sourceRect = sender.bounds;
     [self presentViewController:sheet animated:YES completion:nil];
@@ -1145,13 +1756,18 @@ static std::atomic_bool inspectionCancelled{false};
         reference, [self button:@"2. Generate" action:@selector(runProbe:)],
         [self button:@"3. Package IPA" action:@selector(packageChallenge:)]]];
     UIStackView* games = [[UIStackView alloc] initWithArrangedSubviews:@[
-        [self button:@"4. Package Game" action:@selector(packageGame:)],
-        [self button:@"Inspect PS5 PKG" action:@selector(inspectPs5Package:)]]];
+        [self button:@"4. Package Game" action:@selector(packageGame:)]]];
+    UIStackView* packages = [[UIStackView alloc] initWithArrangedSubviews:@[
+        [self button:@"Inspect PS5 PKG" action:@selector(inspectPs5Package:)],
+        [self button:@"Extract Plaintext CNT" action:@selector(extractPlaintextCnt:)]]];
+    UIStackView* plaintextSelfTest = [[UIStackView alloc] initWithArrangedSubviews:@[
+        [self button:@"Test Plaintext Extraction" action:@selector(testPlaintextExtraction:)]]];
     UIStackView* sharing = [[UIStackView alloc] initWithArrangedSubviews:@[
         [self button:@"Copy" action:@selector(copyReport)], [self button:@"Export" action:@selector(exportReport:)]]];
     tests.distribution = UIStackViewDistributionFillEqually;
     sharing.distribution = UIStackViewDistributionFillEqually;
     games.distribution = UIStackViewDistributionFillEqually;
+    packages.distribution = UIStackViewDistributionFillEqually;
 #if defined(RXPROBE_TOOLCHAIN)
     UIStackView* compiler = [[UIStackView alloc] initWithArrangedSubviews:@[
         [self button:@"5. Compile Challenge" action:@selector(compileChallenge:)],
@@ -1160,13 +1776,17 @@ static std::atomic_bool inspectionCancelled{false};
 #if defined(RXPROBE_CONVERT)
     UIStackView* conversion = [[UIStackView alloc] initWithArrangedSubviews:@[[self button:@"7. Convert Game" action:@selector(convertGame:)],
         [self button:@"8. Update RecompileX" action:@selector(updatePlayer:)]]];
+    UIStackView* conversionControls = [[UIStackView alloc] initWithArrangedSubviews:@[
+        [self button:@"Pause Conversion" action:@selector(pauseConversion:)],
+        [self button:@"Resume Conversion" action:@selector(resumeConversion:)]]];
     conversion.distribution = UIStackViewDistributionFillEqually;
-    NSArray<UIView*>* rows = @[tests, games, compiler, conversion, self.status, sharing];
+    conversionControls.distribution = UIStackViewDistributionFillEqually;
+    NSArray<UIView*>* rows = @[tests, games, packages, plaintextSelfTest, compiler, conversion, conversionControls, self.status, sharing];
 #else
-    NSArray<UIView*>* rows = @[tests, games, compiler, self.status, sharing];
+    NSArray<UIView*>* rows = @[tests, games, packages, plaintextSelfTest, compiler, self.status, sharing];
 #endif
 #else
-    NSArray<UIView*>* rows = @[tests, games, self.status, sharing];
+    NSArray<UIView*>* rows = @[tests, games, packages, plaintextSelfTest, self.status, sharing];
 #endif
     UIStackView* stack = [[UIStackView alloc] initWithArrangedSubviews:rows];
     stack.axis = UILayoutConstraintAxisVertical;
@@ -1185,6 +1805,11 @@ static std::atomic_bool inspectionCancelled{false};
     [super viewDidAppear:animated];
     [self report:[NSString stringWithFormat:@"%@ · RxProbe · iOS %@ · %@ window", NSDate.date,
         UIDevice.currentDevice.systemVersion, self.view.window.windowScene ? @"scene" : @"legacy"]];
+#if defined(RXPROBE_CONVERT)
+    if (!compilingInProgress.load(std::memory_order_acquire)) {
+        [self refreshPreviousConversionReport];
+    }
+#endif
     if (self.packagedChallengeChecked) return;
     self.packagedChallengeChecked = YES;
     NSURL* frameworks = [NSBundle.mainBundle.privateFrameworksURL URLByAppendingPathComponent:@"RxProbeChallenge.dylib"];

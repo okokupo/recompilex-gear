@@ -1,20 +1,30 @@
+#include "CheckedSize.hpp"
+#include "CompilationCache.hpp"
+#include "CompilationPolicy.hpp"
 #include "Convert.hpp"
+#include "LinkedGameRecovery.hpp"
 #include "ElfImage.hpp"
 #include "GuestImage.hpp"
+#include "MemoryPlan.hpp"
 #include "SelfUnwrap.hpp"
 #include "Translator.hpp"
 #include <relinker/pipeline/Conversion.hpp>
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
+#include <format>
 #include <fstream>
 #include <iterator>
+#include <limits>
+#include <map>
+#include <memory>
 #include <mutex>
-#include <set>
 #include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
+#include <thread>
 
 namespace RxConvert {
 
@@ -38,6 +48,20 @@ void CheckCancelled(const std::atomic_bool* cancelled) {
     if (cancelled && cancelled->load()) throw std::runtime_error("conversion cancelled");
 }
 
+void WaitWhilePaused(const std::atomic_bool* paused, const std::atomic_bool* cancelled, const Reporter& report) {
+    CheckCancelled(cancelled);
+    if (!paused || !paused->load(std::memory_order_acquire)) return;
+    if (report) report("conversion paused at a safe checkpoint; completed cache entries and linked recovery files are retained");
+    while (paused->load(std::memory_order_acquire)) {
+        CheckCancelled(cancelled);
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    }
+    CheckCancelled(cancelled);
+    if (report) report("conversion resumed from its latest in-process checkpoint; unfinished translation or active compiler work may need to repeat after termination");
+}
+
+constexpr std::uint64_t PhoneApplicationAreaEnd = 0x8400000000;
+
 void CheckRegular(const std::filesystem::path& path) {
     std::error_code error;
     const auto status = std::filesystem::symlink_status(path, error);
@@ -52,15 +76,13 @@ void CopyBase(const std::filesystem::path& from, const std::filesystem::path& to
         throw std::runtime_error("cannot copy the base IPA " + from.filename().string() + ": " + error.message());
 }
 
-void Add(RxIpa::Sha256& hash, const std::string& text) {
-    hash.Update(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(text.data()), text.size()));
+void AddCount(std::size_t& total, std::size_t count) {
+    if (count > std::numeric_limits<std::size_t>::max() - total) throw std::length_error("recovered translation count exceeds addressable size");
+    total += count;
 }
 
-std::string Relative(const std::string& argument, const std::filesystem::path& root) {
-    const auto prefix = root.string();
-    auto text = argument;
-    for (auto at = text.find(prefix); at != std::string::npos; at = text.find(prefix, at + 1)) text.replace(at, prefix.size(), "@");
-    return text;
+void Add(RxIpa::Sha256& hash, const std::string& text) {
+    hash.Update(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(text.data()), text.size()));
 }
 
 std::string Seconds(double seconds) {
@@ -68,6 +90,50 @@ std::string Seconds(double seconds) {
     std::snprintf(text, sizeof text, "%.1f", seconds);
     return text;
 }
+
+class CompileResourceSampler {
+public:
+    CompileResourceSampler(const Reporter& report, std::shared_ptr<CompileActivityTracker> activity)
+        : activity_(std::move(activity)) {
+        worker_ = std::thread([this, report] {
+            std::unique_lock lock(mutex_);
+            while (!condition_.wait_for(lock, std::chrono::seconds(15), [&] { return stopping_; })) {
+                lock.unlock();
+                try {
+                    const auto sample = activity_->Snapshot();
+                    std::string activeJobs;
+                    for (std::size_t i = 0; i < sample.activeIndices.size(); ++i)
+                        activeJobs += (activeJobs.empty() ? "" : ",") + std::to_string(sample.activeIndices[i] + 1) +
+                            " last boundary=" + sample.phases[i];
+                    report("compiler resource sample: completed " + std::to_string(sample.completed) + "/" + std::to_string(sample.total) +
+                           ", active jobs " + std::to_string(sample.active) + " [" + activeJobs +
+                           "]");
+                } catch (...) {
+                }
+                lock.lock();
+            }
+        });
+    }
+
+    ~CompileResourceSampler() {
+        {
+            std::lock_guard lock(mutex_);
+            stopping_ = true;
+        }
+        condition_.notify_all();
+        if (worker_.joinable()) worker_.join();
+    }
+
+    CompileResourceSampler(const CompileResourceSampler&) = delete;
+    CompileResourceSampler& operator=(const CompileResourceSampler&) = delete;
+
+private:
+    std::shared_ptr<CompileActivityTracker> activity_;
+    std::mutex mutex_;
+    std::condition_variable condition_;
+    bool stopping_ = false;
+    std::thread worker_;
+};
 
 std::vector<std::uint8_t> ReadFile(const std::filesystem::path& path) {
     CheckRegular(path);
@@ -80,10 +146,6 @@ void WriteFile(const std::filesystem::path& path, std::span<const std::uint8_t> 
     std::ofstream file(path, std::ios::binary | std::ios::trunc);
     file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
     if (!file.flush()) throw std::runtime_error("cannot write " + path.filename().string());
-}
-
-void WriteText(const std::filesystem::path& path, const std::string& text) {
-    WriteFile(path, std::span(reinterpret_cast<const std::uint8_t*>(text.data()), text.size()));
 }
 
 std::uint64_t Read64(std::span<const std::uint8_t> bytes, std::size_t offset) {
@@ -211,6 +273,24 @@ std::string TitleName(const std::filesystem::path& game) {
     return name;
 }
 
+namespace {
+
+rx::ConstantChanges FindMemoryPlan(const std::vector<std::filesystem::path>& directories, const std::string& titleId, const Reporter& say) {
+    for (const auto& directory : directories) {
+        const auto path = directory / (titleId + ".txt");
+        if (!std::filesystem::is_regular_file(path)) continue;
+        const auto bytes = ReadFile(path);
+        auto plan = rx::ParseMemoryPlan(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+        if (plan.title != titleId) throw std::runtime_error("memory plan " + path.filename().string() + " is for " + plan.title);
+        say("memory plan for " + titleId + ": " + std::to_string(plan.changes.size()) + " constants, from " +
+            (directory.parent_path().filename() / directory.filename() / path.filename()).string());
+        return std::move(plan.changes);
+    }
+    return {};
+}
+
+}
+
 ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesystem::path& baseIpa, const std::filesystem::path& work,
                           const std::filesystem::path& outputIpa, const std::filesystem::path& outputZip,
                           const std::vector<RxToolchain::VirtualFile>& headers, const ConvertOptions& options,
@@ -220,10 +300,11 @@ ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesyst
     ConvertReport result;
     const auto say = [&](const std::string& message) { if (report) report(message); };
     const auto stage = [&](const char* name, auto&& body) {
-        CheckCancelled(cancelled);
+        WaitWhilePaused(options.paused, cancelled, report);
         say(std::string(name) + "...");
         const auto start = Clock::now();
         body();
+        WaitWhilePaused(options.paused, cancelled, report);
         const double seconds = std::chrono::duration<double>(Clock::now() - start).count();
         result.stages.push_back({name, seconds});
         say(std::string(name) + " done in " + Seconds(seconds) + " s");
@@ -231,27 +312,38 @@ ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesyst
     result.titleId = TitleId(game);
     result.title = TitleName(game);
     say("title " + result.titleId + " (" + result.title + ")");
+    auto memoryPlan = FindMemoryPlan(options.memoryPlans, result.titleId, say);
 
+    std::vector<std::string> baseFrameworks;
     const auto base = root / "base.ipa";
     stage("base", [&] {
         CopyBase(baseIpa, base);
-        const auto inspected = RxIpa::InspectBase(base, options.executableName);
-        say("base " + baseIpa.filename().string() + ": " + std::to_string(inspected.frameworks.size()) + " frameworks" +
+        const auto inspected = RxIpa::InspectBase(base, options.executableName, RxIpa::GameArtifactStreamLimits());
+        baseFrameworks = inspected.frameworks;
+        say("base " + baseIpa.filename().string() + ": " + std::to_string(baseFrameworks.size()) + " frameworks" +
             (inspected.hasGameLibrary ? ", its Game.dylib will be replaced" : ""));
     });
 
     std::vector<std::uint8_t> elf;
+    std::uint64_t guestEntryOffset = 0;
     stage("unwrap", [&] {
+        std::error_code error;
+        const auto inputBytes = std::filesystem::file_size(game / "eboot.bin", error);
+        if (error) throw std::runtime_error("cannot stat eboot.bin: " + error.message());
+        say("unwrap input executable bytes " + std::to_string(inputBytes));
         elf = UnwrapSelf(ReadFile(game / "eboot.bin"), "eboot.bin");
+        guestEntryOffset = Entry(elf);
+        say("unwrapped ELF bytes " + std::to_string(elf.size()));
         std::filesystem::create_directories(root / "source" / "sce_module");
         WriteFile(root / "source" / "eboot.elf", elf);
     });
 
     std::vector<std::uint8_t> application;
+    std::uint64_t guestEntry = 0;
     result.application = root / "app.elf";
     stage("relink", [&] {
         Relinker::ConversionInput input;
-        input.Executable = elf;
+        input.Executable = std::move(elf);
         input.InputPath = root / "source" / "eboot.elf";
         input.OutputPath = result.application;
         input.ModuleRoot = root / "source";
@@ -260,27 +352,101 @@ ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesyst
         RelinkProgress progress(report);
         application = Relinker::Conversion(progress).Convert(std::move(input), relink).Executable;
         WriteFile(result.application, application);
+        const auto lowestLoad = LowestLoad(application);
+        if (guestEntryOffset > UINT64_MAX - lowestLoad) throw std::runtime_error("relinked ELF entry address overflows");
+        guestEntry = lowestLoad + guestEntryOffset;
+        say("relinked executable bytes " + std::to_string(application.size()));
+        std::vector<std::uint8_t>().swap(application);
     });
 
     const auto translated = root / "translated";
+    std::map<std::string, rx::PartComplexity> complexities;
     stage("translate", [&] {
+        std::error_code error;
+        const auto appBytes = std::filesystem::file_size(result.application, error);
+        if (error) throw std::runtime_error("cannot stat relinked executable: " + error.message());
+        say("translation input ELF bytes " + std::to_string(appBytes));
+        say("translation stage loading ELF image");
         const auto image = rx::ElfImage::Load(result.application);
-        const auto functions = rx::DiscoverFunctions(image, image.Functions());
+        const auto segments = image.Segments().size();
+        say("ELF image loaded: file bytes " + std::to_string(image.FileBytes()) + ", file-backed PT_LOAD bytes " + std::to_string(image.MappedBytes()) +
+            ", mapped virtual span bytes " + std::to_string(image.MappedSpanBytes()) + ", executable segment memory bytes " +
+            std::to_string(image.ExecutableBytes()) + ", load segments " + std::to_string(segments) +
+            ", symbol functions " + std::to_string(image.Functions().size()));
+        say("translation stage discovering direct-call functions");
+        const auto functions = rx::DiscoverFunctions(image, image.Functions(), [&](std::string_view checkpoint) {
+            WaitWhilePaused(options.paused, cancelled, report);
+            say("translation checkpoint: " + std::string(checkpoint));
+        });
+        say("function discovery complete: " + std::to_string(functions.size()) + " functions");
         const auto parts = options.parts ? options.parts : std::max<std::size_t>(32, static_cast<std::size_t>(options.jobs) * 4);
-        const auto jumps = rx::FindJumpImports(rx::ReadGuestImage(result.application));
-        const auto translation = rx::TranslateSplit(image, functions, parts, jumps);
-        std::filesystem::create_directory(translated);
-        for (const auto& file : translation.files) WriteText(translated / file.name, file.source);
-        result.functions = translation.report.functions;
-        result.instructions = translation.report.instructions;
-        result.untranslated = translation.report.unsupportedInstructions;
+        const auto targetPartBytes = options.parts ? 0 : TranslationUnitTargetBytes;
+        say("translation stage reading relocation metadata and resolving jump imports without materializing a guest image copy");
+        std::vector<std::uint64_t> pointers;
+        const auto jumps = rx::ReadJumpImports(result.application, [&](std::uint64_t address) {
+            if (image.IsExecutable(address)) pointers.push_back(address);
+        });
+        std::sort(pointers.begin(), pointers.end());
+        pointers.erase(std::unique(pointers.begin(), pointers.end()), pointers.end());
+        say("jump imports discovered: " + std::to_string(jumps.size()));
+        if (const auto mismatch = rx::MemoryPlanMismatch(image, memoryPlan); !mismatch.empty()) {
+            say("memory plan not used, it is for another version of the game: " + mismatch);
+            memoryPlan.clear();
+        }
+        const rx::TranslationTarget target{PhoneApplicationAreaEnd, memoryPlan};
+        say("translation stage sizing and streaming generated C++" +
+            std::string(targetPartBytes ? "; target source unit " + std::to_string(targetPartBytes) + " bytes, complete guest functions remain indivisible" : ""));
+        auto translation = rx::TranslateSplitToDirectory(image, functions, parts, jumps, translated, [&](std::string_view checkpoint) {
+            WaitWhilePaused(options.paused, cancelled, report);
+            say("translation checkpoint: " + std::string(checkpoint));
+        }, targetPartBytes, target);
+        say("translation stage recovering call targets and code pointers the function table lacks");
+        const auto entries = rx::DiscoverEntries(image, functions, pointers, [&](std::string_view checkpoint) {
+            WaitWhilePaused(options.paused, cancelled, report);
+            say("translation checkpoint: " + std::string(checkpoint));
+        });
+        auto recovered = rx::TranslateEntriesToDirectory(image, functions, entries, jumps, translated, targetPartBytes, target);
+        std::string addresses;
+        for (std::size_t index = 0; index < entries.size() && index < 8; ++index) addresses += (index ? ", " : "") + std::format("{:#x}", entries[index].address);
+        if (entries.size() > 8) addresses += ", …";
+        say("recovered entries: " + std::to_string(entries.size()) + (entries.empty() ? "" : " (" + addresses + ")") + ", " +
+            std::to_string(recovered.instructions) + " instructions, " + std::to_string(recovered.generatedSourceBytes) +
+            " generated source bytes in " + std::to_string(recovered.partComplexity.size()) + " separate files; existing translated files are unchanged");
+        result.recoveredEntries = entries.size();
+        auto moved = std::move(translation.movedAreaEnds);
+        moved.insert(moved.end(), recovered.movedAreaEnds.begin(), recovered.movedAreaEnds.end());
+        std::string limits;
+        for (const auto address : moved) limits += std::format("{}{:#x}", limits.empty() ? " at " : ", ", address);
+        say(std::format("console address limit {:#x} moved to {:#x} in {} instructions{}", rx::ConsoleApplicationAreaEnd, PhoneApplicationAreaEnd, moved.size(), limits));
+        auto changed = std::move(translation.changedConstants);
+        changed.insert(changed.end(), recovered.changedConstants.begin(), recovered.changedConstants.end());
+        rx::RequireAppliedChanges(target.constants, changed);
+        for (const auto& [address, change] : target.constants)
+            say(std::format("memory plan changed {:#x} to {:#x} at {:#x}", change.expected, change.replacement, address));
+        AddCount(translation.instructions, recovered.instructions);
+        AddCount(translation.unsupportedInstructions, recovered.unsupportedInstructions);
+        AddCount(translation.generatedSourceBytes, recovered.generatedSourceBytes);
+        translation.largestFunctionSourceBytes = std::max(translation.largestFunctionSourceBytes, recovered.largestFunctionSourceBytes);
+        translation.largestCompilationUnitBytes = std::max(translation.largestCompilationUnitBytes, recovered.largestCompilationUnitBytes);
+        translation.partComplexity.merge(recovered.partComplexity);
+        complexities = std::move(translation.partComplexity);
+        result.functions = translation.functions;
+        result.instructions = translation.instructions;
+        result.untranslated = translation.unsupportedInstructions;
+        result.generatedSourceBytes = translation.generatedSourceBytes;
+        result.largestTranslationUnitBytes = translation.largestCompilationUnitBytes;
+        say("translation complete: " + std::to_string(result.functions) + " functions, " + std::to_string(result.instructions) +
+            " instructions, " + std::to_string(translation.generatedSourceBytes) + " generated source bytes, largest function " +
+            std::to_string(translation.largestFunctionSourceBytes) + " bytes, largest compilation unit " +
+            std::to_string(translation.largestCompilationUnitBytes) + " bytes");
         say("translated " + std::to_string(result.functions) + " functions, " + std::to_string(result.instructions) + " instructions");
+        for (const auto& [name, count] : recovered.unsupported) translation.unsupported[name] += count;
+        for (const auto& [name, count] : translation.unsupported) say("without a translation: " + name + ", " + std::to_string(count) + " places");
     });
 
     const auto imageDirectory = root / "image";
     stage("image", [&] {
-        const auto layout = rx::ReadGuestImage(result.application);
-        rx::WriteGuestImage(layout, imageDirectory, rx::ObjectFormat::MachO, LowestLoad(application) + Entry(elf));
+        rx::WriteGuestImageFromFile(result.application, imageDirectory, rx::ObjectFormat::MachO, guestEntry);
     });
 
     const auto objects = root / "objects";
@@ -295,16 +461,53 @@ ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesyst
         });
         sources.push_back(imageDirectory / "Image.cpp");
         std::filesystem::create_directory(objects);
+        std::vector<CompilerLoad> loads;
+        std::uint64_t sourceBytes = 0;
+        std::uint64_t largestSourceBytes = 0;
+        for (const auto& source : sources) {
+            std::error_code error;
+            const auto fileBytes = std::filesystem::file_size(source, error);
+            if (error) throw std::runtime_error("cannot measure generated compilation-unit size " + source.filename().string() + ": " + error.message());
+            const auto bytes = rx::CheckedSizeToUint64(fileBytes, "generated compilation-unit size");
+            if (bytes > UINT64_MAX - sourceBytes) throw std::overflow_error("total generated compilation-unit size exceeds 64-bit range");
+            const auto& complexity = complexities[source.filename().string()];
+            loads.push_back({bytes, complexity.instructions, complexity.labels, complexity.largestFunction});
+            sourceBytes += bytes;
+            largestSourceBytes = std::max(largestSourceBytes, bytes);
+        }
+        say("compilation units " + std::to_string(sources.size()) + ", total generated source bytes " + std::to_string(sourceBytes) +
+            ", largest unit " + std::to_string(largestSourceBytes) + " bytes, requested compiler workers " + std::to_string(options.jobs));
+        std::error_code storageError;
+        const auto storage = std::filesystem::space(root, storageError);
+        if (storageError) {
+            say("native compilation storage check unavailable: " + storageError.message());
+        } else {
+            const auto availableBytes = rx::CheckedSizeToUint64(storage.available, "available free storage");
+            say("native compilation free storage " + std::to_string(storage.available) + " bytes; large generated-source workloads retain a " +
+                std::to_string(LargeSourceFreeStorageReserveBytes) + " byte minimum reserve (not an output-size estimate)");
+            if (!LargeCompilationHasStorageHeadroom(sourceBytes, true, availableBytes))
+                throw std::runtime_error("native compilation stopped before compiler work: generated source is at least 1 GiB and free storage is below the 1 GiB safety reserve");
+        }
         std::vector<std::vector<std::string>> all;
         std::vector<std::filesystem::path> outputs;
         for (const auto& source : sources) {
             outputs.push_back(objects / (source.stem().string() + ".o"));
-            all.push_back(RxToolchain::GameCompileArguments(source, outputs.back(), translated));
+            all.push_back(RxToolchain::GameCompileArguments(source, outputs.back(), translated, loads[all.size()].Compact()));
         }
+        CompilerLoad assembly;
+        assembly.assembly = true;
+        for (const auto& entry : std::filesystem::directory_iterator(imageDirectory)) {
+            if (entry.path().extension() != ".bin") continue;
+            const auto bytes = rx::CheckedSizeToUint64(entry.file_size(), "image binary");
+            if (bytes > UINT64_MAX - assembly.bytes) throw std::overflow_error("image byte count overflow");
+            assembly.bytes += bytes;
+        }
+        loads.push_back(assembly);
         outputs.push_back(objects / "Image_s.o");
         all.push_back(RxToolchain::GameAssembleArguments(imageDirectory / "Image.s", outputs.back(), imageDirectory));
         result.sources = all.size();
         const auto cache = options.cache.empty() ? std::filesystem::path() : options.cache / result.titleId;
+        const RxConvert::ObjectDigest objectDigest = [](const std::filesystem::path& path) { return RxIpa::FileSha256(path); };
         std::vector<std::string> keys(all.size());
         if (!cache.empty()) {
             std::filesystem::create_directories(cache);
@@ -322,61 +525,189 @@ ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesyst
             const auto common = shared.HexDigest();
             for (std::size_t index = 0; index + 1 < all.size(); ++index) {
                 RxIpa::Sha256 key;
-                Add(key, common + "\n" + RxIpa::FileSha256(sources[index]) + "\n");
-                for (const auto& argument : all[index]) Add(key, Relative(argument, root) + "\n");
+                CheckCancelled(cancelled);
+                Add(key, ObjectKeyMaterial(common, RxIpa::FileSha256(sources[index]), all[index], root));
                 keys[index] = key.HexDigest();
             }
         }
         std::vector<std::vector<std::string>> commands;
         std::vector<std::size_t> positions;
+        CompilePreflight preflight;
+        const auto releaseSource = [&](std::size_t position) {
+            if (!options.releaseCachedSources || position >= sources.size() || sources[position].parent_path() != translated) return;
+            std::error_code error;
+            std::filesystem::remove(sources[position], error);
+            if (error) say("warning: temporary source cleanup failed for " + sources[position].filename().string());
+        };
         for (std::size_t index = 0; index < all.size(); ++index) {
-            const auto cached = keys[index].empty() ? std::filesystem::path() : cache / (keys[index] + ".o");
-            std::error_code missing;
-            if (!cached.empty() && std::filesystem::is_regular_file(cached, missing) && std::filesystem::file_size(cached, missing) > 0) {
-                std::filesystem::copy_file(cached, outputs[index]);
+            CheckCancelled(cancelled);
+            const auto cacheStem = keys[index].empty() ? std::filesystem::path() : cache / (keys[index] + ".verified");
+            const auto cached = cacheStem.empty() ? std::filesystem::path() : std::filesystem::path(cacheStem.string() + ".o");
+            const auto cachedDigest = cacheStem.empty() ? std::filesystem::path() : std::filesystem::path(cacheStem.string() + ".sha256");
+            const auto validation = cached.empty()
+                ? CachedObjectInspection{false, "image assembly is not part of the existing object cache identity"}
+                : InspectCachedObject(cached, cachedDigest, objectDigest);
+            if (validation.valid) {
+                std::error_code linkError;
+                if (options.releaseCachedSources) std::filesystem::create_hard_link(cached, outputs[index], linkError);
+                if (!options.releaseCachedSources || linkError) std::filesystem::copy_file(cached, outputs[index]);
+                releaseSource(index);
                 ++result.reused;
+                ++preflight.verifiedHits;
                 continue;
+            }
+            const bool assemblyUnit = loads[index].assembly;
+            const auto sourceName = assemblyUnit ? std::string("Image.s") : sources[index].filename().string();
+            preflight.misses.push_back({sourceName, cache.empty() ? "no cache configured" : validation.reason,
+                                        loads[index].bytes, loads[index].instructions, loads[index].largestFunction, assemblyUnit});
+            if (loads[index].bytes > UINT64_MAX - preflight.uncachedSourceBytes)
+                throw std::overflow_error("uncached compiler source size exceeds 64-bit range");
+            preflight.uncachedSourceBytes += loads[index].bytes;
+            if (!assemblyUnit) {
+                if (loads[index].bytes > UINT64_MAX - preflight.uncachedCppSourceBytes)
+                    throw std::overflow_error("uncached C++ source size exceeds 64-bit range");
+                preflight.uncachedCppSourceBytes += loads[index].bytes;
             }
             commands.push_back(all[index]);
             positions.push_back(index);
         }
+        preflight.substantial = RequiresCompilationAuthorization(preflight);
+        say("cache preflight: " + std::to_string(preflight.verifiedHits) + " verified hits, " +
+            std::to_string(preflight.misses.size()) + " misses, " + std::to_string(preflight.uncachedSourceBytes) +
+            " uncached source bytes, " + std::to_string(preflight.uncachedCppSourceBytes) + " C++ bytes, substantial=" +
+            (preflight.substantial ? "yes" : "no"));
+        for (const auto& miss : preflight.misses)
+            say("cache miss: " + miss.source + ", bytes=" + std::to_string(miss.sourceBytes) + ", reason=" + miss.reason);
+        if (preflight.substantial) {
+            if (!options.authorizeCompilation)
+                throw std::runtime_error("substantial native compilation requires explicit caller authorization; no compiler job was started");
+            if (!options.authorizeCompilation(preflight))
+                throw std::runtime_error("substantial native compilation was declined; no compiler job was started");
+            say("user authorized substantial native compilation after cache preflight");
+        }
         if (result.reused)
             say("reusing " + std::to_string(result.reused) + " of " + std::to_string(all.size()) + " compiled files from an earlier conversion of this game");
+        std::optional<std::uint64_t> startingAvailableMemory;
+        try {
+            if (options.availableProcessMemory) startingAvailableMemory = options.availableProcessMemory();
+        } catch (...) {
+            say("native compilation available-process-memory query failed; the first worker will be admitted conservatively and later queries will be retried");
+        }
+        const auto workerLimit = std::clamp(options.jobs, 1u, 3u);
+        std::atomic_bool warmed = false;
+        say("native compilation starting: " + std::to_string(commands.size()) + " cache misses, " + std::to_string(result.reused) +
+            " cached objects, requested worker upper bound " + std::to_string(std::max(1u, options.jobs)) +
+            ", adaptive cap " + std::to_string(workerLimit) + ", first job serialized" +
+            ", initial available process memory " +
+            (startingAvailableMemory ? std::to_string(*startingAvailableMemory) + " bytes" : "unavailable"));
         std::mutex saving;
         std::size_t done = 0;
-        const auto results = RxToolchain::CompileAll(commands, headers, std::max(1u, options.jobs), cancelled,
+        auto activity = std::make_shared<CompileActivityTracker>(all.size(), result.reused);
+        CompileResourceSampler resourceSampler(report, activity);
+        const auto results = RxToolchain::CompileAll(commands, headers, workerLimit, cancelled,
             [&](std::size_t index, const RxToolchain::Result& compiled) {
                 const auto position = positions[index];
                 std::lock_guard lock(saving);
                 ++done;
                 if (compiled.success && !keys[position].empty()) {
-                    const auto part = cache / (keys[position] + ".o.part");
-                    std::error_code ignored;
-                    std::filesystem::copy_file(outputs[position], part, std::filesystem::copy_options::overwrite_existing, ignored);
-                    if (!ignored) std::filesystem::rename(part, cache / (keys[position] + ".o"), ignored);
-                    if (ignored) std::filesystem::remove(part, ignored);
+                    const auto stem = cache / (keys[position] + ".verified");
+                    if (!PublishCachedObject(outputs[position], stem.string() + ".o", stem.string() + ".sha256", objectDigest))
+                        say("warning: compiled object cache publication failed for " + outputs[position].filename().string() +
+                            "; this object will be recompiled next time");
+                    else releaseSource(position);
                 }
+                if (compiled.success) warmed = true;
                 say("compiled " + std::to_string(done + result.reused) + "/" + std::to_string(all.size()) + " " +
                     std::filesystem::path(all[position][all[position].size() - 3]).filename().string() + (compiled.success ? "" : " FAILED"));
+            },
+            [&](const RxToolchain::CompileEvent& event) {
+                if (!event.phase.empty()) {
+                    activity->Phase(event.index, event.phase);
+                    const auto prefix = loads[positions[event.index]].Exclusive() ? "exclusive compiler phase: " : "compiler phase: ";
+                    say(prefix + event.sourceName + " +" + Seconds(event.elapsedSeconds) + " s " + event.phase);
+                    return;
+                }
+                const bool accepted = event.started ? activity->Start(event.index) : activity->Finish(event.index);
+                const auto snapshot = activity->Snapshot();
+                if (event.started) {
+                    std::string sourceBytes = event.sourceBytesKnown ? std::to_string(event.sourceBytes) : "unavailable";
+                    std::string availableMemory = event.availableMemoryKnown ? std::to_string(event.availableMemoryBytes) : "unavailable";
+                    const auto type = std::filesystem::path(event.sourceName).extension() == ".s" ? "assembly" : "C++";
+                    const auto& load = loads[positions[event.index]];
+                    const auto config = std::string("arm64-apple-ios18.0 ") +
+                        (std::string_view(type) == "assembly"
+                            ? "clang -c -I<image-dir>"
+                            : std::string("clang++ -std=c++20 -w ") + (load.Compact() ? "-O0 -DRX_COMPACT_ARITHMETIC" : "-O1") + " -ffp-contract=off -fPIC -mcpu=apple-a12 -nostdinc -nostdinc++ -DRX_FREESTANDING -I/recompilex/include -I<generated-dir> -c");
+                    say("compiler job started: id=" + std::to_string(event.index + 1) + "/" + std::to_string(event.total) +
+                        ", unit=" + event.sourceName + ", type=" + type + ", sourceBytes=" + sourceBytes +
+                        ", availableProcessMemoryAtAdmission=" + availableMemory +
+                        ", cache=miss, activeWorkers=" + std::to_string(snapshot.active) + "/" + std::to_string(event.workerLimit) +
+                        ", instructions=" + std::to_string(load.instructions) + ", labels=" + std::to_string(load.labels) +
+                        ", largestFunctionBytes=" + std::to_string(load.largestFunction) + ", config=" + config + (accepted ? "" : ", activityEvent=invalid"));
+                } else {
+                    const auto objectBytes = event.objectBytesKnown ? std::to_string(event.objectBytes) : "unavailable";
+                    std::string availableMemory = event.availableMemoryKnown ? std::to_string(event.availableMemoryBytes) : "unavailable";
+                    say("compiler job finished: id=" + std::to_string(event.index + 1) + "/" + std::to_string(event.total) +
+                        ", unit=" + event.sourceName + ", success=" + (event.success ? "yes" : "no") +
+                        ", elapsedSeconds=" + Seconds(event.elapsedSeconds) + ", objectBytes=" + objectBytes +
+                        ", availableProcessMemoryAtAdmission=" + availableMemory +
+                        ", activeWorkers=" + std::to_string(snapshot.active) + ", completed=" + std::to_string(snapshot.completed) +
+                        "/" + std::to_string(snapshot.total) + (accepted ? "" : ", activityEvent=invalid"));
+                }
+            },
+            [&](std::size_t next, std::span<const std::size_t> active) {
+                WaitWhilePaused(options.paused, cancelled, report);
+                std::optional<std::uint64_t> available;
+                try {
+                    if (options.availableProcessMemory) available = options.availableProcessMemory();
+                } catch (...) {
+                    available.reset();
+                }
+                const auto& candidate = loads[positions[next]];
+                bool exclusive = candidate.Exclusive();
+                auto pending = candidate.bytes;
+                for (const auto index : active) {
+                    const auto& running = loads[positions[index]];
+                    exclusive |= running.Exclusive();
+                    if (running.bytes > UINT64_MAX - pending) throw std::overflow_error("pending compiler storage overflow");
+                    pending += running.bytes;
+                }
+                auto limit = CompilerWorkerLimit(workerLimit, exclusive, warmed.load(), available);
+                if (active.size() < limit && sourceBytes >= LargeSourceBytes) {
+                    std::error_code error;
+                    const auto space = std::filesystem::space(root, error);
+                    if (!error && !CompilerStorageReady(rx::CheckedSizeToUint64(space.available, "compiler free space"), pending)) {
+                        if (active.empty()) throw std::runtime_error("insufficient compiler storage: free space for objects and cache, then resume");
+                        limit = 1;
+                    }
+                    if (active.empty() && available && *available < 512 * MiB)
+                        throw std::runtime_error("less than 512 MiB process headroom before compiler admission: close other applications and retry");
+                }
+                return RxToolchain::CompileAdmissionDecision{limit, available.value_or(0), available.has_value()};
             });
         CheckCancelled(cancelled);
         for (std::size_t index = 0; index < results.size(); ++index)
             if (!results[index].success)
                 throw std::runtime_error("compiling " + std::filesystem::path(all[positions[index]][all[positions[index]].size() - 3]).filename().string() +
                                          " failed:\n" + results[index].diagnostics);
-        if (!cache.empty()) {
-            std::set<std::string> used;
-            for (const auto& key : keys) if (!key.empty()) used.insert(key + ".o");
-            std::error_code ignored;
-            for (const auto& entry : std::filesystem::directory_iterator(cache, ignored))
-                if (!used.contains(entry.path().filename().string())) std::filesystem::remove(entry.path(), ignored);
+        for (const auto& object : outputs) {
+            if (!IsArm64MachObject(object))
+                throw std::runtime_error("compiler output is not a structurally valid arm64 MH_OBJECT: " + object.filename().string());
+            std::error_code error;
+            const auto fileBytes = std::filesystem::file_size(object, error);
+            if (error) throw std::runtime_error("cannot measure compiled object size " + object.filename().string() + ": " + error.message());
+            const auto bytes = rx::CheckedSizeToUint64(fileBytes, "compiled object size");
+            if (bytes > UINT64_MAX - result.objectBytes) throw std::overflow_error("total compiled object size exceeds 64-bit range");
+            result.objectBytes += bytes;
         }
+        say("native compilation complete: " + std::to_string(result.objectBytes) + " object bytes");
     });
 
     std::vector<std::filesystem::path> objectFiles;
     stage("link inputs", [&] {
         for (const auto& entry : std::filesystem::directory_iterator(objects)) objectFiles.push_back(entry.path());
         std::sort(objectFiles.begin(), objectFiles.end());
+        say("link input objects: " + std::to_string(objectFiles.size()) + " files, " + std::to_string(result.objectBytes) + " bytes");
         result.link = RxIpa::WriteLinkInputs(base, options.executableName, objectFiles, result.application, root / "link", {},
                                              RxIpa::DeviceSystemLookup());
         if (!result.link.missingSource.empty()) {
@@ -395,6 +726,11 @@ ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesyst
 
     result.gameLibrary = root / "Game.dylib";
     stage("link", [&] {
+        std::error_code error;
+        const auto space = std::filesystem::space(root, error);
+        if (result.generatedSourceBytes >= LargeSourceBytes && !error &&
+            !CompilerStorageReady(rx::CheckedSizeToUint64(space.available, "link free space"), result.objectBytes))
+            throw std::runtime_error("insufficient link storage: free space for native output and packaging, then resume");
         std::vector<std::filesystem::path> inputs;
         for (const auto& file : result.link.files) inputs.push_back(root / "link" / file);
         const auto metadata = root / "link" / "GameMeta.json";
@@ -408,11 +744,50 @@ ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesyst
         if (!linked.success) throw std::runtime_error("linking failed:\n" + linked.diagnostics);
     });
 
+    if (!options.recoveryDocuments.empty()) {
+        stage("preserve linked output", [&] {
+            if (options.recoveryIdentifier.empty()) throw std::runtime_error("linked output recovery identifier is missing");
+            std::error_code libraryError;
+            const auto libraryBytes = std::filesystem::file_size(result.gameLibrary, libraryError);
+            if (libraryError) throw std::runtime_error("cannot measure linked game library before recovery validation: " + libraryError.message());
+            const auto checkedLibraryBytes = rx::CheckedSizeToUint64(libraryBytes, "linked game library size");
+            say("linked output size before recovery validation: " + std::to_string(checkedLibraryBytes) + " bytes; recovery will inspect, hash and copy it in bounded chunks...");
+            auto recoveryLimits = RxIpa::GameArtifactStreamLimits();
+            recoveryLimits.cancelled = cancelled;
+            const auto saved = PersistLinkedGame(options.recoveryDocuments, options.recoveryIdentifier, result.gameLibrary, base,
+                options.executableName, result.titleId, result.title, baseFrameworks, recoveryLimits,
+                [&](std::string_view checkpoint) { say(std::string(checkpoint)); });
+            result.linkedRecovery = saved.library;
+            say("validated linked library retained for package-only retry: Documents/RecompileX-Linked/" +
+                options.recoveryIdentifier + "/Game.dylib, " +
+                std::to_string(saved.bytes) + " bytes, SHA-256 " + saved.sha256 + ", base IPA SHA-256 recorded in " +
+                saved.manifest.filename().string());
+        });
+    }
+
     stage("package", [&] {
         RxIpa::PackageOptions package;
         package.game = {result.titleId, result.title};
         package.playerUpdate = options.playerUpdate;
-        result.package = RxIpa::PackageGame(base, result.gameLibrary, outputIpa, options.executableName, package);
+        auto packageLimits = RxIpa::GameArtifactStreamLimits();
+        packageLimits.cancelled = cancelled;
+        auto lastPackageProgress = Clock::now() - std::chrono::seconds(1);
+        packageLimits.progress = [&](std::uint64_t done, std::uint64_t total) {
+            WaitWhilePaused(options.paused, cancelled, report);
+            const auto now = Clock::now();
+            if (done == total || now - lastPackageProgress >= std::chrono::seconds(1)) {
+                lastPackageProgress = now;
+                say("package progress: " + std::to_string(done) + "/" + std::to_string(total) + " bytes");
+            }
+        };
+        std::error_code libraryError;
+        const auto libraryBytes = std::filesystem::file_size(result.gameLibrary, libraryError);
+        if (libraryError) throw std::runtime_error("cannot measure linked game library before packaging: " + libraryError.message());
+        say("linked game library: " + std::to_string(libraryBytes) + " bytes; package member ceiling " +
+            std::to_string(packageLimits.entryBytes) + " bytes, expanded IPA ceiling " +
+            std::to_string(packageLimits.expandedBytes) + " bytes, ZIP32 archive ceiling " +
+            std::to_string(packageLimits.archiveBytes) + " bytes");
+        result.package = RxIpa::PackageGame(base, result.gameLibrary, outputIpa, options.executableName, package, packageLimits);
         if (result.package.libraryLayout) {
             std::string games;
             for (const auto& game : result.package.games) games += (games.empty() ? "" : ", ") + game;
@@ -420,7 +795,10 @@ ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesyst
         } else {
             say("player holds one game in Game.dylib");
         }
-        result.stored = RxIpa::WrapStored(outputIpa, "RecompileX-" + result.titleId + ".ipa", outputZip);
+        result.stored = RxIpa::WrapStored(outputIpa, "RecompileX-" + result.titleId + ".ipa", outputZip, packageLimits);
+        say("verified package sizes: Game.dylib " + std::to_string(result.package.library.bytes) +
+            " bytes, IPA " + std::to_string(result.package.ipaBytes) + " bytes, LiveContainer ZIP " +
+            std::to_string(result.stored.bytes) + " bytes");
         result.ipa = outputIpa;
         result.zip = outputZip;
     });

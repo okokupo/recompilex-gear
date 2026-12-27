@@ -18,6 +18,7 @@ namespace AgcDriver::Graphics {
 
 class Texture;
 class StorageTexture;
+struct ReportedImage;
 
 VkImageView DepthSurfaceView(const Context& context, const DepthTarget& target, bool depthWritten = true, bool stencilTested = false);
 VkImageView DepthSurfaceViewWithStencilWriteIntent(const Context& context, const DepthTarget& target, bool depthWritten, bool stencilTested, bool stencilWritten, std::optional<std::uint8_t> overwrittenStencil = std::nullopt);
@@ -56,7 +57,7 @@ std::uint64_t DirectDepthCopyCount();
 void SetDepthTransferPasses(bool enabled);
 std::uint64_t DepthTransferPassCount();
 std::uint64_t MultisampledDepthBytes_nid_no_patch(VkExtent2D extent, std::uint32_t bytesPerTexel, std::uint32_t samples);
-enum class DepthReadCause { Access, Reuse, Attachment, Write };
+enum class DepthReadCause { Access, Processor, Reuse, Attachment, Write };
 void RequireNoResidentDepthRead_nid_no_patch(std::uint64_t address, std::size_t bytes, std::optional<std::pair<std::uint64_t, std::size_t>> htileClear = std::nullopt, bool allowPublication = true, DepthReadCause cause = DepthReadCause::Access);
 void AppendHostWrittenDepthRanges(std::uint64_t address, std::size_t bytes, std::vector<std::pair<std::uint64_t, std::uint64_t>>& ranges);
 void AppendStaleDepthPlanes(std::uint64_t address, std::size_t bytes, std::vector<std::pair<std::uint64_t, std::uint64_t>>& ranges);
@@ -86,6 +87,9 @@ struct WrittenStorageExtent {
 void RetireCoveredDepthSurfaces(VkDevice device, std::span<const std::pair<std::uint64_t, std::uint64_t>> written, std::span<const WrittenStorageExtent> extents);
 bool DepthSurfaceAt(std::uint64_t address);
 bool Depth16SurfaceAt(std::uint64_t address);
+std::size_t DropReplacedDepthSurfaces(VkDevice device, std::span<const std::pair<std::uint64_t, std::uint64_t>> replaced);
+std::uint64_t ReleaseIdleDepthPlaneCopies(std::uint64_t idlePresents);
+void ReportDepthSurfaceMemory();
 bool DepthSurfaceOverlaps(VkDevice device, std::uint64_t address, std::uint64_t bytes);
 bool DepthSurfaceAt(const Context& context, std::span<const std::uint32_t> words, const GuestTextureResource& resource);
 std::uint64_t HtileDepthClearAddress(std::span<const std::uint32_t> code, std::span<const std::uint32_t> userData, const std::array<std::uint32_t, 3>& numThreads);
@@ -159,6 +163,12 @@ std::shared_ptr<Texture> DepthSurfaceTexture(const Context& context, std::span<c
 std::optional<VkExtent2D> ActiveDepthExtent(VkDevice device, std::uint64_t address);
 std::shared_ptr<Texture> DepthSurfaceFirstSample(const Context& context, std::span<const std::uint32_t> words, const GuestTextureResource& resource, VkComponentMapping components);
 std::size_t DepthPlaneCopyCount();
+struct DepthSampleOrder {
+    std::uint64_t imports = 0;
+    std::uint64_t stores = 0;
+    std::uint64_t waitedStores = 0;
+};
+DepthSampleOrder DepthSampleOrderCounts();
 VkDeviceSize DepthPlaneCopyBytes();
 VkFormat HostDepthFormat(const Context& context, VkFormat format);
 float HostDepthBiasConstant(const Context& context, VkFormat format, float constant);
@@ -226,6 +236,7 @@ struct DepthClearStatistics {
 };
 DepthClearStatistics DepthClearCounts();
 void SetDepthPlaneClearForTest(bool enabled);
+void ReportDepthSurfaces(const std::function<bool(const ReportedImage&)>& sink);
 
 }
 

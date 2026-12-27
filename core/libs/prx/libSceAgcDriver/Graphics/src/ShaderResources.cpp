@@ -18,6 +18,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/InlineList.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GuestBufferMemory.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/MemoryBudget.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Pipeline.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
@@ -370,6 +371,12 @@ void touchTexture(TextureCache& cache, std::list<CachedTexture>::iterator it) {
 
 constexpr std::uint64_t SpareSnapshotBytes = 256ull << 20;
 
+std::uint64_t spareSnapshotLimit() {
+    constexpr std::uint64_t ShortMemory = 2560ull << 20u;
+    const auto left = ProcessMemoryLeft();
+    return left && *left < ShortMemory ? 0 : SpareSnapshotBytes;
+}
+
 void expireSpareSnapshots(TextureCache& cache, std::uint64_t present) {
     while (!cache.spare.empty() && present - cache.spare.front().second > SpareSnapshotPresents) {
         cache.spareBytes -= cache.spare.front().first.size();
@@ -382,11 +389,12 @@ void parkSnapshot(TextureCache& cache, std::vector<std::byte>& bytes) {
     if (size == 0) return;
     const auto present = Recorder::Presents();
     expireSpareSnapshots(cache, present);
-    while (!cache.spare.empty() && cache.spareBytes + size > SpareSnapshotBytes) {
+    const auto limit = spareSnapshotLimit();
+    while (!cache.spare.empty() && cache.spareBytes + size > limit) {
         cache.spareBytes -= cache.spare.front().first.size();
         cache.spare.erase(cache.spare.begin());
     }
-    if (cache.spareBytes + size <= SpareSnapshotBytes) {
+    if (cache.spareBytes + size <= limit) {
         cache.spareBytes += size;
         cache.spare.emplace_back(std::move(bytes), present);
     }
@@ -594,6 +602,25 @@ TextureCounters& TextureCounts() {
 
 thread_local std::uint64_t sampledLookupKeyScans = 0;
 thread_local std::uint64_t sampledLookupKeyProofs = 0;
+
+struct SampledMemory {
+    AgcDriver::Mutex mutex;
+    std::unordered_map<std::uint64_t, std::pair<std::uint64_t, std::uint64_t>> surfaces;
+};
+
+SampledMemory& sampledMemory() {
+    static auto* memory = new SampledMemory;
+    return *memory;
+}
+
+void noteSampledMemory(std::uint64_t address, std::uint64_t bytes, std::uint64_t generation) {
+    constexpr std::size_t MostSurfaces = 32768;
+    auto& memory = sampledMemory();
+    std::lock_guard lock(memory.mutex);
+    if (memory.surfaces.size() >= MostSurfaces) memory.surfaces.clear();
+    auto& surface = memory.surfaces[address];
+    if (bytes >= surface.first || !GuestMemory::UnchangedSince(address, static_cast<std::size_t>(surface.first), surface.second)) surface = {bytes, generation};
+}
 
 bool TextureCountersReported() {
     static const bool reported = std::getenv("APS5_PROFILE_DRAW") != nullptr;
@@ -1430,6 +1457,7 @@ std::shared_ptr<Texture> lookupSampledTexture(const Context& context, std::span<
         entry.accounted = entry.texture->AllocationBytes();
         if (entry.bytes.size() > SnapshotCompareBytes && (entry.generation != 0 || entry.untracked[0] != 0)) parkSnapshot(cache, entry.bytes);
         counters.snapshots.fetch_add(1, std::memory_order_relaxed);
+        if (*keys == DccKeys::Uncompressed && !pending && !entry.slabs.has_value() && !entry.committed.has_value() && entry.generation != 0 && bytes == guestBytes) noteSampledMemory(address, guestBytes, entry.generation);
     }
     const auto budget = sampledBudget(context, cache);
     auto texture = entry.texture;
@@ -1561,6 +1589,7 @@ void reportHostResidency() {
 #endif
 
 std::shared_ptr<Texture> cachedTexture(const Context& context, std::span<const std::uint32_t> words, const GuestTextureResource& requested, VkComponentMapping components, std::uint64_t guestBytes, bool depthCompare, VkImageViewType multisampleViewType, bool layerRows) {
+    const StorageTexture::UseScope named("read as a texture");
 #ifdef _WIN32
     reportHostResidency();
 #endif
@@ -1896,13 +1925,35 @@ static std::optional<StorageTexture::OverwriteClaim> OverwriteClaimFor(std::span
     if (!RuntimeSwitches::Set(RuntimeSwitch::ProvenOverwrite)) return std::nullopt;
     const auto* dispatch = OverwriteDispatch();
     if (dispatch == nullptr || element >= binding.imageOverwrites.size() || !binding.imageOverwrites[element].proved) return std::nullopt;
-    if (firstLayer || resource.dimension != TextureDimension::k2D || resource.dccAddress != 0 || mip != resource.baseLevel || mip >= resource.mipCount) return std::nullopt;
+    if (firstLayer || resource.dimension != TextureDimension::k2D || mip != resource.baseLevel || mip >= resource.mipCount) return std::nullopt;
     const auto width = std::max(1u, resource.width >> mip);
     const auto height = std::max(1u, resource.height >> mip);
     if (!ShaderRecompiler::ImageOverwriteCovers(binding.imageOverwrites[element], *dispatch, width, height)) return std::nullopt;
     auto written = WrittenStorageBytes(resource, mip);
     if (written.bytes.empty() || OverwriteAliased(shaders, binding, element, written.bytes)) return std::nullopt;
     return StorageTexture::OverwriteClaim{resource.baseAddress, resource.width, resource.height, std::move(written.bytes)};
+}
+
+static std::string DescribeStorageUse(std::span<const CompiledShader> shaders, const ShaderRecompiler::DescriptorBinding& binding, std::uint32_t element, const GuestTextureResource& resource, std::uint32_t mip, bool firstLayer, bool written) {
+    if (!LookupOutcomes::Profiled()) return {};
+    const auto* dispatch = OverwriteDispatch();
+    const auto outcome = [&]() -> const char* {
+        if (!written) return "read by";
+        if (dispatch == nullptr) return "stored to by a draw or an indirect dispatch,";
+        if (element >= binding.imageOverwrites.size() || !binding.imageOverwrites[element].proved) return "stored to without a proof by";
+        if (firstLayer || resource.dimension != TextureDimension::k2D || mip != resource.baseLevel || mip >= resource.mipCount) return "stored to in a layer or level by";
+        if (!ShaderRecompiler::ImageOverwriteCovers(binding.imageOverwrites[element], *dispatch, std::max(1u, resource.width >> mip), std::max(1u, resource.height >> mip))) return "stored to in part by";
+        const auto stored = WrittenStorageBytes(resource, mip);
+        if (stored.bytes.empty() || OverwriteAliased(shaders, binding, element, stored.bytes)) return "replaced beside another use of its memory by";
+        return resource.dccAddress != 0 ? "replaced with DCC by" : "replaced by";
+    }();
+    char program[32];
+    std::snprintf(program, sizeof(program), " 0x%llx", static_cast<unsigned long long>(NamedDispatch()));
+    return outcome + std::string(program);
+}
+
+static const char* UseName(const std::string& use) {
+    return use.empty() ? nullptr : use.c_str();
 }
 
 static void claimStoredMultisampleMemory(const Context& context, const GuestTextureResource& resource, std::uint64_t guestBytes, std::uint32_t mip) {
@@ -1987,6 +2038,9 @@ std::shared_ptr<StorageTexture> cachedStorageTexture(const Context& context, std
         }
     }
     static const bool disabled = std::getenv("APS5_NO_TEXTURE_CACHE") != nullptr;
+    if (written) {
+        if (const auto* claim = StorageTexture::ClaimedOverwrite(); claim != nullptr && claim->baseAddress == viewed.baseAddress && claim->width == viewed.width && claim->height == viewed.height) DropReplacedDepthSurfaces(context.device, claim->bytes);
+    }
     if ((DepthPlanesStale() || written) && (written || !layers || disabled)) static_cast<void>(FlushDepthPlanes(viewed.baseAddress, static_cast<std::size_t>(viewedBytes), written ? DepthPlaneScope::Whole : DepthPlaneScope::Overlapped));
     if (written && DepthSurfaceOverlaps(context.device, viewed.baseAddress, viewedBytes)) {
         const auto storage = WrittenStorageBytes(viewed, mip);
@@ -2429,6 +2483,39 @@ std::uint64_t ReleaseTextureCaches(std::uint64_t bytes, bool newImage) {
     return freed;
 }
 
+std::vector<std::pair<std::uint64_t, std::uint64_t>> SampledSurfaceSpans() {
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> spans;
+    auto& memory = sampledMemory();
+    std::lock_guard lock(memory.mutex);
+    spans.reserve(memory.surfaces.size());
+    std::erase_if(memory.surfaces, [&](const auto& surface) {
+        const auto [bytes, generation] = surface.second;
+        if (!GuestMemory::UnchangedSince(surface.first, static_cast<std::size_t>(bytes), generation)) return true;
+        spans.emplace_back(surface.first, surface.first + bytes);
+        return false;
+    });
+    return spans;
+}
+
+std::uint64_t ReleaseIdleSampledTextures(std::uint64_t idlePresents) {
+    const auto present = Recorder::Presents();
+    if (present <= idlePresents || sampledCacheHeld != 0) return 0;
+    const auto releasedBefore = ImageMemoryReleasedBytes();
+    auto& cache = Textures();
+    std::lock_guard lock(cache.mutex);
+    const CacheHold held(sampledCacheHeld);
+    for (auto it = cache.entries.end(); it != cache.entries.begin();) {
+        --it;
+        if (it->present + idlePresents >= present) break;
+        if (it->texture.use_count() != 1 || (it->source != nullptr && it->source->Dirty())) continue;
+        const auto next = std::next(it);
+        eraseTexture(cache, it);
+        ++cache.counts.evicted;
+        it = next;
+    }
+    return ImageMemoryReleasedBytes() - releasedBefore;
+}
+
 std::uint64_t ReleaseIdleStorageImages(std::uint64_t idlePresents) {
     Require(GuestMemory::GpuMutex().HeldByThisThread(), "idle storage images are released under the GPU mutex");
     const auto present = Recorder::Presents();
@@ -2492,6 +2579,11 @@ bool StorageImagesCached(const Context& context, std::span<const StorageTexture*
 const ShaderRecompiler::ImageOverwriteDispatch*& OverwriteDispatch() {
     thread_local const ShaderRecompiler::ImageOverwriteDispatch* dispatch = nullptr;
     return dispatch;
+}
+
+std::uint64_t& NamedDispatch() {
+    thread_local std::uint64_t program = 0;
+    return program;
 }
 
 std::shared_ptr<StorageTexture> CachedStorageSurface(const Context& context, const GuestTextureResource& resource) {
@@ -3251,7 +3343,10 @@ void ShaderResources::buildPrepare(std::span<const CompiledShader> shaders, cons
         // For every build, locked ones included: their stage B then takes the fast path too, and the
         // collects cost the same wherever they run.
         if (precollectImages()) phase(BuildPhase::Precollect);
-        if (drawBuild && !usesBda && std::all_of(allocations.begin(), allocations.end(), [&](const Allocation& allocation) { return !allocation.guest || allocation.pushByte >= 0 || (allocation.dataAllocation >= 0 && allocation.dataByte < allocations[static_cast<std::size_t>(allocation.dataAllocation)].size); })) guestMemory.AllowAdjustedRegions();
+        const auto told = [&](const Allocation& allocation) { return !allocation.guest || allocation.pushByte >= 0 || (allocation.dataAllocation >= 0 && allocation.dataByte < allocations[static_cast<std::size_t>(allocation.dataAllocation)].size); };
+        if (drawBuild && !usesBda && std::all_of(allocations.begin(), allocations.end(), told)) guestMemory.AllowAdjustedRegions();
+        const auto alignment = std::max<VkDeviceSize>(context.limits.minStorageBufferOffsetAlignment, 4);
+        if (std::all_of(allocations.begin(), allocations.end(), [&](const Allocation& allocation) { return told(allocation) || allocation.address % alignment == 0; })) guestMemory.AllowLargeAdjustedRegions();
         requireGuestBuffers();
         guestMemory.UploadPrepare(usesBda);
         timing.uploadMs = phase(BuildPhase::Upload);
@@ -4784,7 +4879,10 @@ ShaderResources::OwnRefreshFallback ShaderResources::refreshOwnObjects(std::span
         if (i >= storageKeys.size() || !StorageImageServesKeys(*image, storageKeys[i])) return OwnRefreshFallback::Keys;
         countOwnRefresh(true);
         const bool written = i < storageWritten.size() && storageWritten[i];
-        const auto claim = written && i < storageMips.size() ? OverwriteClaimFor(shaders, binding, element, DecodeTextureResource(words), storageMips[i], i < storageFirstLayer.size() && storageFirstLayer[i]) : std::nullopt;
+        const bool firstLayer = i < storageFirstLayer.size() && storageFirstLayer[i];
+        const auto claim = written && i < storageMips.size() ? OverwriteClaimFor(shaders, binding, element, DecodeTextureResource(words), storageMips[i], firstLayer) : std::nullopt;
+        const auto use = i < storageMips.size() ? DescribeStorageUse(shaders, binding, element, DecodeTextureResource(words), storageMips[i], firstLayer, written) : std::string();
+        const StorageTexture::UseScope named(UseName(use));
         const StorageTexture::OverwriteScope overwrite(claim ? &*claim : nullptr);
         image->Refresh();
         return OwnRefreshFallback::Count;
@@ -4835,7 +4933,7 @@ ShaderResources::OwnRefreshFallback ShaderResources::refreshOwnObjects(std::span
 
 bool AnyPendingCpuWrites(const Context& context) {
     if (Recorder::InCompletion() || Recorder::Active() == nullptr) return false;
-    return (context.copiedWriters != nullptr && !context.copiedWriters->empty()) || !DrawCopiedWriters()->empty() || Recorder::PendingCompletionLabels() != 0;
+    return (context.copiedWriters != nullptr && !context.copiedWriters->Empty()) || !DrawCopiedWriters()->Empty() || Recorder::PendingCompletionLabels() != 0;
 }
 
 bool CompletePendingCpuWrites(const Context& context, std::uint64_t address, std::size_t bytes) {
@@ -4844,7 +4942,7 @@ bool CompletePendingCpuWrites(const Context& context, std::uint64_t address, std
     if (recorder == nullptr) return false;
     const auto drawWriters = DrawCopiedWriters();
     const bool labels = Recorder::PendingCompletionLabels() != 0;
-    if ((context.copiedWriters == nullptr || context.copiedWriters->empty()) && drawWriters->empty() && !labels) return false;
+    if ((context.copiedWriters == nullptr || context.copiedWriters->Empty()) && drawWriters->Empty() && !labels) return false;
     if (!recorder->PendingWriteOverlaps(address, bytes)) return false;
     const auto overlaps = [&](const auto& writers) {
         return std::any_of(writers.begin(), writers.end(), [&](const auto& writer) { return writer->CopiedWritesOverlap(address, bytes); });
@@ -5344,7 +5442,10 @@ bool ShaderResources::revalidateFull(std::span<const CompiledShader> shaders, Pr
                         if (SameAsPreviousStorageElement(binding, element) && StorageDedupeEnabled()) expected = storageTextures[storageIndex - 1];
                         else {
                             const auto decoded = DecodeTextureResource(words);
-                            const auto claim = storageWritten[storageIndex] ? OverwriteClaimFor(shaders, binding, element, decoded, storageMips[storageIndex], storageIndex < storageFirstLayer.size() && storageFirstLayer[storageIndex]) : std::nullopt;
+                            const bool firstLayer = storageIndex < storageFirstLayer.size() && storageFirstLayer[storageIndex];
+                            const auto claim = storageWritten[storageIndex] ? OverwriteClaimFor(shaders, binding, element, decoded, storageMips[storageIndex], firstLayer) : std::nullopt;
+                            const auto use = DescribeStorageUse(shaders, binding, element, decoded, storageMips[storageIndex], firstLayer, storageWritten[storageIndex]);
+                            const StorageTexture::UseScope named(UseName(use));
                             const StorageTexture::OverwriteScope overwrite(claim ? &*claim : nullptr);
                             expected = cachedStorageTexture(context, words, decoded, storageMips[storageIndex], 0, storageWritten[storageIndex]);
                         }
@@ -7021,6 +7122,8 @@ void ShaderResources::resolveImageBinding(const ShaderRecompiler::DescriptorBind
         if (sameAsPrevious && StorageDedupeEnabled()) storageTextures.push_back(storageTextures.back());
         else {
             const auto claim = deferredCompute.program != nullptr && written ? OverwriteClaimFor(std::span<const CompiledShader>(&deferredCompute, 1), binding, element, resource, mip, firstLayer) : std::nullopt;
+            const auto use = DescribeStorageUse(std::span<const CompiledShader>(&deferredCompute, deferredCompute.program != nullptr ? 1u : 0u), binding, element, resource, mip, firstLayer, written);
+            const StorageTexture::UseScope named(UseName(use));
             const StorageTexture::OverwriteScope overwrite(claim ? &*claim : nullptr);
             storageTextures.push_back(cachedStorageTexture(context, words, resource, mip, guestBytes, written));
         }
@@ -8849,7 +8952,8 @@ void ShaderResources::MarkGpuWrites(Recorder& recorder, const DrawBindings* draw
     if (bda) bda->RecordStorePageGather(recorder);
     // Only the written elements' ranges (AddWritable): a read-only element is neither noted here
     // nor marked as a direct write, so CPU reads of its memory never wait for this work.
-    recorder.NotePendingWrites(guestMemory.Writes());
+    if (guestMemory.MarksEveryWrite()) recorder.NoteStampedWrites(guestMemory.Writes());
+    else recorder.NotePendingWrites(guestMemory.Writes());
     std::vector<std::pair<std::uint64_t, std::uint64_t>> reachable;
     if (usesBda && !bdaReadOnly) {
         guestMemory.AddressStores(reachable);

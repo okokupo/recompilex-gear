@@ -56,7 +56,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
 endif()
 
 if(NOT CMAKE_CROSSCOMPILING)
-    add_executable(rx src/main.cpp src/ElfImage.cpp src/Translator.cpp src/GuestImage.cpp)
+    add_executable(rx src/main.cpp src/ElfImage.cpp src/Translator.cpp src/GuestImage.cpp src/MemoryPlan.cpp)
     target_compile_features(rx PRIVATE cxx_std_20)
     target_link_libraries(rx PRIVATE Zydis)
     add_executable(rx_image src/image_main.cpp src/GuestImage.cpp)
@@ -68,7 +68,7 @@ if(rxStandalone)
 endif()
 
 function(rx_differential_test name source)
-    cmake_parse_arguments(PARSE_ARGV 2 test "IMAGE" "HOST;PARTS" "OPTIONS;CASES")
+    cmake_parse_arguments(PARSE_ARGV 2 test "IMAGE;ENTRIES" "HOST;PARTS" "OPTIONS;CASES")
     add_library(rx_${name}_functions SHARED tests/${source})
     target_compile_options(rx_${name}_functions PRIVATE -fno-inline -fno-semantic-interposition -fno-tree-loop-distribute-patterns -fno-builtin
         -fno-stack-protector -fcf-protection=none -fno-omit-frame-pointer ${test_OPTIONS})
@@ -82,6 +82,9 @@ function(rx_differential_test name source)
             string(REPEAT "0" ${padding} zeros)
             list(APPEND generated ${directory}/Part${zeros}${index}.cpp)
         endforeach()
+        if(test_ENTRIES)
+            list(APPEND generated ${directory}/Entries0000.cpp)
+        endif()
         add_custom_command(
             OUTPUT ${generated} ${directory}/Module.hpp
             COMMAND rx $<TARGET_FILE:rx_${name}_functions> --output-dir ${directory} --parts ${test_PARTS} --report
@@ -105,13 +108,13 @@ function(rx_differential_test name source)
     if(test_IMAGE)
         set(image ${CMAKE_CURRENT_BINARY_DIR}/Image_${name})
         add_custom_command(
-            OUTPUT ${image}/Image.s ${image}/Image.cpp ${image}/Image.bin
+            OUTPUT ${image}/Image.s ${image}/Image.cpp
             COMMAND rx_image $<TARGET_FILE:rx_${name}_functions> -o ${image}
             DEPENDS rx_image rx_${name}_functions
             COMMENT "Writing the guest image of the x86-64 ${name} test functions"
             VERBATIM)
         target_sources(rx_${name}_differential PRIVATE ${image}/Image.s ${image}/Image.cpp)
-        set_source_files_properties(${image}/Image.s PROPERTIES COMPILE_OPTIONS "-I${image}" OBJECT_DEPENDS ${image}/Image.bin)
+        set_source_files_properties(${image}/Image.s PROPERTIES COMPILE_OPTIONS "-I${image}")
     endif()
     target_link_libraries(rx_${name}_differential PRIVATE rx_runtime Threads::Threads ${CMAKE_DL_LIBS})
     set(generatedOptions -O2 -w -mcx16)
@@ -128,6 +131,54 @@ function(rx_differential_test name source)
 endfunction()
 
 if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    find_package(Threads REQUIRED)
+    add_executable(rx_checked_size_test tests/CheckedSize.cpp)
+    target_compile_features(rx_checked_size_test PRIVATE cxx_std_20)
+    add_test(NAME rx_checked_size COMMAND rx_checked_size_test)
+    add_executable(rx_translation_partition_test tests/TranslationPartitionTests.cpp)
+    target_include_directories(rx_translation_partition_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_features(rx_translation_partition_test PRIVATE cxx_std_20)
+    add_test(NAME rx_translation_partition COMMAND rx_translation_partition_test)
+    add_executable(rx_compilation_policy_test "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/ios/convert/tests/CompilationPolicyTests.cpp")
+    target_link_libraries(rx_compilation_policy_test PRIVATE Threads::Threads)
+    target_compile_features(rx_compilation_policy_test PRIVATE cxx_std_20)
+    add_test(NAME rx_compilation_policy COMMAND rx_compilation_policy_test)
+    add_executable(rx_native_object_test "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/ios/convert/tests/NativeObjectTests.cpp")
+    target_compile_features(rx_native_object_test PRIVATE cxx_std_20)
+    add_test(NAME rx_native_object COMMAND rx_native_object_test "${CMAKE_CURRENT_BINARY_DIR}/native-object-fixtures")
+    add_executable(rx_compilation_cache_test "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/ios/convert/tests/CompilationCacheTests.cpp")
+    target_compile_features(rx_compilation_cache_test PRIVATE cxx_std_20)
+    add_test(NAME rx_compilation_cache COMMAND rx_compilation_cache_test "${CMAKE_CURRENT_BINARY_DIR}/compilation-cache-fixtures")
+    add_executable(rx_task_memory_metrics_test player/tests/TaskMemoryMetrics.cpp)
+    target_compile_features(rx_task_memory_metrics_test PRIVATE cxx_std_20)
+    add_test(NAME rx_task_memory_metrics COMMAND rx_task_memory_metrics_test)
+    add_executable(rx_thread_use_test player/tests/ThreadUse.cpp)
+    target_compile_features(rx_thread_use_test PRIVATE cxx_std_20)
+    add_test(NAME rx_thread_use COMMAND rx_thread_use_test)
+    if(UNIX)
+        add_executable(rx_unknown_target_diagnostic_test tests/UnknownTargetDiagnostic.cpp)
+        target_link_libraries(rx_unknown_target_diagnostic_test PRIVATE rx_runtime)
+        target_compile_features(rx_unknown_target_diagnostic_test PRIVATE cxx_std_20)
+        set_target_properties(rx_unknown_target_diagnostic_test PROPERTIES ENABLE_EXPORTS ON)
+        add_test(NAME rx_unknown_target_diagnostic COMMAND Python3::Interpreter
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/UnknownTargetDiagnostic.py" $<TARGET_FILE:rx_unknown_target_diagnostic_test>)
+    endif()
+    add_executable(rx_guest_image_imports_test tests/GuestImageImports.cpp src/GuestImage.cpp)
+    target_include_directories(rx_guest_image_imports_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_features(rx_guest_image_imports_test PRIVATE cxx_std_20)
+    add_executable(rx_guest_image_host tests/GuestImageHost.cpp src/GuestImage.cpp)
+    target_include_directories(rx_guest_image_host PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_features(rx_guest_image_host PRIVATE cxx_std_20)
+    add_executable(rx_interior_emitter_test tests/InteriorEmitter.cpp src/ElfImage.cpp src/Translator.cpp)
+    target_compile_features(rx_interior_emitter_test PRIVATE cxx_std_20)
+    target_include_directories(rx_interior_emitter_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(rx_interior_emitter_test PRIVATE Zydis)
+    add_test(NAME rx_translation_streaming COMMAND Python3::Interpreter
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/TranslationStreaming.py" $<TARGET_FILE:rx>
+        --guest-image-test $<TARGET_FILE:rx_guest_image_imports_test> --emitter-test $<TARGET_FILE:rx_interior_emitter_test>)
+    add_test(NAME rx_guest_image_streaming COMMAND Python3::Interpreter
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/GuestImageStreaming.py" $<TARGET_FILE:rx_guest_image_host>)
     add_executable(rx_display_mode_test tests/DisplayMode.cpp)
     target_compile_features(rx_display_mode_test PRIVATE cxx_std_20)
     add_test(NAME rx_display_mode COMMAND rx_display_mode_test)
@@ -240,6 +291,14 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR MATCHES
         OPTIONS -O2 -fno-tree-vectorize
         CASES rx_arithmetic rx_mixed_widths rx_loop_sum rx_gcd rx_signed_division rx_wide_multiply rx_shifts rx_switch rx_fibonacci rx_calls
             rx_compare rx_bits rx_array_sum:bytes rx_records:bytes rx_string_length:bytes rx_linked_list:pointers rx_struct_copy:bytes rx_carry_chain rx_double_shift rx_strings:bytes rx_struct_copies:bytes rx_cpu_state rx_byte_swaps rx_two_switches)
+    add_library(rx_address_limit_functions SHARED tests/AddressLimit.c)
+    target_compile_options(rx_address_limit_functions PRIVATE -O2 -fcf-protection=none)
+    add_test(NAME rx_address_limit COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tests/AddressLimit.py"
+        $<TARGET_FILE:rx> $<TARGET_FILE:rx_address_limit_functions>)
+    add_library(rx_memory_plan_functions SHARED tests/MemoryPlan.c)
+    target_compile_options(rx_memory_plan_functions PRIVATE -O2 -fcf-protection=none)
+    add_test(NAME rx_memory_plan COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tests/MemoryPlan.py"
+        $<TARGET_FILE:rx> $<TARGET_FILE:rx_memory_plan_functions> "${rxRoot}/tools/ios/convert/memory-plans")
     enable_language(ASM)
     rx_differential_test(integer_split Functions.c
         PARTS 3
@@ -259,7 +318,13 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR MATCHES
             rx_avx_shuffles:bytes rx_avx_integer_ops:bytes rx_avx_float_ops:floats rx_avx_masked:bytes rx_avx_halves:floats rx_avx_bmi rx_avx_bmi_flags)
     rx_differential_test(atomic Atomics.c
         OPTIONS -O2 -mcx16 -msse2
-        CASES rx_atomic_fetch:bytes rx_atomic_exchange:bytes rx_atomic_bits:bytes rx_atomic_asm:bytes rx_atomic_threads:threads)
+        CASES rx_atomic_fetch:bytes rx_atomic_exchange:bytes rx_atomic_bits:bytes rx_atomic_asm:bytes rx_bit_strings:bytes rx_atomic_threads:threads)
+    rx_differential_test(crypto Crypto.c
+        OPTIONS -O2 -maes -mpclmul
+        CASES --require=aes,pclmul,sse4.2,adx rx_aes:bytes rx_carryless:bytes rx_checksum:bytes rx_carry_chains:bytes)
+    rx_differential_test(crypto_vex Crypto.c
+        OPTIONS -O2 -mavx -maes -mpclmul
+        CASES --require=avx,aes,pclmul,sse4.2,adx rx_aes:bytes rx_carryless:bytes)
     rx_differential_test(bridge Bridges.c
         HOST BridgeHost.cpp
         OPTIONS -O2
@@ -279,6 +344,14 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR MATCHES
     rx_differential_test(sha_aes ShaAes.c
         OPTIONS -O2 -msha -maes -mavx2 -msse4.1
         CASES --require=sha,aes,avx2,sse4.2 rx_sha1_blocks:bytes=rx_sha1_scalar rx_sha1_ops:bytes rx_aes:bytes)
+    rx_differential_test(entries Entries.c
+        OPTIONS -O2
+        CASES rx_entries rx_entries_loop)
+    rx_differential_test(entries_split Entries.c
+        ENTRIES
+        PARTS 2
+        OPTIONS -O2
+        CASES rx_entries rx_entries_loop)
     rx_differential_test(jump Jumps.c
         OPTIONS -O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
         CASES rx_jump_basic rx_jump_zero rx_jump_saved rx_jump_signal)

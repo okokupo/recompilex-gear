@@ -3,7 +3,9 @@
 
 #include "prx/libSceAgcDriver/Graphics/include/BarrierBatch.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/GpuPace.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PassHazards.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/WorkingSetRoom.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Mutex.hpp"
 #include "prx/libSceAgcDriver/Execution/include/SubmissionSnapshots.hpp"
 #include <unordered_map>
@@ -254,7 +256,18 @@ public:
     std::size_t OpenKeptBytes() const { return open != nullptr ? open->keptBytes : 0; }
     void FlushDeferredReleases();
     static constexpr std::size_t KeptBytesBudget = std::size_t{512} << 20u;
+    static constexpr std::size_t KeptBytesFloor = std::size_t{32} << 20u;
+    static std::size_t KeptBytesLimit();
+    static std::size_t InFlightKeptBytesLimit();
     void BoundKeptBytes();
+    const WorkingSetRoom::Counts& WorkingSetCounts() const { return room.Totals(); }
+    void NoteDispatch(const GpuWork& work);
+    void SeparateSlowDispatch(const GpuWork& work);
+    std::uint32_t DispatchParts(const GpuWork& work) const;
+    void NoteDraw(const GpuDraw& draw);
+    bool PacesGpu() const { return pace != nullptr; }
+    static void NoteEndedLoop(std::uint64_t code);
+    static void ReportProgramCode(std::uint64_t program);
     std::size_t InFlightKeptBytes() const { return inFlightKeptBytes; }
     enum class SnapshotUse : std::uint8_t { Storage, Vertex, Index16, Index32, Index16Restart, Index32Restart, PaddedVertex };
     static constexpr std::size_t DrawSnapshotBudget = std::size_t{1024} << 20u;
@@ -307,6 +320,7 @@ public:
     // Notes several [begin, end) ranges and publishes the snapshot once (a dispatch writes many buffers).
     void NotePendingWrites(std::span<const std::pair<std::uint64_t, std::uint64_t>> ranges);
     void NoteStampedWrites(std::span<const std::pair<std::uint64_t, std::uint64_t>> ranges);
+    void StampWritesSince(std::uint64_t note);
     static constexpr std::int16_t ReachValue = -2;
     void NotePendingReach(std::span<const std::pair<std::uint64_t, std::uint64_t>> ranges);
     struct WriteSource {
@@ -334,6 +348,7 @@ public:
     std::uint64_t LastWriteNote(std::uint64_t address, std::size_t bytes) const;
     std::uint64_t WriteNoteCount() const { return writeNoteCount; }
     std::vector<std::uint64_t> StampedNotesSince(std::uint64_t note) const;
+    bool PendingWritesStamped(std::uint64_t address, std::size_t bytes) const;
     std::uint64_t NewestWriteNote(std::uint64_t address, std::size_t bytes) const;
     std::uint64_t NewestStoreNote(std::uint64_t address, std::size_t bytes) const;
     struct PendingWrite {
@@ -827,6 +842,8 @@ public:
     static void AddGpuTiming(CommandClass which, double nanoseconds, std::uint64_t bytes);
     // Presentations, so the [gputime] class totals can be given per present.
     static void CountPresent();
+    static std::vector<std::uint32_t> GuestCode(std::uint64_t program);
+    static bool ReadGuestWords(std::uint64_t address, std::span<std::uint32_t> words);
     // Presentations so far (never reset): a frame clock for policies that count per frame, such as
     // StorageTexture's write-back hysteresis.
     static std::uint64_t Presents();
@@ -889,6 +906,10 @@ private:
         std::vector<std::shared_ptr<void>> kept;
         std::size_t keptBytes = 0;
         std::unordered_set<const void*> keptOwners;
+        std::vector<GpuWork> work;
+        std::uint32_t draws = 0;
+        bool endsAlone = false;
+        std::vector<GpuDraw> drawn;
         std::array<std::shared_ptr<DeviceBuffer>, static_cast<std::size_t>(UploadScratch::Count)> uploadScratch;
         std::vector<std::function<void()>> completions;
         std::vector<Validation> validations;
@@ -1222,6 +1243,7 @@ private:
     std::uint64_t submitHoldValue = 0;
     std::uint64_t heldSerial = 0;
     struct ProgressWatcher;
+    std::shared_ptr<GpuPace> pace;
     std::unique_ptr<ProgressWatcher> progressWatcher;
     // Identity for a thread that released the mutex around a wait (syncThroughUnlocked): the
     // recorder may have been torn down meanwhile, so it is looked up by this id, not by pointer.
@@ -1266,6 +1288,10 @@ private:
     mutable std::shared_ptr<const WriteRanges> published;
     std::uint64_t submissions = 0;
     std::size_t inFlightKeptBytes = 0;
+    WorkingSetRoom room;
+    void keepWorkingSetRoom();
+    void finishInFlight(const std::function<bool()>& more, std::uint64_t& waited);
+    void reportLost();
     std::uint64_t writeNoteCount = 0;
     std::shared_ptr<Buffer> drawUpload;
     VkDeviceSize drawUploadUsed = 0;

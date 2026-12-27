@@ -108,6 +108,30 @@ struct AllocParamRtti {
     RttiNotify notify;
 };
 
+template <typename TFunction>
+TFunction HostFunction(const void* entry) {
+#if defined(APS5_RX_GUEST)
+    return rx::GuestCallable<TFunction>(reinterpret_cast<std::uint64_t>(entry));
+#else
+    return reinterpret_cast<TFunction>(const_cast<void*>(entry));
+#endif
+}
+
+using MemoryAllocate = void* (APS5_VABI*)(void*, std::size_t, void*);
+using MemoryFree = void (APS5_VABI*)(void*, void*, void*);
+using MemoryNotify = void (APS5_VABI*)(void*, int, std::size_t, void*);
+
+template <typename TFunction>
+TFunction AllocatorFunction(const void* allocator, std::size_t slot) {
+    return HostFunction<TFunction>((*static_cast<void* const* const*>(allocator))[slot]);
+}
+
+AllocParamRtti HostCallbacks(const AllocParamRtti& guest) {
+    return {HostFunction<RttiAllocate>(reinterpret_cast<const void*>(guest.allocate)),
+            HostFunction<RttiFree>(reinterpret_cast<const void*>(guest.free)),
+            HostFunction<RttiNotify>(reinterpret_cast<const void*>(guest.notify))};
+}
+
 struct AllocationContext {
     void* allocator = nullptr;
     void* userData = nullptr;
@@ -225,15 +249,14 @@ template<typename T> T GuestFunction(T function) { return function; }
 #endif
 
 void* Allocate(const AllocationContext& context, std::size_t size) {
-    auto* const* table = *static_cast<void* const* const*>(context.allocator);
-    const auto allocate = GuestFunction(reinterpret_cast<void* (APS5_VABI*)(void*, std::size_t, void*)>(table[2]));
+    const auto allocate = AllocatorFunction<MemoryAllocate>(context.allocator, 2);
     void* memory;
     {
         AllocatorCallbackScope scope;
         memory = allocate(context.allocator, size, context.userData);
     }
     if (!memory) {
-        const auto notify = GuestFunction(reinterpret_cast<void (APS5_VABI*)(void*, int, std::size_t, void*)>(table[4]));
+        const auto notify = AllocatorFunction<MemoryNotify>(context.allocator, 4);
         {
             AllocatorCallbackScope scope;
             notify(context.allocator, JsonErrorOutOfMemory, size, context.userData);
@@ -246,8 +269,7 @@ void* Allocate(const AllocationContext& context, std::size_t size) {
 }
 
 void Release(const AllocationContext& context, void* memory) {
-    auto* const* table = *static_cast<void* const* const*>(context.allocator);
-    const auto free = GuestFunction(reinterpret_cast<void (APS5_VABI*)(void*, void*, void*)>(table[3]));
+    const auto free = AllocatorFunction<MemoryFree>(context.allocator, 3);
     AllocatorCallbackScope scope;
     free(context.allocator, memory, context.userData);
 }
@@ -288,15 +310,15 @@ void APS5_VABI RttiDestroy(void*) {}
 void APS5_VABI RttiDelete(void* self) { ::operator delete(self); }
 
 void* APS5_VABI RttiAllocateMemory(void*, std::size_t size, void* context) {
-    return GuestFunction(RttiCallbacks().allocate)(size, context);
+    return RttiCallbacks().allocate(size, context);
 }
 
 void APS5_VABI RttiFreeMemory(void*, void* memory, void* context) {
-    GuestFunction(RttiCallbacks().free)(memory, context);
+    RttiCallbacks().free(memory, context);
 }
 
 void APS5_VABI RttiNotifyError(void*, int error, std::size_t size, void* context) {
-    const auto callback = GuestFunction(RttiCallbacks().notify);
+    const auto callback = RttiCallbacks().notify;
     if (callback) callback(error, size, context);
     else if (error == JsonErrorOutOfMemory)
         std::printf("[libSceJson] Allocation Fail. size = %zu\n", size);
@@ -1626,8 +1648,7 @@ int InitializeResources(void* self, const void* parameter, std::int32_t format, 
     auto& state = State();
     AllocationContext context;
     std::memcpy(&context, parameter, offsetof(AllocationContext, fileBufferSize));
-    auto* const* table = *static_cast<void* const* const*>(context.allocator);
-    const auto allocate = GuestFunction(reinterpret_cast<void* (APS5_VABI*)(void*, std::size_t, void*)>(table[2]));
+    const auto allocate = AllocatorFunction<MemoryAllocate>(context.allocator, 2);
     auto* allocation = static_cast<AllocationContext*>(allocate(context.allocator, sizeof(AllocationContext), context.userData));
     if (!allocation) return JsonErrorOutOfMemory;
     std::memcpy(&context.fileBufferSize, static_cast<const std::byte*>(parameter) + offsetof(AllocationContext, fileBufferSize), sizeof(context.fileBufferSize));
@@ -3851,7 +3872,7 @@ void APS5_VABI _ZN3sce4Json17InitParameterRttiC1EPNS0_14AllocParamRttiEPvm(InitP
     if (state.allocation) return;
     const auto callbacks = LoadGuest<AllocParamRtti>(allocParam, __func__);
     if (!callbacks.allocate || !callbacks.free) return;
-    state.rtti = callbacks;
+    state.rtti = HostCallbacks(callbacks);
     StoreGuest(self, InitParameterRtti{&rttiAllocator, userData, fileBufferSize}, __func__);
 }
 
@@ -3883,7 +3904,7 @@ void APS5_VABI _ZN3sce4Json18InitParameterRtti216setAllocatorRttiEPNS0_14AllocPa
     const auto callbacks = LoadGuest<AllocParamRtti>(allocParam, __func__);
     if (!callbacks.allocate || !callbacks.free) return;
     auto parameter = LoadGuest<InitParameter2>(self, __func__);
-    state.rtti = callbacks;
+    state.rtti = HostCallbacks(callbacks);
     parameter.allocator = &rttiAllocator;
     parameter.userData = userData;
     StoreGuest(self, parameter, __func__);

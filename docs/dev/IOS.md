@@ -6,39 +6,205 @@ RecompileX is a fork of AnyPS5 that aims to run PS5 games natively on an iPhone.
 2. **A static recompiler** that turns the game's x86-64 code into ARM64 when it is converted, and small bridges where recompiled code calls a library, since the two follow different calling conventions (System V x86-64 and AAPCS64). How it works and where it stands: [RECOMPILER](RECOMPILER.md).
 3. **An iOS app** that holds the recompiled game and the libraries, with the game's data imported on the device.
 
-## P0: native PS5 PKG ingestion, leading to offline on-device conversion
+## Current PRAGMATA status — starts, then ends without a message
 
-Phase E package handling is the current P0. Phases A–D and physical Dreaming
-Sarah gameplay remain completed milestones; the acceptance target is still a
-fresh native ARM64 conversion from the original local game files on iPhone.
-On-screen touch controls are deferred in favor of package handling and
-PRAGMATA compatibility.
+PRAGMATA (PPSA02530) converts on a foldable iPhone Duo with an A20 Pro processor,
+iOS 27.3 and LiveContainer, and its startup code runs. Two stops are fixed and
+confirmed on the phone: a missing function at `0x400010`, and a memory pool above
+the end of the iPhone's address space; see
+[the recompiler notes](RECOMPILER.md#address-limit-on-iphone). The game now ends
+without a message soon after it opens `/app0/natives/PS5/runtime.args`. Graphics,
+audio, controller input, gameplay and save/load are not yet confirmed.
 
-The current Dreaming Sarah gameplay milestone used a desktop-generated
-`Game.dylib`; it is not the on-device conversion acceptance test. The required
-test starts with original game files selected locally on iPhone and completes
-native x86-64 translation, ARM64 compilation, Mach-O linking, branded unsigned
-IPA export and LiveContainer signing/import with networking disabled.
+### Next physical run
 
-`tools/ios/convert_game.py` remains the Linux/reference orchestration. It
-launches SELF unwrapping, CMake-built C++ `relinker`, `rx` and `rx_image`,
-`clang++-18` for generated C++, `clang-18` for assembly, `llvm-readelf`,
-`llvm-nm`, `llvm-objdump`, `ld64.lld-18` and external `zip`. The native iOS
-route now uses `tools/ios/convert/Convert.*`, the in-process C++ relinker,
-translator and Clang/LLD APIs, plus native IPA/ZIP code. Phases A–D were
-physically exercised on iPhone for the challenge, packaging, compiler/linker
-and local game-folder conversion paths. Phase E is the current remaining
-input boundary: original PS5 package payload extraction is not implemented.
-The generated C++ needs no system headers (see Phase C below).
+Use the converted library that is already installed; no build or conversion is
+needed. Replace the stop report tweak with the current one, switch it on, sign it
+and start PRAGMATA once; see
+[Finding out why a game stopped](#finding-out-why-a-game-stopped).
 
-Phases A–D have since implemented and physically exercised the native
-challenge, packaging, in-process compiler/linker and game-folder conversion
-paths. Phase E now addresses the remaining original-PKG input boundary. The
-C++ translator remains the reference backend; validated generic
-player/runtime/PRX assets may be imported locally, while precompiled Dreaming
-Sarah code is excluded from the final acceptance test. Keep the compiler out
-of exported game IPAs. No JIT, interpreter, emulator, remote compile or
-conversion-time network dependency is allowed.
+The log separately contains 16 duplicate SDL Objective-C class warnings
+from `libSceAgcDriver.prx` and `libSceAudioOut.prx`, which both link
+`SDL2-static`. Dreaming Sarah prints the same warnings and plays, and the
+transfer does not involve SDL. Preview 4 release preparation and website
+deployment stay suspended while PRAGMATA startup is P0.
+
+The physical converter source revision was `405ab8039d5a3dbb6d85fa46dbbe037a1bb1ec39`.
+The report states that no game files were uploaded and no remote computer
+performed conversion. This PRAGMATA conversion was local to the phone but was
+not explicitly tested in Airplane Mode. The generated-source count from the
+latest attempt was not available for cross-check here and is omitted from the
+release claim. Existing development records and the user's current report
+corroborate 328,655 discovered functions and 32,036,061 translated
+instructions.
+
+### Separate compilation, recovery and packaging reports
+
+The first complete PRAGMATA compilation on revision
+`799a2775790c162f12b1b87c0709e74cf144f603` completed 839 jobs over 84,258.5
+seconds (about 23 h 24 min), produced 1,298,573,720 bytes of object data and
+linked in 1.2 seconds. Its packaging then failed on that build's earlier
+library-size restriction. That first run is not the later cache-recovery run.
+
+A subsequent recovery report recorded 838 verified cached objects, one
+expected assembly miss and zero uncached C++ source bytes. It reported 51.8 s
+for translation, 21.1 s for the recovery compilation stage and 1.2 s for
+linking. An intermediate attempt force-closed during linked-output
+preservation. The focused correction in revision `405ab803` resolved the
+observed preservation failure on a subsequent physical run; its exact
+pre-fix cause remains unconfirmed.
+
+The user reports the completed output as a 1,189,381,848-byte `Game.dylib`, a
+443,485,195-byte IPA and a 443,485,341-byte LiveContainer ZIP, with successful
+packaging taking 32.9 s. The final journal reported `state=completed` and
+`detail=CONVERSION COMPLETE`. These figures come from more than one attempt
+and must not be combined into a single benchmark. The files and report are not
+mounted here, so their artifact hashes and exact build provenance cannot be
+independently checked in this workspace.
+
+### Packaging limits and safe recovery
+
+The current application packaging profile permits at most 3 GiB per expanded
+IPA member and 3 GiB of aggregate expanded content. ZIP32 records separately
+cap an archive/member at 4,294,967,294 bytes; ZIP64 is rejected and the
+`0xffffffff` value is reserved. These bounds are not promises about the
+maximum size iOS or LiveContainer can load. The base remains an unsigned,
+unprovisioned RxPlayer IPA. Game libraries must pass ARM64 iPhoneOS Mach-O,
+install-name, export, dependency and deployment checks. An ad-hoc library
+signature is allowed because LiveContainer re-signs it.
+
+After linking, the app retains a validated copy under
+`Documents/RecompileX-Linked/<attempt>/Game.dylib` with a manifest. If a
+package step fails, **4. Package Game** retries using that retained file and
+the same base IPA, without recompiling. The physical December 23 package
+completed successfully; a separate package-only retry has not yet been
+physically tested.
+
+**Pause Conversion** is cooperative: it stops admission of new compiler jobs
+and waits for active work to finish. **Resume Conversion** can validate cache
+objects after app closure, reboot or compatible updates. Translation and an
+unfinished compiler job may need to repeat. Physical pause/reboot recovery
+remains pending.
+
+The exact Preview 4 RxProbe IPA, manifest, build log, checksums and embedded
+player update are not available in this workspace. Do not infer Xcode, SDK or
+minimum deployment version for the public release from the source revision
+alone. The only available empty-player candidate is the existing December 19
+public RxPlayer artifact, which was not rebuilt for Preview 4 and has not been
+independently compared here with the tested app's embedded `PlayerUpdate.zip`.
+The release draft records that limitation.
+
+### Local Mac mini preflight for large translation
+
+Run these commands from a clean repository checkout on the user's Mac mini.
+They use Xcode's host Clang explicitly, build only host recompiler tests, run a
+large-file test plus separate dense-code cases, then run the complete RxProbe
+host and strict-warning preflight. All fixtures contain deterministic synthetic
+data only. The 220 MiB-file case has 1 MiB of executable bytes and is a
+large-file mapping test, not a dense-code workload. Dense 1/4/16/32/64/128/220
+MiB executable segments produce much more C++ than input code; run them
+separately and check free disk first. The 220 MiB dense case emitted about
+2.8 GB of source on this workspace. On macOS the helper samples child RSS with `ps`;
+`/usr/bin/time -l` provides the process maximum-resident-set summary.
+
+```bash
+cd "$HOME/RecompileX"
+test -z "$(git status --porcelain --untracked-files=all)"
+git submodule update --init --recursive --depth 1 3rdparty/zydis
+export CC="$(xcrun --find clang)"
+export CXX="$(xcrun --find clang++)"
+export RXPROBE_HOST_CXX="$CXX"
+TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/recompilex-large-test.XXXXXX")"
+
+cmake -S core/recompiler -B "$TEST_ROOT/recompiler" -G Ninja -DBUILD_TESTING=ON
+cmake --build "$TEST_ROOT/recompiler" --parallel 2
+ctest --test-dir "$TEST_ROOT/recompiler" --output-on-failure
+/usr/bin/time -l python3 core/recompiler/tests/TranslationStreaming.py \
+  "$TEST_ROOT/recompiler/rx" --payload-mib 220 --executable-kib 1024 \
+  --functions 4096 --parts 32 --repeat 1 \
+  --guest-image-test "$TEST_ROOT/recompiler/rx_guest_image_imports_test"
+
+/usr/bin/time -l python3 core/recompiler/tests/TranslationStreaming.py \
+  "$TEST_ROOT/recompiler/rx" --payload-mib 2 --executable-kib 1024 \
+  --functions 4096 --parts 8 --repeat 1
+/usr/bin/time -l python3 core/recompiler/tests/TranslationStreaming.py \
+  "$TEST_ROOT/recompiler/rx" --payload-mib 8 --executable-kib 4096 \
+  --functions 4096 --parts 8 --repeat 1
+/usr/bin/time -l python3 core/recompiler/tests/TranslationStreaming.py \
+  "$TEST_ROOT/recompiler/rx" --payload-mib 8 --executable-kib 4096 \
+  --functions 4096 --parts 8 --repeat 2 --varied-functions
+/usr/bin/time -l python3 core/recompiler/tests/TranslationStreaming.py \
+  "$TEST_ROOT/recompiler/rx" --payload-mib 32 --executable-kib 16384 \
+  --functions 8192 --parts 8 --repeat 1
+
+df -h "$TEST_ROOT"
+/usr/bin/time -l python3 core/recompiler/tests/TranslationStreaming.py \
+  "$TEST_ROOT/recompiler/rx" --payload-mib 64 --executable-kib 32768 \
+  --functions 16384 --parts 16 --repeat 1
+/usr/bin/time -l python3 core/recompiler/tests/TranslationStreaming.py \
+  "$TEST_ROOT/recompiler/rx" --payload-mib 128 --executable-kib 65536 \
+  --functions 32768 --parts 32 --repeat 1
+
+df -h "$TEST_ROOT"
+/usr/bin/time -l python3 core/recompiler/tests/TranslationStreaming.py \
+  "$TEST_ROOT/recompiler/rx" --payload-mib 256 --executable-kib 131072 \
+  --functions 65536 --parts 64 --repeat 1
+
+df -h "$TEST_ROOT"
+/usr/bin/time -l python3 core/recompiler/tests/TranslationStreaming.py \
+  "$TEST_ROOT/recompiler/rx" --payload-mib 440 --executable-kib 225280 \
+  --functions 112640 --parts 128 --repeat 1
+python3 core/recompiler/tests/GuestImageStreaming.py \
+  "$TEST_ROOT/recompiler/rx_guest_image_host" --dense-exec-mib 220
+
+PREFLIGHT_DIR="$TEST_ROOT/rxprobe-preflight"
+mkdir -p "$PREFLIGHT_DIR"
+bash tools/ios/preflight-rxprobe.sh \
+  --stamp "$PREFLIGHT_DIR/host-preflight.json" \
+  --build-dir "$PREFLIGHT_DIR/xcode-settings"
+```
+
+For the translator sanitizer pass, configure a separate host tree so ordinary
+build products remain intact:
+
+```bash
+cmake -S core/recompiler -B "$TEST_ROOT/recompiler-sanitized" -G Ninja \
+  -DBUILD_TESTING=ON \
+  -DCMAKE_CXX_FLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer -O1 -g' \
+  -DCMAKE_EXE_LINKER_FLAGS='-fsanitize=address,undefined'
+cmake --build "$TEST_ROOT/recompiler-sanitized" --parallel 2
+ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
+  ctest --test-dir "$TEST_ROOT/recompiler-sanitized" --output-on-failure
+```
+
+If the Mac already has a validated embedded iOS LLVM/Clang/LLD prefix, reuse
+it and run the smallest integrated app build after the preflight. This does
+not build the runtime library set or LLVM again. Use fresh output/build paths
+outside the checkout so provenance still sees a clean source tree:
+
+```bash
+export RX_LLVM_IOS_PREFIX="$HOME/Library/Caches/recompilex/llvm-ios/prefix"
+test -d "$RX_LLVM_IOS_PREFIX/include" && test -d "$RX_LLVM_IOS_PREFIX/lib"
+RXPROBE_HOST_PREFLIGHT_STAMP="$PREFLIGHT_DIR/host-preflight.json" \
+RXPROBE_BUILD_DIR="$PREFLIGHT_DIR/integrated-build" \
+bash tools/ios/build-rx-probe.sh "$PREFLIGHT_DIR/RxProbe-unsigned.ipa"
+```
+
+`build-rx-probe.sh` validates the generated Xcode settings, builds the full
+toolchain-enabled `RxProbe` target, checks the ARM64 app/framework and
+unsigned bundle, packages the IPA and LiveContainer ZIP, runs artifact and
+provenance verification, and leaves diagnostic artifacts on failure. Its
+Apple/Xcode portion has not been run in this Linux workspace. If the
+LLVM prefix is absent or fails its existing checks, do not silently rebuild it
+as part of a routine translator test: first run the pinned-source fetch and
+`tools/ios/build-llvm-ios.sh` locally, reusing the configured ccache. The
+provider workflow is not needed for host translation tests. Revision
+`405ab8039d5a3dbb6d85fa46dbbe037a1bb1ec39` has since been physically tested
+for PRAGMATA conversion, packaging, LiveContainer installation and reaching
+the guest entry point. The current blocker is runtime branch/bridge
+compatibility, not conversion. Do not change runtime or compiler code during
+Preview 4 documentation preparation; no build or workflow dispatch is
+authorized by this documentation.
 
 Phase A now retains the freshly generated random ARM64 challenge Mach-O and
 implements native IPA packaging in `tools/ios/probe/IpaArchive.*`. RxProbe
@@ -77,8 +243,11 @@ the tee log. The portable test checks this from a nonexistent nested path.
 This Linux workspace has GCC and system zlib but no AppleClang, CMake, Xcode or
 iOS SDK, so Apple compilation, actual generated-project settings, and the
 provider's artifact layout remain unverified. One manual RxProbe build is the
-smallest platform check, capped at 30 minutes, after independent review and
-explicit authorization.
+smallest platform check, but a paid run is not recommended while the user can
+run the full integrated `rxprobe-toolchain-ipa` procedure locally on a Mac
+mini. Any provider run still requires fresh independent review and explicit
+authorization; the Codemagic workflow's 120-minute setting is a cap, not a
+measured duration.
 
 Run the portable archive and probe entry points from the repository root with:
 
@@ -117,6 +286,247 @@ python3 tools/ios/probe/preflight.py --root . --build-dir build-rx-probe \
 ```
 
 These local checks do not replace an Xcode link or a LiveContainer device test.
+
+#### Paid-build preflight and local Mac mini workflow
+
+The previous Codemagic host-suite failure was a test expectation: the missing
+directory and errno were correctly diagnosed, but the test assumed a temporary
+path could not traverse an Apple `/tmp` or `/var` alias. The test now accepts
+either observed alias flag and separately exercises exact `yes` and `no`
+diagnostics. No security check was relaxed, and this does not confirm the
+cause of the earlier iPhone extraction failure.
+
+On Linux/WSL, run the same reusable gate before requesting any Apple build:
+
+```bash
+cd "$HOME/RecompileX"
+bash tools/ios/preflight-rxprobe.sh
+```
+
+It runs `test-host.sh` with the selected host compiler, all Python/package and
+native fixtures, strict conversion warnings, shell syntax checks, and the
+dedicated PKG suite under ASan/UBSan (LeakSanitizer disabled). Deterministic
+synthetic CNT resource generation is exercised by the host regression. This
+checks Linux host behavior only; it does not simulate Darwin filesystem
+semantics, AppleClang, Xcode or iPhoneOS linking.
+
+At the current revision, the complete host suite passed 310 cases: 298 passed
+and 12 existing skips, including 70/70 dedicated PKG tests. GCC conversion-
+warning checks passed, and all 70 PKG cases passed ASan/UBSan with
+LeakSanitizer disabled. This Linux workspace has no `clang++`, CMake, Xcode or
+Apple SDK, so no Apple-specific result is claimed.
+Separate ASan/UBSan checks also passed for the rotating diagnostic journal,
+guest-image streaming (including a 220 MiB executable segment), and a varied
+4 MiB translator fixture, with LeakSanitizer disabled. The guest-image host
+harness uses Mach-O assembly on macOS; that Apple-host path has not run here.
+
+### Unified local Mac mini build
+
+The user reports a verified full integrated build at revision
+`1ef6d96957bd179e3a3ebc6d475b1315c4e8bcc9` on an Apple Silicon M4 Mac mini
+with 16 GB unified memory, Xcode 27.3 build 27C47, iPhoneOS SDK 27.3, and the
+existing LLVM 18.1.3 iOS prefix containing 83 ARM64 archives (209 MB), pinned
+to `c13b7485b87909fcf739f62cfa382b55407433c0` with cache key
+`75f29e98cd19016ac0b807f256a2510003fc7f14daf6721b0e27a9d3d4ccc6eb`. The
+report gives 136 GiB available storage. Its unsigned IPA and LiveContainer ZIP
+passed archive integrity and SHA-256 verification: IPA
+`b202ffbb0c34848a5f38741d0dd8a9dda7ccfcff0f780ec92e50ad6b73b18f7b`; ZIP
+`80e4e535bf5d3fd9fd3820c1c23fd9cd94a4ed6a97559122dcb7b43d5142b96c`. Four
+Objective-C++ syntax configurations and 70 PKG tests passed. The local driver
+does not rebuild LLVM or rebuild that same revision if its saved application,
+archives and manifest still pass the full artifact verifier.
+
+Install the small stable home launcher once, from the repository checkout:
+
+```bash
+bash "$HOME/RecompileX/tools/ios/install-local-build-launcher.sh"
+```
+
+The installer refuses to replace an existing launcher. It writes a revision-
+independent wrapper at `$HOME/recompilex-build.sh`; it points to the maintained
+`tools/ios/build-local.sh` and does not embed a Git commit hash. The permanent
+build command is:
+
+```bash
+bash "$HOME/recompilex-build.sh"
+```
+
+`player` builds the RecompileX player instead of RxProbe:
+
+```bash
+bash "$HOME/recompilex-build.sh" player
+```
+
+It takes the same build lock, refuses a changed checkout, fast-forwards `main` and
+starts [`build-player-local.sh`](../../tools/ios/build-player-local.sh) of that revision.
+That script needs `brew install cmake ninja ccache pkg-config` and builds the host
+tools, FFmpeg, MoltenVK, the PRX libraries, the runtime and the player. Everything stays in
+`$HOME/Library/Caches/recompilex/player`, so a later build compiles only what changed.
+The IPA, its manifest and one log per step go to
+`$HOME/RecompileX-Artifacts/player/<revision>`. It runs in the terminal and uploads
+nothing. The steps were rehearsed on Linux with stand-ins for Apple's tools; no Mac has
+run them yet.
+
+[`build-moltenvk.sh`](../../tools/ios/build-moltenvk.sh) builds MoltenVK from fixed
+commits, because the released 1.4.2 has no `VK_EXT_mesh_shader`:
+
+- MoltenVK `b93bdef3`, the head of
+  [pull request 2842](https://github.com/KhronosGroup/MoltenVK/pull/2842) by dttdrv,
+  which is not merged upstream;
+- SPIRV-Cross `6c09849f`, the revision that MoltenVK names, with the fixes of
+  [pull request 2686](https://github.com/KhronosGroup/SPIRV-Cross/pull/2686), which is
+  merged upstream.
+
+The MoltenVK change splits Metal's 32 KiB of threadgroup memory in fixed halves between
+a mesh shader's shared variables and its outputs. The script makes it report the whole
+amount for each, because the sum depends on the shader; Metal refuses a pipeline that
+needs more in total. MoltenVK and SPIRV-Cross are under the
+[Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+
+The launcher initializes Homebrew from `/opt/homebrew/bin/brew` (or `brew` on
+PATH), then sources `$HOME/recompilex-env.sh` when that existing optional file
+is readable. This preserves any configured compiler-cache path but does not
+require the helper. On Darwin it resolves `CC`, `CXX` and `RXPROBE_HOST_CXX`
+through `xcrun --find clang` and `clang++`. When the user has no cache override,
+the configured path is `$HOME/Library/Caches/recompilex/llvm-ios/ccache` with
+a 4 GB size limit; no second ccache is created. The target defaults to ARM64
+and iOS 18.0. Only the explicitly authorized LLVM rebuild defaults to four
+LLVM jobs; this does not set integrated Xcode concurrency.
+
+It detaches into a new session with `nohup` and `caffeinate -dimsu`, holds an
+exclusive kernel `flock` across the worker, and writes a bounded atomic JSON
+status for each attempt. The lock is released by the kernel if a process is
+terminated, so old PID files and PID reuse cannot keep a stale lock alive.
+`status` labels a nonterminal attempt with a free lock as interrupted. A
+completed build is successful only after app provenance, ARM64 app state, IPA,
+LiveContainer ZIP, hashes, integrity and a freshly generated manifest all
+verify. Failure logs and unvalidated candidates remain in their own attempt;
+an atomic `latest-successful.json` pointer is changed only after verification.
+
+The worker passes its kernel lock descriptor to build-stage subprocesses, so a
+descendant that remains after worker termination continues to hold the lock.
+The lock descriptor and attempt ID also survive an in-place handoff when a
+fast-forward changes the orchestration script; the new worker verifies the
+exact synchronized source revision before proceeding. Process-tree lock tests
+run on Linux. Darwin descriptor inheritance and Terminal/Termius disconnect
+behavior remain to be checked on the Mac mini.
+
+Attempt publication distinguishes `verified` from `published`. A pointer-write
+failure leaves the new artifacts verified but unpublished and preserves the
+previous success pointer. If the pointer rename succeeds but the final state
+write fails, the pointer remains authoritative and status reports the attempt
+as published. A directory-fsync failure is marked as uncertain durability.
+Prior `succeeded` records remain readable for migration compatibility.
+
+To adopt the existing verified build metadata without changing its saved app
+or archives, run:
+
+```bash
+bash "$HOME/recompilex-build.sh" migrate-baseline
+```
+
+The command checks the known `$HOME/RecompileX-Artifacts/1ef6d96957/` and
+`$HOME/RecompileX-Builds/host-1ef6d96957/rxprobe-preflight/integrated-build/`
+locations, then runs the full app-provenance, manifest, IPA and LiveContainer
+ZIP verifier against source revision `1ef6d96957bd179e3a3ebc6d475b1315c4e8bcc9`.
+It publishes a local pointer only after verification, refuses to replace a
+different latest-success revision, and leaves missing or invalid baseline
+files untouched. Filenames alone do not register a build.
+
+`log` prints a bounded snapshot. `log --follow` then follows the pending log
+through its revision-specific hard-link transition until the current attempt
+reaches a terminal state and its output is drained. Ctrl-C stops only the
+monitor, not the detached build.
+
+The available read-only commands are:
+
+```bash
+bash "$HOME/recompilex-build.sh" status
+bash "$HOME/recompilex-build.sh" log
+bash "$HOME/recompilex-build.sh" log --follow
+bash "$HOME/recompilex-build.sh" errors
+bash "$HOME/recompilex-build.sh" artifacts
+bash "$HOME/recompilex-build.sh" verify
+bash "$HOME/recompilex-build.sh" doctor
+bash "$HOME/recompilex-build.sh" help
+```
+
+These commands do not fetch, modify the checkout or start a build. `verify`
+uses the existing full artifact and app-provenance validators and places its
+temporary comparison manifest under the system temporary directory. The
+default build acquires the lock before changing build state, requires a clean
+`main` checkout, fetches `origin/main`, and accepts only an equal or
+fast-forwardable revision. It never resets, stashes, force-updates or deletes
+an existing build or artifact. It then runs the complete
+`preflight-rxprobe.sh` gate, including the four Apple SDK Objective-C++ syntax
+configurations, checks the exact existing LLVM cache key (pinned LLVM gitlink,
+builder script hash, full Xcode version/build and deployment target), verifies
+each cached archive as ARM64, initializes the pinned Zydis dependency, fetches
+the pinned LLVM sources used by the app and invokes the existing full
+`build-rx-probe.sh` and package verifier. A clean revision-bound preflight
+stamp is passed to the integrated script, which skips only the duplicate host
+suite.
+
+An absent or incompatible LLVM cache fails without starting a rebuild. After
+reviewing the reported mismatch, rebuilding must be explicitly authorized:
+
+```bash
+bash "$HOME/recompilex-build.sh" --allow-llvm-rebuild
+```
+
+This option invokes the pinned local LLVM builder only when the full cache
+identity or archive validation fails. It reuses the configured ccache when
+available; Ninja is required for this rebuild option. It does not change the
+LLVM pin. `doctor` is read-only and reports missing Apple tools, Git state,
+storage and LLVM cache compatibility.
+
+Each attempt has revision-specific build, log and artifact paths under
+`$HOME/RecompileX-Builds` and `$HOME/RecompileX-Artifacts`. Existing successful
+artifacts, prior attempt logs, the compiled `.app` and the source-bound
+non-installable recovery archive are retained. A same-revision success is
+reverified and reused instead of compiling again. The complete application
+remains the `rxprobe-toolchain-ipa` equivalent; the reduced RxProbe target is
+not used. No game files are part of this workflow.
+
+For physical acceptance after a successful local build, run `status`, inspect
+the final paths with `artifacts`, then run `verify`. Import the resulting
+LiveContainer ZIP on the iPhone and open RxProbe in LiveContainer. Preserve the
+existing conversion/cache diagnostics and then retry the local PRAGMATA folder
+conversion, recording whether translation completes, native compilation and
+linking finish, and the resulting physical gameplay state. This Linux
+workspace cannot execute the Mac-only driver, Xcode syntax checks or device
+acceptance.
+
+If native conversion stops, relaunch RxProbe before starting another attempt
+and use the existing previous-conversion Copy/Export controls to save the
+recovered journal locally. Preserve the last `compiler job started` record,
+active job IDs, source size, worker limit, available-process-memory point
+sample, current footprint, kernel lifetime peak, free-storage point sample,
+last completed object count, elapsed time, and any failure/cancel state. The
+internal Clang phase is not directly observable. Do not substitute an iOS
+Analytics absence for a successful conversion, and do not include game files
+or generated game source in the report.
+
+The preflight selects `xcrun --find clang++`, uses the macOS SDK for host
+tests, runs the host and sanitizer suites, generates a fresh base iOS Xcode
+project, and checks target-scoped Release settings for RxProbe and RxReference
+against `xcrun`'s selected iPhoneOS SDK. It also runs
+`tools/ios/probe/preflight-objcxx.sh`: an AppleClang syntax-only compile of
+`Main.mm` with base, toolchain-only, and complete toolchain/conversion/player
+update definitions, plus `Player.mm`, targeting arm64 iOS 18.0. This catches
+Objective-C++ and SDK declaration errors in those conditional paths before
+LLVM preparation; it does not compile the C++ libraries, link targets, build
+the app bundle or validate IPA packaging. The source-bound stamp lets the full
+build skip only an identical duplicate host suite; the full toolchain project
+still gets its own generated-settings check, compilation, unsigned-app checks,
+app provenance, recovery archive, IPA/ZIP integrity verification and manifest
+creation. `build-llvm-ios.sh`
+reuses a prefix only when its pinned revision, script hash, Xcode version and
+deployment target key matches. The pinned LLVM source-fetch step remains
+necessary even on a prefix-cache hit because the RxProbe app compiles
+`cc1as_main.cpp` from that checkout; the cached prefix does not include it.
+The standalone gate runs before that fetch and before LLVM compilation. No
+paid provider build is implied by these commands.
 
 This script builds in a temporary directory, runs the C++ template/package
 fixtures, checks malformed and streamed ZIP fixtures plus Python ZIP
@@ -186,6 +596,41 @@ uses it: choose the unsigned RxPlayer base IPA (for example
 `Game.dylib` is replaced) and the game library (`Game.dylib` or
 `<TitleID>.dylib`) together in Files. The app tells them apart by their first
 bytes.
+
+The conversion app's game-artifact profile allows an individual expanded ZIP
+member up to 3 GiB and keeps aggregate expanded IPA content at 3 GiB. ZIP32
+archive records independently cap an archive/member at 4,294,967,294 bytes;
+ZIP64 and the `0xffffffff` sentinel are rejected. These are conservative
+packager bounds, not a promise that iOS or LiveContainer can install every
+artifact at the bound. An earlier installed converter used a 1 GiB per-entry
+default and rejected the large PRAGMATA library. The December 23 physical run
+subsequently reports a 1,189,381,848-byte `Game.dylib`, a 443,485,195-byte
+IPA and a 443,485,341-byte LiveContainer ZIP, with successful packaging. The
+actual files are not mounted here, so these user-reported sizes are not an
+independent archive/hash check. The base remains unsigned and unprovisioned;
+the resulting IPA is unsigned and LiveContainer signs it. LiveContainer/iOS
+loader maximums have not been established by the packaging bounds.
+
+After a link, RxProbe preserves and validates a copy at
+`Documents/RecompileX-Linked/<attempt UUID>/Game.dylib` plus `manifest.txt`.
+The manifest records library digest/size, Mach-O identity and base IPA digest;
+the unique recovery directory is never overwritten. If packaging fails, keep
+that file and tap **4. Package Game**, then select the same unsigned base IPA
+and the retained library in Files. This retries package/ZIP construction
+without another compile. The packaging flow retains direct recovery-root input
+paths rather than deleting them during picker cleanup. The separately stored
+compiler cache remains untouched by package retries.
+
+If the latest app was closed or the device rebooted during conversion, open
+**Resume Conversion**, select the same local game folder and same base IPA,
+and let the app validate the existing `Documents/ConvertCache/<title ID>`
+objects. It reports each verified hit and miss reason before compiler jobs;
+substantial remaining work requires an explicit in-app confirmation. A
+compatible app update retains Documents. Completed atomically published object
+and digest pairs can be reused. Translation output in per-attempt temporary
+storage is regenerated, and an in-flight Clang job may have to repeat if it
+did not publish a verified object before termination. A linked library already
+preserved under `RecompileX-Linked` can instead be packaged directly.
 
 The base must be a ZIP32 archive with exactly one `Payload/*.app`, the bundle
 identifier `com.recompilex.player` and the executable `RxPlayer` (checked from
@@ -449,22 +894,48 @@ values `0x1A`, `0x1B`, `0x1C` and `0x1E` identify a PS4 package; that does not
 enable PS4 conversion. Metadata state and payload state are reported
 separately. A readable title or Content ID never makes a package convertible.
 
-The current E2 API, `RxPkg::ExtractPlaintextMetadata`, streams only named,
-unencrypted files in an accessible standalone CNT metadata container. It uses
+The E2 API, `RxPkg::ExtractPlaintextMetadata`, streams only named, unprotected
+entry files from an accessible standalone CNT metadata container. It uses
 checked offsets, bounded chunks, free-space preflight, cancellation/progress,
 case-insensitive collision checks and fd-relative no-follow output traversal.
 All non-ASCII entry names are conservatively refused so Unicode-normalization
-collisions cannot reach the filesystem. A retained descriptor and dev/inode,
-size, modification-time and change-time checks bind inspection to extraction;
-source replacement, truncation or modification aborts publication. Staging is
-private, output files and directories are flushed, and atomic no-replace
-promotion ensures a concurrently created destination is preserved. The
-output parent is re-walked without following symlinks before publication; on
-Apple systems only the verified root `/var` → `/private/var` and `/tmp` →
-`/private/tmp` aliases are normalized so normal sandbox and temporary paths
-remain usable. Other symlinked ancestors are rejected. Its hard ceilings are
-65,536 entries, 64 MiB of parsed metadata and 4 MiB per streaming chunk.
-Extraction output is metadata, not a game folder.
+collisions cannot reach the filesystem. A retained source descriptor and
+dev/inode, size, modification-time and change-time checks bind inspection to
+extraction; source replacement, truncation or modification aborts
+publication. Staging is private, output files and directories are flushed,
+and atomic no-replace promotion ensures a concurrently created destination is
+preserved. Existing path-based host calls keep their strict component-by-
+component no-follow parent walk. The two iOS routes use a separate trusted
+application-anchor call: `Main.mm` opens the Foundation-provided temporary or
+Documents directory directly with `O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW`, then
+passes that retained descriptor and the OS-provided directory identity path
+to C++. The extractor does not open `/` and walk restricted application
+sandbox ancestors. It directly reopens the trusted root to compare dev/inode
+before publication; all descendants, staging and cleanup remain relative to
+the retained descriptor with `O_NOFOLLOW`. This trust applies only to the
+application-selected root, never package-provided paths. Anchor diagnostics
+identify the extraction stage and operation, errno and description, and
+whether the trusted application anchor was established, without printing its
+private absolute path. Its hard ceilings are
+65,536 entries, 64 MiB of parsed metadata and 4 MiB per streaming chunk. The
+standalone CNT API does not read the finalized PKG PFS. Its named entries may
+form a basic game directory if they include `sce_sys/param.json` and an
+`eboot.bin` candidate; this does not mean the container is a supported retail
+game package or that conversion is ready.
+
+RxProbe's **Extract Plaintext CNT** action calls the same transaction engine
+on a locally selected standalone CNT. It directly opens the Foundation-
+provided Documents directory and writes a new UUID-named child relative to
+that descriptor. The app exposes Documents in Files using `UIFileSharingEnabled`
+and `LSSupportsOpeningDocumentsInPlace`. Existing output is never replaced.
+The action runs asynchronously, coordinates the source read, balances
+security-scoped access, shows bounded byte-progress updates and can be
+cancelled at extraction checkpoints. The output summary distinguishes
+directory structure, preliminary game-input eligibility and full conversion
+readiness. An eligible folder can be selected through the existing **7.
+Convert Game** folder route; that route still runs its authoritative SELF
+unwrap and native conversion checks. Metadata extraction never bypasses those
+checks or marks full conversion readiness.
 
 `ValidateGameDirectory` distinguishes structure checks from executable
 compatibility. A valid non-symlink game root, `sce_sys/param.json` and Title ID
@@ -501,44 +972,255 @@ encryption; PFS remains unsupported because its payload layout and
 accessibility are unverified. CNT entry encryption flags are reported as
 protected only for the entries they mark. It adds no key handling, DRM bypass,
 Python or .NET runtime.
-The user has physically inspected the original PRAGMATA base (`PPSA02530`,
-33,905,156,566 bytes) and DLC (1,124,227 bytes). See the table below for their
-exact content IDs and observed states. Their common CNT entry-table failure is
-still under investigation; no complete metadata, payload extraction, direct
-conversion or PRAGMATA gameplay is validated.
+### Physical PKG inspection and accepted CNT correction
 
-### Physical PKG inspection and required retest
+The user reports that the CNT `0x0100` structural-descriptor correction passed
+read-only inspection on iPhone for both original local PRAGMATA packages. Each
+was opened without copying. All 43 declared table records parsed and both
+public versions were recognized.
 
-The user has now tested the native inspector on an iPhone with two local PRAGMATA packages. Both files opened without copying, were recognized as finalized PS5 PKGs, and produced base-game/DLC classification, title ID `PPSA02530` and different content IDs in about 0.02 s. Both stopped at the same CNT rule, so the parser correction below must be tested against both inputs before this issue is marked resolved.
+| Field | Base game | DLC |
+| --- | --- | --- |
+| Timestamp | 2026-12-20 19:04:20 UTC | 2026-12-20 19:07:11 UTC |
+| File / size | `UP0102-PPSA02530_00-PRAGMATA00000000-A01200-V01200.pkg` / 33,905,156,566 bytes | filename not supplied / 1,124,227 bytes |
+| Result | PS5 finalized PKG; `state=protected`; `metadata=protected`; `payload=unsupported` | PS5 finalized PKG; `state=protected`; `metadata=protected`; `payload=unsupported` |
+| Classification / IDs | base-game; Title ID `PPSA02530`; Content ID `UP0102-PPSA02530_00-PRAGMATA00000000` | DLC; Title ID `PPSA02530`; Content ID `UP0102-PPSA02530_00-PRGMATADLCDUPLEX` |
+| Public version / signature | `01.200.000`; signature mode `0x00` | `01.000.000`; signature mode `0x00` |
+| Entry table | 28 declared; 28 parsed | 15 declared; 15 parsed |
+| Elapsed | 0.02 s | 0.02 s |
+| Available-process-memory samples | 8,565,225,608 before; 8,563,669,104 after | 8,562,063,424 before; 8,559,884,352 after |
 
-| Input | Size | Reported classification and metadata | Prior result |
-| --- | ---: | --- | --- |
-| `UP0102-PPSA02530_00-PRAGMATA00000000-A01200-V01200.pkg` | 33,905,156,566 bytes | base-game; Title ID `PPSA02530`; Content ID `UP0102-PPSA02530_00-PRAGMATA00000000` | finalized PS5 PKG; malformed state and metadata; payload unavailable; signature mode `0x00`; version unavailable; 4 entries reported; 0.02 s |
-| PRAGMATA DLC (filename not supplied) | 1,124,227 bytes | DLC; Title ID `PPSA02530`; Content ID `UP0102-PPSA02530_00-PRGMATADLCDUPLEX` | finalized PS5 PKG; malformed state and metadata; payload unavailable; signature mode `0x00`; version unavailable; 4 entries reported; 0.02 s |
+Both reports say public metadata is readable and that the PFS payload layout
+is unsupported with no payload extracted. The state and metadata labels remain
+conservative because protected entry flags are present. Memory values are
+point samples, not peak measurements. These tests physically accept the CNT
+structural descriptor correction and public version recognition; they do not
+establish complete protected metadata access, package authenticity, PFS
+accessibility, extraction, conversion readiness or gameplay.
 
-The first memory values were 8,573,778,080 and 8,574,073,040 bytes available to the process before inspection; the after values were 8,571,746,464 and 8,571,631,800 bytes. These are point samples, not peak-memory measurements. The old UI's “4 entries” counted records accepted before failure; it did not expose the declared CNT record count. The size difference is about 30,159×, while the observed parser failure is identical. That supports a shared parser-semantics hypothesis but does not prove either package is valid or establish the failing record.
+The iPhone summary and structured host output expose public header metadata
+readability, complete CNT table validation and the count of parsed entries
+marked protected separately from aggregate state and payload status. The aggregate status is
+not relaxed. Synthetic host coverage confirms that readable header/version
+data and a validated table remain visible with a protected entry, and that
+standalone extraction still rejects the protected container. This reporting
+refinement has not yet been compiled with Apple's SDK or retested on iPhone.
 
-The reviewed Packwright reader treats CNT entry offsets as relative to the CNT base and identifies record `0x0200` as the entry-name table. It does not prove that records may overlap the entry table, and it is an implementation rather than a normative format specification. The parser keeps all table, header, body and file bounds checks. Where a record intersects the table, the result is now **unsupported/indeterminate**, not asserted corrupt; no overlapping bytes are read or extracted. Other confirmed range failures remain malformed or incomplete. Output now distinguishes declared and successfully parsed counts and includes failing index, entry ID, both flags, name offset, record class, CNT base, table range, declared body range, CNT-relative offset/size, computed absolute range and the exact rule. Previously established title/content/classification fields are retained after an entry failure. No actual package has been used to validate this new diagnostic yet.
+### Earlier physical diagnostic reports (superseded)
 
-The CMake source audit found `PkgInspector.cpp` in `probe_image`, which is always linked into RxProbe. `Inspect PS5 PKG` remains in the app. The full-toolchain target sets `RX_LLVM_IOS_PREFIX`, includes the existing native conversion target and `RxPlayerUpdate`; `Main.mm` still contains **7. Convert Game** and **8. Update RecompileX**. Thus the user-required next integrated build is Codemagic **`rxprobe-toolchain-ipa`** (“RxProbe with on-device toolchain”), not the unsigned-only workflow. That workflow also retains the native LLVM/Clang/LLD build, conversion cache, library/player update packaging and prior app controls. This was a source/configuration audit only: no Apple SDK build or workflow run occurred, and this task does not authorize one.
+These December 20 reports were made before the structural-descriptor correction
+and remain here as development history. They are superseded by the accepted
+reports above.
 
-The Apple-specific transaction and UI integration remains unverified here because this workspace has no Xcode or iOS SDK. Source uses `renameatx_np(RENAME_EXCL)` only under `__APPLE__`, POSIX `fsync`, `NSFileCoordinator`, balanced security-scoped access, weak controller capture for main-queue UI updates, one active inspection guard and cancellation checkpoints. `os_proc_available_memory` records before/after available-to-process readings but is not a peak sampler. A subsequent user-dispatched `rxprobe-toolchain-ipa` build and physical test are needed to validate Apple compilation and integration, and successful package metadata parsing still does not establish payload accessibility or conversion readiness.
+| Field | Base game | DLC |
+| --- | --- | --- |
+| Timestamp | 2026-12-20 11:34:50 UTC | 2026-12-20 11:37:50 UTC |
+| File / size | `UP0102-PPSA02530_00-PRAGMATA00000000-A01200-V01200.pkg` / 33,905,156,566 bytes | filename not supplied / 1,124,227 bytes |
+| Recognition | PS5 finalized PKG; state unsupported; metadata unsupported; payload unavailable | PS5 finalized PKG; state unsupported; metadata unsupported; payload unavailable |
+| Classification / IDs | base-game; Title ID `PPSA02530`; Content ID `UP0102-PPSA02530_00-PRAGMATA00000000` | DLC; Title ID `PPSA02530`; Content ID `UP0102-PPSA02530_00-PRGMATADLCDUPLEX` |
+| Version / signature / timing | version unavailable; signature mode `0x00`; 0.03 s | version unavailable; signature mode `0x00`; 0.01 s |
+| Entry count | 28 declared; 4 parsed | 15 declared; 4 parsed |
+| Failing record | index 4; ID `0x0100`; flags `0x60000000` / `0x0`; name offset 0 | index 4; ID `0x0100`; flags `0x60000000` / `0x0`; name offset 0 |
+| CNT/table | CNT base `0x7DD090000`; table `[0x7DD093560,0x7DD0938E0)`; record offset `0x3560`; size 896 (`0x380`) | CNT base `0x80000`; table `[0x83560,0x83740)`; record offset `0x3560`; size 480 (`0x1E0`) |
+| Absolute record range | `[0x7DD093560,0x7DD0938E0)`, exactly the table | `[0x83560,0x83740)`, exactly the table |
+| Declared body | `[0x7DD092000,0x7E1520000)` | `[0x82000,0x110000)` |
+| Available process memory | 8,569,616,496 before; 8,566,814,808 after | 8,560,113,704 before; 8,559,900,712 after |
 
-#### Physical retest procedure
+Each record spans exactly `declared entry count × 0x20`: `28 × 32 = 896`
+bytes for the base and `15 × 32 = 480` for the DLC. Both table ranges lie
+inside the declared body. This comparative evidence is consistent across the
+roughly 30,159× size difference. The memory readings are point samples, not
+peak use. These results do not prove package authenticity, complete metadata,
+version access, payload accessibility or conversion readiness.
 
-After independent review, the user should manually run the standard `rxprobe-toolchain-ipa` workflow and install/import its matching LiveContainer ZIP. Keep the original base, DLC and an ordinary ZIP/unsupported input in **On My iPhone**. Turn on Airplane Mode. Use **Inspect PS5 PKG** on each file and save the full Copy/Export report. For both PRAGMATA packages, record format, state, metadata and payload state, content class, title/content IDs, version, declared entry count, successfully parsed entry count, failing entry details/ranges, elapsed time and available process-memory samples. The updated report should make the exact CNT entry-table condition reviewable. Do not infer complete metadata success from title/content IDs if later parsing still fails. Inspect the ordinary file to confirm it is not treated as a PS5 package. Request cancellation where practical; if the fast inspection finishes before the second tap, record cancellation as not observed. Do not extract, overwrite, rename, upload or copy the packages. This is an inspection test only, not extraction, direct conversion or PRAGMATA gameplay validation.
+#### Verified `0x0100` semantics and parser rule
+
+The pinned [LibProsperoPKG CNT format document, sections 2.1–2.3](https://github.com/SvenGDK/LibProsperoPKG/blob/748eabf1b7d17819528cabf367d8e27109d8fce3/docs/ps5-pkg-format.md#L38-L85)
+defines the header's 0x18 field as the entry-table offset, the table records as
+fixed 0x20-byte records, and ID `0x0100` as `Metas`. The independent
+[Packwright CNT builder at commit `216d0b1`](https://github.com/itsmemac/Packwright/blob/216d0b18968a1642db8bad326b2da3666bda6455/src/Packwright.Pkg/Writer/CntBuilder.cs#L85-L120)
+allocates its Metas record as `entryCount × 32` bytes and writes that record's
+offset to header field 0x18. This establishes the observed self-referential
+record as the CNT table descriptor. The parser accepts only one unprotected
+`0x0100` record whose CNT-relative offset equals the header table offset and
+whose size equals the complete table size. It marks the record structural,
+excludes that exact self-reference from ordinary data-overlap checks, and
+never extracts it as a file.
+
+No overlap check was removed globally. A duplicated descriptor, protected
+`0x0100` record, wrong offset or size, partial table overlap, or overlap from
+any non-structural record is still rejected. Checked 64-bit arithmetic, table,
+header, body and file bounds, source identity, cancellation and transactional
+publication are unchanged. The code tests include different entry counts and
+table locations, a descriptor above 32 GiB, invalid and duplicate descriptors,
+partial and ordinary overlaps, truncation, metadata preservation and ensuring
+the structural table is not emitted as an extracted file.
+
+The format source and Packwright are GPL-3.0-family; LibProsperoPKG is
+GPL-3.0-or-later. Their facts were reviewed without copying source or adding
+their dependencies. RecompileX remains GPL-2.0-only. No package bytes were
+placed in fixtures.
+
+#### Validation and integration status
+
+`bash tools/ios/probe/test-host.sh` passed 310 host cases: 298 passed and 12
+existing skips. The dedicated CNT/PKG suite now has 70 passing cases. All 70
+also passed ASan/UBSan with LeakSanitizer disabled. GCC strict
+`-Wconversion -Wsign-conversion -Werror` checks passed. New fixtures cover
+direct directory descriptors, temporary/Documents-style roots, an aliased
+ancestor rejected by the strict path API but accepted through a retained
+trusted descriptor, anchor/path identity mismatch and replacement, untrusted
+final symlinks, concurrent destination creation, cancellation and cleanup.
+The deterministic alias fixture is not a simulation of iOS EPERM.
+
+On December 21, 2026 at 02:13:11 UTC, the user reported a physical iOS 27.3
+LiveContainer self-test: source and manifest hashes matched, 6/6 entries
+parsed, 0 files extracted, and cleanup passed. The exact failure was
+`component[0] private`, EPERM / errno 1 during the old root-to-leaf parent
+walk. Available-process-memory samples were 8,571,877,584 before and
+8,570,910,928 after; they are point samples, not peak memory. The new iOS
+flows directly open the OS-provided application directory and pass its
+retained descriptor into the shared transaction engine. This Linux workspace
+cannot compile Objective-C++ for iPhoneOS or establish whether the direct
+Foundation path opens and revalidates successfully under LiveContainer. No
+physical extraction acceptance is claimed.
+
+CMake keeps `PkgInspector.cpp` and the native self-test implementation in
+always-built `probe_image`. The full-toolchain configuration still includes
+`rx_convert` and `RxPlayerUpdate`; the application keeps **7. Convert Game**,
+**8. Update RecompileX**, **Inspect PS5 PKG** and **Extract Plaintext CNT**, and
+adds **Test Plaintext Extraction**. The standard integrated workflow remains
+Codemagic **`rxprobe-toolchain-ipa`** (“RxProbe with on-device toolchain”).
+No build or workflow dispatch was initiated. A future full integrated build
+may be needed for physical validation, but it is not recommended from Linux
+host success alone. First run the local Mac preflight and build procedure in
+the section above, review its Apple-target settings and package output, then
+reassess the smallest user-authorized validation. The workflow must remain
+`rxprobe-toolchain-ipa`. The corrected parser was physically accepted for both
+packages; finalized PFS access and conversion remain unsupported.
+
+#### Self-contained offline plaintext extraction self-test
+
+The integrated RxProbe build runs `create-synthetic-cnt-fixture.py` at build
+time and embeds the deterministic CNT and `.selftest-manifest` at the flat
+`RxProbe.app` bundle root. The generated CNT is 278,880 bytes and the expected
+SHA-256 manifest is 466 bytes (279,346 bytes total). Their fixed digests are
+`978485529ae58b6c9753a46b371b0b9e8e653efaf8c9b1d4b894548c9e5c70ba` and
+`3eb8ad683182efe52cba230d80276c5f8b4d0a020b1b147fc64b138e58eeeb6b`.
+The manifest lists each of the four synthetic files. No commercial game data
+is present. Python is used only by the existing build-time generator; the
+on-device test is native C++ and does not need Python, a separate fixture,
+Files selection, or network access.
+
+After a user-authorized build of the full `rxprobe-toolchain-ipa` workflow is
+installed through its matching LiveContainer ZIP, turn on Airplane Mode and tap
+**Test Plaintext Extraction**. Expect `PASS`, six declared and six parsed CNT
+records, four extracted files, four individual expected/actual SHA-256 matches,
+verified fixture and manifest hashes, valid basic directory structure, and a
+preliminary executable candidate. The report must say full conversion readiness
+is **not established**, output cleanup passed, and include elapsed time plus
+before/after system-reported available-process-memory point samples (not peak
+memory). The self-test directly opens the Foundation-provided app temporary
+directory, creates a unique private scratch directory relative to its retained
+descriptor, extracts beneath a second retained scratch descriptor, and removes
+only that identity-verified scratch directory on every outcome. It can be run
+repeatedly. Tap the action again while active to request cancellation; the test
+may finish before a cancellation tap can be observed. Host tests exercise
+cancellation and cleanup.
+
+The user reports that the December 21, 2026 02:13 run verified both embedded
+resource digests and parsed all six records, but extracted zero bytes because
+opening `/private` during root-to-leaf traversal failed with `EPERM`. The
+December 21, 04:17 run physically exercised the descriptor-anchored correction:
+it extracted four files and reported 264,955/264,955 bytes, verified the source
+and manifest digests, and passed directory-structure validation. It then failed
+the self-test because extraction reported folder-input eligibility false while
+a subsequent validation reported a preliminary candidate. The report did not
+include individual extracted-file hashes. Cleanup passed in 0.01 s. The
+reported available-process-memory samples (8,572,139,728 before and
+8,570,452,176 after) are point samples, not peak measurements.
+
+Source review found both validation calls use the same directory validator and
+the same output. Extraction supplied the CNT-inspected title ID; the later
+self-test supplied the pinned synthetic `PPSA00000`, already checked during
+inspection. The validator sets preliminary candidate and eligibility together,
+so no deterministic code branch explains the device disagreement. A visibility
+or timing difference after publication is possible but unconfirmed. The self-
+test now performs one authoritative directory validation after the extraction
+transaction returns, including the executable classification, eligibility bit,
+and detailed validation message. The extraction transaction itself no longer
+performs a second directory pass. It attempts all four member hashes after
+extraction before evaluating eligibility assertions, and reports each hash
+result and the failed assertion. A host regression forces a title mismatch to
+verify all four file digests are still reported while overall status remains
+FAIL. The existing **7. Convert Game** route passes its selected directory to
+`RxConvert::ConvertGame`; the preliminary candidacy check is not its full SELF
+or conversion validator. Full conversion readiness remains unestablished.
+
+The self-test extraction and directory-eligibility correction has not been
+Apple-compiled or physically retested. Retest both **Test Plaintext Extraction**
+and manual **Extract Plaintext CNT** under LiveContainer before marking the
+self-test accepted. For the manual route, select an original authorized
+unprotected standalone CNT and verify the new Documents folder and its files;
+never use the protected PRAGMATA packages as extraction fixtures. The old
+December 20 generic ancestor report and December 21 `/private`/EPERM report
+remain historical evidence.
+Artifact verification requires both embedded resources at the exact flat
+bundle paths, checks their fixed hashes and size bounds, and checks the final
+IPA's app file inventory, bytes and permissions against the built `.app`. The
+provenance manifest covers the resources. The user reports that an Xcode 26.6
+/ iPhoneOS SDK 26.5 ARM64 build of source
+`78c34a8226001d140482bd49d388660ef2d8ca08` completed compilation/linking and
+that its compiled-app provenance and non-installable recovery archive
+verified. Final artifact verification failed because the verifier expected a
+`Resources/` child while the IPA contained both resources at the app root.
+The user reports IPA CRC/integrity success and matching pinned resource sizes
+and hashes; these checks did not establish complete artifact verification or
+physical self-test execution at that stage. The later physical run and its
+extraction failure are recorded above. CMake's resource location, the verifier and
+native `NSBundle` lookup now agree on the flat layout. Host fixtures reproduce
+the actual IPA paths and preserve strict digest, size, permission, inventory
+and provenance checks. The compiled `.app` and recovery archive were not
+available in this workspace, so package-only recovery has not been exercised
+against the actual candidate. If the retained archive passes source-bound
+provenance validation, use the package-only procedure below to avoid another
+compile. Otherwise, one corrected integrated build may be needed. Linux
+tests cannot establish Apple's generated resource-copy behavior for the
+changed CMake location or the current alias-path behavior on iOS.
+
+The manual **Inspect PS5 PKG** and **Extract Plaintext CNT** actions remain.
+Manual extraction still accepts only an accessible standalone CNT containing
+named unprotected records and writes a new non-overwriting folder under RxProbe
+Documents. Finalized retail PKG PFS payloads and protected entries remain
+unsupported. The synthetic `eboot.bin` only tests preliminary candidacy; do
+not pass it to **7. Convert Game** or describe the fixture as playable. The
+existing folder conversion route retains its authoritative SELF, relink,
+compiler and compatibility checks.
+
+The mandatory integrated workflow is **`rxprobe-toolchain-ipa`** (“RxProbe
+with on-device toolchain”). It must continue to include **7. Convert Game**,
+**8. Update RecompileX**, native LLVM/Clang/LLD, conversion caching,
+PlayerUpdate.zip, game library, LiveContainer behavior, file-game installation
+and display/diagnostic functionality. Do not use the reduced
+`rxprobe-unsigned-ipa` workflow for this test. Do not use the protected
+PRAGMATA packages as extraction fixtures.
 
 ### Format sources and licenses
 
 The implementation is independent C++ and does not copy project code.
 Packwright's `PkgPackage.cs`, `PkgContainerCheck.cs`, `Ps5PkgReader.cs`,
-`Ps5PkgModels.cs` and `LibraryItem.cs` at commit
+`Ps5PkgModels.cs`, `LibraryItem.cs` and `CntBuilder.cs` at commit
 [`216d0b18968a1642db8bad326b2da3666bda6455`](https://github.com/itsmemac/Packwright/tree/216d0b18968a1642db8bad326b2da3666bda6455)
 were reviewed for FIH/LIH/CNT layout and public content classification. In
 particular, `PkgPackage.cs` adds the parsed entry offset to the CNT base and
-uses record ID `0x0200` for the entry-name table. That reader is not a normative
-format specification and does not establish that entry data can overlap the
-record table. The project is GPL-3.0 and its package reader depends on
+uses record ID `0x0200` for the entry-name table. `CntBuilder.cs` writes the
+`0x0100` Metas record with `entryCount × 32` bytes and puts its offset in the
+header's CNT table-offset field. LibProsperoPKG's pinned
+[`docs/ps5-pkg-format.md`](https://github.com/SvenGDK/LibProsperoPKG/blob/748eabf1b7d17819528cabf367d8e27109d8fce3/docs/ps5-pkg-format.md#L38-L85)
+also identifies `0x0100` as Metas and documents 0x20-byte table records. The
+code accepts only that exact full-table self-reference. Packwright is an
+implementation reference, not a claim that arbitrary overlaps are legal. The
+project is GPL-3.0 and its package reader depends on
 LibProsperoPkg; neither its implementation nor dependency was reused. LibProsperoPKG's README and
 license at commit
 [`748eabf1b7d17819528cabf367d8e27109d8fce3`](https://github.com/SvenGDK/LibProsperoPKG/tree/748eabf1b7d17819528cabf367d8e27109d8fce3)
@@ -561,15 +1243,27 @@ descriptor cleanup. SELF fixtures exercise invalid, truncated,
 unsupported-machine and title-mismatched game inputs; a sparse large-file case
 checks that preliminary validation does not allocate the executable and that
 the 512 MiB ceiling is reported as “not checked.” Five new parser regressions
-cover table-overlap diagnostics, prior metadata retention, CNT-relative offsets,
-truncated table counts, invalid names-table ranges and continued rejection of
-entry-to-entry overlaps. The dedicated suite passes 45 cases with strict GCC
-warnings; the full applicable host suite reports 247 tests: 235 passed and the existing
-12 skipped. ASan/UBSan passes all 45 PKG cases with LeakSanitizer disabled; Clang is
-not installed in this workspace. Descriptor-count and publication-race
-regressions run under the sanitizers. Linux tests do not establish Apple
-compilation, Darwin directory-fsync behavior, iOS file-provider behavior,
-retail package access or physical PRAGMATA compatibility.
+exercise the `0x0100` descriptor at the observed fourth-index position, different
+table sizes and locations, exact descriptor matching, duplicate/incorrect/
+partial descriptors, >32 GiB absolute offsets, truncated input and extraction
+exclusion. Existing cases retain ordinary and partial overlap rejection,
+metadata preservation, CNT-relative offsets, malformed names-table ranges and
+entry-to-entry overlap checks. The earlier dedicated suite passed 56 cases.
+The current full applicable host suite reports 310 cases: 298 passed and 12
+existing skips; the dedicated CNT/PKG suite has 70 cases, and all 70 passed
+ASan/UBSan with LeakSanitizer disabled. GCC strict conversion warnings passed;
+`clang++` is not installed in this workspace. The Linux tests do not establish
+Apple compilation, Darwin directory-fsync behavior, iOS file-provider
+behavior, or successful direct opening/revalidation of Foundation-provided
+temporary and Documents roots. They also do not establish retail package
+access or PRAGMATA PFS/extraction compatibility. The exact physical
+`/private`/EPERM report and the descriptor-anchor correction are recorded
+above.
+The supported unprotected metadata extraction path is covered end to end with
+original synthetic fixtures, including rejection of malformed tables and
+protected entries before publication; no authorized real unprotected CNT input
+was available.
+The protected PRAGMATA packages were only inspected and were not extracted.
 
 On Linux, `convert_host` converted Dreaming Sarah's original `eboot.bin`
 against the RxPlayer base IPA in one process in 3,955 s with two jobs:
@@ -598,15 +1292,14 @@ On WSL, keep the original IPA and choose a new output path:
 
 ```bash
 cd "$HOME/RecompileX"
-INPUT=/mnt/c/Games/converted/PPSA02929-agc5-libc1-recovered-e98ae0511506.ipa
-OUTPUT=/mnt/c/Games/converted/PPSA02929-agc5-libc1-recompilex.ipa
+INPUT="${INPUT_IPA:?set INPUT_IPA to the local unsigned IPA}"
+OUTPUT="${OUTPUT_IPA:?set OUTPUT_IPA to a separate output path}"
 test -f "$INPUT"
 test ! -e "$OUTPUT" && test ! -e "${OUTPUT%.ipa}.zip"
 python3 tools/ios/brand-unsigned-ipa.py --ipa "$INPUT" --output "$OUTPUT"
 ```
 
-The matching LiveContainer ZIP is written to
-`/mnt/c/Games/converted/PPSA02929-agc5-libc1-recompilex.zip`. The branding
+The matching LiveContainer ZIP is written beside the chosen output IPA. The branding
 metadata uses Apple's standard
 `CFBundleIcons` and `CFBundleIconFiles` entries; LiveContainer's current
 packaging path rewrites the first 60-point icon entry and the iPad 76-point
@@ -629,6 +1322,26 @@ cmake --build build-ios --target libs -- -k 0
 ```
 
 The **iOS libraries** workflow (`.github/workflows/ios-libs.yml`) does the same on GitHub. It only runs when started from the Actions tab. With *keep going* on, it builds everything it can and the run summary lists every library that failed and why, grouped by kind.
+
+### One library without a Mac
+
+`tools/ios/build_library_cross.py` builds a single game library on Linux, without an
+Apple SDK. It takes the exports, the imports and the version numbers from the
+libraries of an existing player IPA, and stops when the result differs from the
+library it replaces in architecture, platform, install name, dependencies or exports.
+
+```
+git clone --filter=blob:none https://github.com/ziglang/zig ../zig
+git -C ../zig checkout 18ce961fca33704095d3d09ddbc34703164812d0
+git clone --filter=blob:none --branch llvmorg-18.1.3 https://github.com/llvm/llvm-project ../llvm
+tools/ios/build_library_cross.py --library libSceJson2 --source Export.cpp --source InventoryExports.cpp \
+  --player RxPlayer-unsigned.ipa --zig ../zig --llvm ../llvm --out built
+```
+
+It needs clang, lld and the LLVM tools in version 18.1.3. For `libSceJson2` it gives
+the same machine code as the library that was tested on the phone. It suits a library
+whose sources use only the C and C++ standard libraries and the game libraries
+`libkernel` and `libc`; one that uses Apple frameworks still needs the Mac build.
 
 ### Selecting a macOS runner
 
@@ -721,9 +1434,10 @@ bash tools/ios/package-rx-probe-app.sh \
 
 The helper refuses to replace existing outputs and does not recompile. It uses
 the source/toolchain values recorded in the app provenance and rejects any
-changed file, mode or directory before packaging. This retry requires macOS
-`ditto`, `zip` and `unzip`; the synthetic Linux test uses a local copy stub and
-does not establish Apple bundle behavior.
+changed file, mode or directory before packaging. It uses Apple's `ditto` on
+macOS and falls back to `cp -Rp` on WSL/Linux, then applies the same archive,
+Mach-O, inventory, permission and provenance checks. Both paths require `zip`
+and `unzip`; the portable regression exercises the `cp` fallback.
 
 ### Recover a compiled app without rebuilding
 
@@ -737,9 +1451,9 @@ against the source/toolchain-bound provenance, and rejects traversal,
 symlinks, special files, duplicates and oversized input.
 
 From a clean repository checkout with the RxProbe tools, verify and extract
-the downloaded archive. The final packaging command requires macOS because
-the existing package helper uses Apple's `ditto`; the Python archive
-verification and extraction are portable.
+the downloaded archive. Python archive verification/extraction and the
+package-only retry are portable to WSL/Linux with `cp`, `zip` and `unzip`;
+macOS uses Apple's `ditto` for the application copy.
 
 ```bash
 RECOVERY_ARCHIVE="/path/to/RxProbe-compiled-recovery-not-installable.tar.gz"
@@ -752,27 +1466,30 @@ python3 tools/ios/probe/app_provenance.py --verify \
   --metadata "$RECOVERED/rxprobe-app-provenance.json" --print-fields
 ```
 
-The `--print-fields` output begins with the source commit. In a clean local
-clone, use that commit to create a separate package-tools worktree, then run
-the package-only command with the recovered app and metadata. Use a new output
-name; only the package helper's verified IPA, ZIP and manifest are validated
-deliverables.
+The `--print-fields` output begins with the **compiled app's source revision**.
+Keep it for provenance, but run the package helper from the current published
+verifier-fix checkout, not from that older compiled-source revision. The
+helper reads and preserves the source/toolchain fields in the verified app
+metadata, while the current checkout supplies the corrected flat-resource
+verifier. Use new output names; only the package helper's verified IPA, ZIP
+and manifest are validated deliverables.
 
 ```bash
-SOURCE_REVISION=$(python3 tools/ios/probe/app_provenance.py --verify \
+BUILD_SOURCE_REVISION=$(python3 tools/ios/probe/app_provenance.py --verify \
   --app "$RECOVERED/RxProbe.app" \
   --metadata "$RECOVERED/rxprobe-app-provenance.json" --print-fields | cut -f1)
-git worktree add --detach "$PWD/rxprobe-recovery-tools" "$SOURCE_REVISION"
-bash "$PWD/rxprobe-recovery-tools/tools/ios/package-rx-probe-app.sh" \
+bash tools/ios/package-rx-probe-app.sh \
   "$RECOVERED/RxProbe.app" "$PWD/RxProbe-recovered.ipa" \
   "$RECOVERED/rxprobe-app-provenance.json" "$PWD/rxprobe-package-work"
+printf 'Preserved compiled source revision: %s\n' "$BUILD_SOURCE_REVISION"
 ```
 
 The archive itself and the extracted candidate are not installable. Do not
 import them into LiveContainer; import only the IPA/ZIP produced after package
-validation succeeds. The local fixture confirms archive round-trip and
-package-only flow with a `ditto` test stub. Actual macOS metadata preservation
-and provider artifact collection still require the manual Apple-target run.
+validation succeeds. Local fixtures confirm archive round-trip and package-
+only verification with both the `ditto` path and portable copy fallback.
+Actual macOS metadata preservation and provider artifact collection still
+require Apple-target evidence.
 
 For future unsigned IPA workflows on supported providers, call this shared
 helper and expose both the original IPA and matching ZIP as downloadable artifacts.
@@ -925,7 +1642,7 @@ On Linux, linking Dreaming Sarah's objects against the real base with the update
 
 ### When the player opens
 
-1. It shows the **game library**: every `Game-<title ID>.dylib`, with the title and `sce_sys/icon0.png` of its data folder, and a legacy `Game.dylib` with `Documents/app0` (hidden when the library also holds that title). A row without data says to add the game's folder to Documents. **Settings** has *Show diagnostics in games*, stored in `NSUserDefaults` as `RXShowDiagnostics`.
+1. It shows the **game library**: every `Game-<title ID>.dylib`, with the title and `sce_sys/icon0.png` of its data folder, and a legacy `Game.dylib` with `Documents/app0` (hidden when the library also holds that title). A row without data says to add the game's folder to Documents. **Settings** has *Show diagnostics in games*, stored in `NSUserDefaults` as `RXShowDiagnostics`, and *Draw on more cores* (`RXDrawOnMoreCores`, on by default), which sets `APS5_DRAW_PIPELINE=1`, `APS5_PIPELINED_DRAWS=32`, `APS5_PIPELINE_DISPATCH=1` and `APS5_PIPELINE_DISPATCH_MISSES=1` for the next game that starts. While a game waits longer than three seconds for a shader pipeline, a note at the bottom of the screen shows how long.
 2. It finds each game's data in `Documents`: a top-level folder or a folder one level down whose `sce_sys/param.json` has the title ID, or `Documents/RecompileX/<title ID>/app0`. `Documents/app0` wins for its title, so existing installs keep working.
 3. Choosing a game sets the game root: `Documents` when the data is `Documents/app0` (so Dreaming Sarah keeps the saves it already has under `Documents/_sd`), otherwise `Documents/RecompileX/<title ID>`, where `app0` is a relative link to the data folder. Each game therefore has its own `_sd`, `run/data` and `run/download0`.
 4. It writes everything the game and the libraries print to `Documents/player.log` (the previous run's log moves to `player-previous.log`), points `ANYPS5_VULKAN_LIBRARY` and `SDL_VULKAN_LIBRARY` at the bundled MoltenVK, makes the game root the working folder, so `/app0` is `<root>/app0`, and loads the game's library.
@@ -950,6 +1667,46 @@ Conversions keep their compiled files. RxProbe passes `Documents/ConvertCache` a
 RxProbe's **8. Update RecompileX** calls `UpdatePlayer`, which packages a chosen RecompileX IPA with no game library and only `PlayerUpdate.zip`'s executable and marker replaced, so a player change reaches an installed library without converting a game.
 
 Swiping a game in the library removes it. A game added as a file, or a packaged game inside LiveContainer, is deleted with its metadata; where the bundle is read-only, the game is hidden under `RXHiddenGames` by library name, size and modification time, so a newer conversion shows again. Removing its files too deletes its data folder and `Documents/RecompileX/<title ID>`.
+
+### Finding out why a game stopped
+
+`tools/ios/stop-report` is a small LiveContainer tweak for bug reports. iOS builds have no crash report of their own, so a memory fault, a trap or the end of the app's memory leaves nothing in `player.log`. When the tweak loads, it sets `APS5_TRACE_MEMORY`, `APS5_TRACE_EXIT` and `APS5_LOG_PIPELINE_BUILD_START` and handles the fatal signals. The game libraries install their own handlers for memory faults and aborts later and pass on what they do not resolve. A report names the signal and thread, the fault address, `pc` and `lr`, and the native call chain as library and offset. It then adds the guest registers, the four words at `rdi`, and the code addresses on the guest stack and in the frame chain, as offsets into the game's module. The guest registers come from the exported `rx::CurrentContext`, so they are those of the last call into a library. A normal exit is reported the same way.
+
+The report ends with what is needed to trace a wrong address: the top of the guest stack, the memory that registers and stack values point to, and the guest code before each caller. It searches the game image for 64 KiB aligned constants from `0x1000000000` up to `0x7000000000`, which iOS keeps unmappable, and lists them. If a register or a value at `rdi` or on the stack is in that range, it also logs where the image holds or builds that value and the code around those places. It does the same for every listed constant that the code loads at most four times, and lists constants one below such an address (the last byte of an area) and negated ones, which range checks use. Such a log holds parts of the game's code: do not attach it to an issue or add it to the repository.
+
+Before the game runs, the tweak lists the libraries the game needs, its imports with the number of their library, and the texts in its code. In a converted game these texts are the instructions without a translation.
+
+A failed shader's source is written as lines `shader part <number> <text>`. Join the texts, decode them as base64 and inflate them as raw deflate (`zlib.decompress(data, -15)` in Python). At most eight sources are written.
+
+`STOP_REPORT_SETTINGS='NAME=value OTHER=value' build.sh <folder>` makes a tweak that also sets these environment variables, for driver switches from [ENVIRONMENT.md](ENVIRONMENT.md) that an app on the phone cannot get otherwise. Values cannot contain spaces.
+
+To find what the compiler accepts, build the tweak with versions of one shader. `shader_trials.py <output> <words>:<name>=<Metal source> ...` packs them, the first being the unchanged source, and `STOP_REPORT_TRIALS=<output> build.sh <folder>` adds them to the tweak. The words, joined with `+`, are `before` (compile it before the game starts), `during` (compile it when the game's own compile of the unchanged source has failed), `fresh` (add a new comment, so that no cache answers) and `use` (the game may get it). For each version the tweak compiles the source, builds a pipeline and logs `shader trial` lines with the time and the memory of the app and the phone. It gives up after 3 minutes before the game and 2.5 minutes during it, even while a version is still compiling. The game then gets the first `use` version that worked. Such a tweak holds parts of the game: do not share it or add it to the repository.
+
+The tweak exports nothing and replaces no function of the game. Before the game starts, it writes over entries in the import tables of the app's libraries. An entry it cannot find is logged as `not redirected` and leaves the game as it is. The tweak:
+
+- redirects `exit`, `_Exit` and `_exit` in every library of the app and in the game, so an exit is logged with its caller;
+- redirects `mprotect` in `libc.prx` and logs the result, because `[memory] protect` is logged before the change is made;
+- in a thorough build, holds the game's first thread while it compares each page of the app's libraries and of the game library with the SHA-256 list in its signature, and logs how many pages differ and where;
+- in a thorough build, then reads one byte from every code page of the game library and logs its progress every 4 MiB. iOS closes an app marked `CS_KILL` as soon as it loads a code page that does not match its signature, without a signal or an exception, so the last of these lines names the 4 MiB with the bad page;
+- redirects `pthread_create` in `libkernel.prx`, so it knows the game's first thread, and each thread it creates gets a signal stack;
+- redirects `pthread_attr_setstacksize` there and adds 64 MiB to each host stack. This changes how the game runs: compare a run with the tweak against one without it before drawing conclusions about stack use;
+- gives the game's threads the user-initiated quality of service;
+- measures time in windows of 10 seconds, for 10 minutes: frames shown, batches sent, time each thread waited for the GPU ([`DriverCalls.hpp`](../../tools/ios/stop-report/DriverCalls.hpp)), processor time, the share of the fast cores and the clock rate. In every third window it also samples the 12 busiest threads 100 times a second and lists where they run and wait ([`TimeProfile.hpp`](../../tools/ios/stop-report/TimeProfile.hpp));
+- leaves writes to watched memory to the game libraries while the game runs. Only in every third window do they pass through the tweak, which counts them, so the windows show what that detour costs;
+- receives the app's Mach exceptions, except breakpoints, which LiveContainer uses, on a thread of its own, logs them and passes them on, so a fault is logged even when the faulting thread has no stack left for a signal handler;
+- replaces the Metal device's methods that compile Metal source and create pipelines. It passes every call on and logs those that fail or take over 3 seconds. iOS compiles shaders in a separate process. If that process ends (`XPC_ERROR`), the tweak writes the shader's Metal source to the log and compiles compiles it up to four more times: for size, for size in Metal language 3.2, that with fast math, and unchanged. The next failed shader starts with the setting that worked. This changes how the game runs: a shader compiled with fast math can differ in rare values, and the log names the setting;
+- wraps the functions of `libSceAvPlayer` that set up and run a video, through the runtime's table of library functions. It logs their first calls and results. For `sceAvPlayerInitEx` it passes on a copy of the settings in which the game's functions are replaced by callable ones (`rx::IntegerCallbackFor`), because the libraries of Release 3 call them at guest addresses;
+- wraps `sceAcm_Panner`, `sceAcmBatchStartBuffers` and `sceAcm_ConvReverb_SharedInput`, and logs the arguments, the parameter and gain blocks and the first samples of a few calls that carry sound. The library does not run these jobs yet, and their format is not documented;
+- lets the installed `libSceAudioOut.prx` open several sound streams: when the first one opens, it clears `OnlyHasDefaultOutputDevice` in SDL's audio driver. Newer libraries build SDL with [`cmake/PatchSdlCoreAudio.cmake`](../../cmake/PatchSdlCoreAudio.cmake), which does the same;
+- with `STOP_REPORT_CERTIFICATES=<file>` at build time, writes this list of root certificates to `Documents/rx-certificates.pem` in the app's data and sets `SSL_CERT_FILE`. iOS has no list that an app can read. A packaged player carries the list of the Mac that built it as `TrustedRoots.pem`;
+- measures `half` arithmetic on the phone with a small Metal program: 16,384 rows of additions, multiplications, fused multiply-adds and conversions, compared with exact results. If all agree, it tells the driver that 16-bit floats keep denormals, which MoltenVK does not report, through the `dlsym` import of `libSceAgcDriver.prx`. The driver then uses its native f16 path. Newer libraries measure this themselves (see [ARCHITECTURE.md](ARCHITECTURE.md#native-f16-arithmetic-on-moltenvk));
+- runs a small Metal program in 256 groups of 64 threads and checks that each group consists of two SIMD groups of 32 threads. If so, it tells the driver that compute programs can rely on that width, and the driver uses one lane per invocation for wave64 programs ([`WaveGroups.hpp`](../../tools/ios/stop-report/WaveGroups.hpp)). Newer libraries measure this themselves (see [ARCHITECTURE.md](ARCHITECTURE.md#wave64-compute-on-moltenvk));
+- keeps the Metal source of a shader whose compiler ended, as `Documents/rx-shader-<n>.metal` in the app's data (at most eight), and compiles these at the next start before the game takes the memory. iOS then has them in its cache;
+- starts a thread that logs the memory in use, the memory iOS still allows, the stack the game's first thread has used and where that thread is. It logs every second, then every 5 seconds, for up to 10 minutes. In a thorough build it first samples that thread without pause for 4 seconds, or 20,000 lines, and logs a line whenever the guest return address or the running library changes. It also logs the guest code around each new return address, 512 bytes at a time and up to 1,000 times, because the game's code is not available to whoever reads the report.
+
+If the log ends without any report, something outside the app closed it. iOS usually files a report in Analytics Data then, but not always: of two identical PRAGMATA aborts on 24 December 2026, it filed only the first.
+
+`tools/ios/stop-report/build.sh <folder>` builds `RecompileX-StopReport.dylib` on Linux with clang and lld 18, without an iOS SDK, like the game libraries of `convert_game.py`. `STOP_REPORT_THOROUGH=1` makes the thorough build, for a stop that leaves no report; it delays the start by several seconds and writes megabytes. `tools/ios/stop-report/test.sh` checks the report on the host. To use it, import the library in LiveContainer's Tweaks tab, tap the signing button and start the game. Switch it off afterwards: it loads into every app, and the memory log slows games down.
 
 ### Converting a game on a PC
 

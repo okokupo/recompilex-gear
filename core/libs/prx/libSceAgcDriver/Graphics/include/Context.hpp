@@ -45,6 +45,7 @@ class DescriptorCache;
 class BindlessTable;
 class TextureService;
 class SamplerCache;
+class CopiedWriters;
 class ShaderResources;
 class PlaceholderImages;
 class VertexInputCache;
@@ -237,6 +238,10 @@ struct Context {
     TextureDetiler* detiler = nullptr;
     GpuColorTransfer* colorTransfer = nullptr;
     mutable std::shared_ptr<BufferPool> bufferPool;
+    void DetachBufferPool() const {
+        if (bufferPool != nullptr) devicePool = bufferPool;
+        bufferPool.reset();
+    }
     TextureCache* textureCache = nullptr;
     VkPipelineCache pipelineCache = VK_NULL_HANDLE;
     bool depthClamp = false;
@@ -246,6 +251,7 @@ struct Context {
     std::size_t drawInputsInPlaceBelow = 0;
     bool discreteGpu = false;
     bool integratedGpu = false;
+    bool dedicatedDepthImages = false;
     bool hostPointerImport = true;
     bool dmaBufImport = false;
     bool readTrapsOverHostPointerImports = false;
@@ -266,6 +272,7 @@ struct Context {
     VkDeviceSize (*cacheReclaim)(VkDeviceSize bytes, bool newImage) = nullptr;
     static constexpr std::chrono::milliseconds FruitlessReclaimPause{100};
     std::shared_ptr<std::atomic<std::chrono::steady_clock::rep>> reclaimPausedUntil = std::make_shared<std::atomic<std::chrono::steady_clock::rep>>(0);
+    mutable std::weak_ptr<BufferPool> devicePool;
     RenderCache* renderCache = nullptr;
     DrawQueue* drawQueue = nullptr;
     GraphicsPipelineCache* graphicsPipelines = nullptr;
@@ -308,7 +315,7 @@ struct Context {
     // The device's list of recorded dispatches whose copied written buffers await a CPU write-back
     // (VulkanDevice's State::copiedWriters; the draw counterpart is DrawCopiedWriters): an indirect
     // draw whose records one of them produces reads them on the CPU. Null in tests.
-    const std::vector<std::shared_ptr<ShaderResources>>* copiedWriters = nullptr;
+    const CopiedWriters* copiedWriters = nullptr;
     // The device's resolved entry points (see DeviceFunctions); null until the device set up.
     const DeviceFunctions* functions = nullptr;
     // VK_EXT_descriptor_indexing with non-uniform sampled/storage image array indexing enabled

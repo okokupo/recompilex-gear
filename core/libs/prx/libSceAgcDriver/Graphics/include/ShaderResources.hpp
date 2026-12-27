@@ -48,6 +48,8 @@ struct WriteIndexOutcomes {
 WriteIndexOutcomes WriteIndexOutcomesCounted();
 std::uint64_t ReleaseTextureCaches(std::uint64_t bytes, bool newImage = false);
 std::uint64_t ReleaseIdleStorageImages(std::uint64_t idlePresents);
+std::uint64_t ReleaseIdleSampledTextures(std::uint64_t idlePresents);
+std::vector<std::pair<std::uint64_t, std::uint64_t>> SampledSurfaceSpans();
 std::uint64_t StorageReclaimScans();
 struct StorageTextureBudgetSnapshot {
     std::optional<std::uint32_t> heap;
@@ -98,15 +100,23 @@ void LastRecordIndices(std::span<const void* const> logged, std::span<const void
 // to date with guest memory before it is returned.
 std::shared_ptr<StorageTexture> CachedStorageSurface(const Context& context, const GuestTextureResource& resource);
 const ShaderRecompiler::ImageOverwriteDispatch*& OverwriteDispatch();
+std::uint64_t& NamedDispatch();
 class OverwriteDispatchScope {
 public:
-    explicit OverwriteDispatchScope(const ShaderRecompiler::ImageOverwriteDispatch* dispatch) : previous(OverwriteDispatch()) { OverwriteDispatch() = dispatch; }
-    ~OverwriteDispatchScope() { OverwriteDispatch() = previous; }
+    explicit OverwriteDispatchScope(const ShaderRecompiler::ImageOverwriteDispatch* dispatch, std::uint64_t program = 0) : previous(OverwriteDispatch()), previousProgram(NamedDispatch()) {
+        OverwriteDispatch() = dispatch;
+        NamedDispatch() = program;
+    }
+    ~OverwriteDispatchScope() {
+        OverwriteDispatch() = previous;
+        NamedDispatch() = previousProgram;
+    }
     OverwriteDispatchScope(const OverwriteDispatchScope&) = delete;
     OverwriteDispatchScope& operator=(const OverwriteDispatchScope&) = delete;
 
 private:
     const ShaderRecompiler::ImageOverwriteDispatch* previous;
+    std::uint64_t previousProgram;
 };
 std::shared_ptr<StorageTexture> CachedStorageLayers(const Context& context, const GuestTextureResource& resource, std::uint32_t firstLayer, std::uint32_t layerCount);
 // Whether `image` is still the storage cache's image of its surface (what CachedStorageSurface
@@ -389,6 +399,7 @@ public:
     std::size_t CopiedBytes() const { return guestMemory.CopiedBytes(); }
     bool WritesOverlap(std::uint64_t address, std::size_t bytes) const { return guestMemory.WritesOverlap(address, bytes); }
     bool CopiedWritesOverlap(std::uint64_t address, std::size_t bytes) const { return guestMemory.CopiedWritesOverlap(address, bytes); }
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> CopiedWriteRanges() const { return guestMemory.CopiedWriteRanges(); }
     // Whether a region the recorded work reads in place through a host import overlaps the range.
     bool ReadsOverlap(std::uint64_t address, std::size_t bytes) const;
     // The recorder's hazard tracker inputs (Recorder::NoteAccess): the written elements' guest
@@ -641,6 +652,7 @@ private:
     // is its bufferAtomic (see GuestBufferMemory::AddWritable).
     std::size_t addGuestBuffer(std::span<const std::uint32_t> words, const ColorTarget* target, std::uint64_t indexAddress, std::size_t indexBytes, bool written, bool atomic, bool read, std::uint32_t extent);
     std::uint64_t guestBufferBytes(std::span<const std::uint32_t> words) const;
+    void takeDescribedMemoryIntoUse(std::span<const CompiledShader> shaders) const;
     std::size_t addDataBuffer(std::span<const std::uint32_t> words);
     void requireGuestBuffers(std::span<const MovedBuffer> moved = {}) const;
     bool movedInPlace(Recorder& recorder, const Allocation& item, std::uint64_t address, std::uint64_t size, MovedBuffer& entry, bool counted = true) const;

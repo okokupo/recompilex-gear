@@ -35,8 +35,8 @@ def command(command_type, body):
     return struct.pack("<II", command_type, size) + body + bytes(size - 8 - len(body))
 
 
-def build_version():
-    return command(0x32, struct.pack("<IIII", 2, 18 << 16, (26 << 16) | (5 << 8), 0))
+def build_version(major=26, minor=5):
+    return command(0x32, struct.pack("<IIII", 2, 18 << 16, (major << 16) | (minor << 8), 0))
 
 
 def rpath(path):
@@ -70,6 +70,13 @@ def make_fixture(root):
     }
     (framework / "Info.plist").write_bytes(plistlib.dumps(reference_info))
     (framework / "Info.plist").chmod(0o644)
+    fixture = app / "RecompileX-Plaintext-CNT-self-test.cnt"
+    for path in (fixture, fixture.with_name(fixture.name + ".sha256"),
+                 fixture.with_name(fixture.name + ".selftest-manifest")):
+        path.unlink(missing_ok=True)
+    subprocess.run((sys.executable, str(Path(verify_artifacts.__file__).with_name("create-synthetic-cnt-fixture.py")),
+                    str(fixture)), check=True, capture_output=True, text=True)
+    fixture.with_name(fixture.name + ".sha256").unlink()
     main_commands = [build_version(), rpath("@executable_path/Frameworks")]
     main_commands.extend(dylib_command(0x0C, path) for path in DEPENDENCIES)
     main = make_macho(2, main_commands)
@@ -156,6 +163,18 @@ def signature_image(state, file_type=2):
 
 
 class RxProbeArtifactVerificationTests(unittest.TestCase):
+    def test_accepts_actual_flat_ios_bundle_resource_layout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app, ipa, wrapper = make_fixture(Path(directory))
+            self.assertTrue((app / verify_artifacts.SELF_TEST_FIXTURE).is_file())
+            self.assertTrue((app / verify_artifacts.SELF_TEST_MANIFEST).is_file())
+            self.assertFalse((app / "Resources").exists())
+            with zipfile.ZipFile(ipa) as archive:
+                members = set(archive.namelist())
+            self.assertIn("Payload/RxProbe.app/" + verify_artifacts.SELF_TEST_FIXTURE, members)
+            self.assertIn("Payload/RxProbe.app/" + verify_artifacts.SELF_TEST_MANIFEST, members)
+            verify_artifacts.verify_artifacts(app, ipa, wrapper, SOURCE_REVISION, "26.6", "17F113", "26.5")
+
     def test_valid_artifact_records_binary_hashes_and_runtime_dependencies(self):
         with tempfile.TemporaryDirectory() as directory:
             app, ipa, wrapper = make_fixture(Path(directory))
@@ -165,7 +184,15 @@ class RxProbeArtifactVerificationTests(unittest.TestCase):
             self.assertEqual(manifest["bundle"]["main"]["codeSignatureState"], "absent")
             self.assertIn("@executable_path/Frameworks", manifest["bundle"]["main"]["runpaths"])
             self.assertEqual(manifest["bundle"]["reference"]["installName"], "@rpath/RxReference.framework/RxReference")
+            self.assertEqual(manifest["bundle"]["plaintextSelfTest"][verify_artifacts.SELF_TEST_FIXTURE]["bytes"], 278880)
+            self.assertEqual(manifest["bundle"]["plaintextSelfTest"][verify_artifacts.SELF_TEST_MANIFEST]["sha256"],
+                             verify_artifacts.SELF_TEST_MANIFEST_SHA256)
+            self.assertIn(verify_artifacts.SELF_TEST_FIXTURE, manifest["bundle"]["files"])
+            self.assertIn(verify_artifacts.SELF_TEST_MANIFEST, manifest["bundle"]["files"])
             self.assertEqual(manifest["bundle"]["files"]["RxProbe"]["sha256"], verify_artifacts.digest((app / "RxProbe").read_bytes()))
+            with zipfile.ZipFile(ipa) as archive:
+                for resource in (verify_artifacts.SELF_TEST_FIXTURE, verify_artifacts.SELF_TEST_MANIFEST):
+                    self.assertEqual(archive.read("Payload/RxProbe.app/" + resource), (app / resource).read_bytes())
             output = Path(directory) / "manifest.json"
             subprocess.run((sys.executable, str(Path(verify_artifacts.__file__).resolve()),
                             "--app", str(app), "--ipa", str(ipa), "--zip", str(wrapper),
@@ -175,6 +202,47 @@ class RxProbeArtifactVerificationTests(unittest.TestCase):
             written = json.loads(output.read_text())
             self.assertEqual(written["ipa"]["sha256"], manifest["ipa"]["sha256"])
             self.assertEqual(written["toolchain"]["xcodeBuild"], "17F113")
+
+    def test_requires_both_embedded_self_test_resources(self):
+        for resource in (verify_artifacts.SELF_TEST_FIXTURE, verify_artifacts.SELF_TEST_MANIFEST):
+            with self.subTest(resource=resource), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                app, ipa, wrapper = make_fixture(root)
+                (app / resource).unlink()
+                refresh_archives(root, app, ipa, wrapper)
+                with self.assertRaisesRegex(ValueError, "embedded self-test resources"):
+                    verify_artifacts.verify_artifacts(app, ipa, wrapper, SOURCE_REVISION, "26.6", "17F113", "26.5")
+
+    def test_rejects_changed_self_test_fixture_or_manifest(self):
+        for relative in (verify_artifacts.SELF_TEST_FIXTURE, verify_artifacts.SELF_TEST_MANIFEST):
+            with self.subTest(relative=relative), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                app, ipa, wrapper = make_fixture(root)
+                path = app / relative
+                path.write_bytes(path.read_bytes() + b"changed")
+                refresh_archives(root, app, ipa, wrapper)
+                with self.assertRaisesRegex(ValueError, "unexpected SHA-256"):
+                    verify_artifacts.verify_artifacts(app, ipa, wrapper, SOURCE_REVISION, "26.6", "17F113", "26.5")
+
+    def test_rejects_flat_self_test_resource_permission_mismatch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            app, ipa, wrapper = make_fixture(root)
+            rewritten = root / "resource-mode.ipa"
+            target = "Payload/RxProbe.app/" + verify_artifacts.SELF_TEST_FIXTURE
+            with zipfile.ZipFile(ipa) as source, zipfile.ZipFile(rewritten, "w") as output:
+                for info in source.infolist():
+                    member = zipfile.ZipInfo(info.filename, info.date_time)
+                    member.compress_type = info.compress_type
+                    member.external_attr = info.external_attr
+                    if info.filename == target:
+                        member.external_attr = 0o100600 << 16
+                    output.writestr(member, source.read(info.filename))
+            rewritten.replace(ipa)
+            with zipfile.ZipFile(wrapper, "w", zipfile.ZIP_DEFLATED) as archive:
+                archive.write(ipa, ipa.name)
+            with self.assertRaisesRegex(ValueError, "permissions differ"):
+                verify_artifacts.verify_artifacts(app, ipa, wrapper, SOURCE_REVISION, "26.6", "17F113", "26.5")
 
     def test_validates_embedded_player_update(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -189,6 +257,24 @@ class RxProbeArtifactVerificationTests(unittest.TestCase):
             self.assertEqual(manifest["bundle"]["playerUpdate"]["sha256"], verify_artifacts.digest(player))
             self.assertEqual(manifest["bundle"]["playerUpdate"]["codeSignatureState"], "absent")
             self.assertEqual(manifest["bundle"]["files"]["PlayerUpdate.zip"]["sha256"], manifest["bundle"]["playerUpdate"]["archiveSHA256"])
+
+    def test_expects_the_player_update_at_its_own_sdk(self):
+        frameworks = [dylib_command(0x0C, f"/System/Library/Frameworks/{name}.framework/{name}") for name in ("UIKit", "Foundation", "QuartzCore")]
+        with tempfile.TemporaryDirectory() as directory:
+            update = Path(directory) / "PlayerUpdate.zip"
+            for version, accepted in (((26, 5), True), ((27, 3), False)):
+                with self.subTest(version=version):
+                    with zipfile.ZipFile(update, "w") as archive:
+                        for name, data, mode in (("RxPlayer", make_macho(2, [build_version(*version), *frameworks]), 0o100755),
+                                                 ("RecompileXLibrary.json", b'{"format":1}\n', 0o100644)):
+                            info = zipfile.ZipInfo(name)
+                            info.external_attr = mode << 16
+                            archive.writestr(info, data)
+                    if accepted:
+                        self.assertEqual(verify_artifacts.verify_player_update(update, (27, 3))["sdk"], "26.5.0")
+                    else:
+                        with self.assertRaisesRegex(ValueError, "linked with SDK 27.3.0, expected 26.5"):
+                            verify_artifacts.verify_player_update(update, (27, 3))
 
     def test_rejects_signed_or_unexpected_player_update(self):
         cases = (({"image": signature_image("ad-hoc-signed")}, "player update executable is signed"),

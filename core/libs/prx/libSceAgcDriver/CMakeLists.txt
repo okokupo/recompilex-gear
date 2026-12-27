@@ -362,6 +362,7 @@ endfunction()
 set(agcDepthTransferShaderHeaders)
 agc_embedded_shader(DepthToStorage.comp DepthToStorage DEPTH_TO_STORAGE_SPV agcDepthTransferShaderHeaders)
 agc_embedded_shader(DepthConvert.comp DepthConvert DEPTH_CONVERT_SPV agcDepthTransferShaderHeaders)
+agc_embedded_shader(DepthSamplesToMemory.comp DepthSamplesToMemory DEPTH_SAMPLES_TO_MEMORY_SPV agcDepthTransferShaderHeaders)
 agc_embedded_shader(DepthD24Lookup.frag DepthD24LookupFrag D16S8_D24_LOOKUP_FRAG_SPV agcDepthTransferShaderHeaders)
 set(agcStagingCopyBackBoundShaderHeaders)
 agc_embedded_shader(StagingCopyBackBound.comp StagingCopyBackBound STAGING_COPY_BACK_BOUND_SPV agcStagingCopyBackBoundShaderHeaders)
@@ -540,7 +541,9 @@ set(agcDriverSources
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/Float16NanProbe.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/FloatFlushProbe.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/FloatProbeTolerance.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/Float16ArithmeticProbe.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/Float16ConversionProbe.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/WaveSpanProbe.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/AspectFit.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/PresentationScaler.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/PresentationPass.cpp
@@ -549,6 +552,7 @@ set(agcDriverSources
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/KeyboardOverlay.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/PadStatusOverlay.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/Screenshot.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/CopiedWriters.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/Draw.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/DepthSurface.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/DeviceImageKeys.cpp
@@ -565,6 +569,7 @@ set(agcDriverSources
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/PipelineLibrary.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/PipelineCache.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/PipelineJournal.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/RefusedPipeline.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/MeshInterfaceTrim.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/VertexFormatUnpack.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/ProcessMemoryTrim.cpp
@@ -607,6 +612,14 @@ set(agcDriverSources
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/StagedMerge.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/BarrierBatch.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/UnitShadow.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/UnusedMemory.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/FileMemory.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/GpuPace.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/PictureReport.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/WorkingSetRoom.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/SharedAtomicOrder.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/SpirvLoops.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/LoopLimit.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/Sampler.cpp
         ${agcSampleOrderShaderHeaders}
         ${agcTextureDetileShaderHeader}

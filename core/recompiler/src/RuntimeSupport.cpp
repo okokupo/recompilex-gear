@@ -109,15 +109,37 @@ void UnknownTarget(GuestContext* context, std::uint64_t address, std::uint64_t t
 #if !defined(_WIN32)
     Dl_info info{};
     if (dladdr(reinterpret_cast<const void*>(target), &info) != 0 && info.dli_fname != nullptr) {
+        const auto imageBase = reinterpret_cast<std::uint64_t>(info.dli_fbase);
+        const char* imageName = info.dli_fname;
+        for (const char* character = info.dli_fname; *character != '\0'; ++character)
+            if (*character == '/') imageName = character + 1;
         const char* const kind = PageIsExecutable(target) ? "the target is host code in" : "the target is non-executable data in";
-        std::fprintf(stderr, "rx: %s %s at offset 0x%" PRIx64 ", symbol %s, with no bridge\n", kind, info.dli_fname,
+        std::fprintf(stderr, "rx: %s %s at offset 0x%" PRIx64 ", symbol %s, with no bridge\n", kind, imageName,
             target - reinterpret_cast<std::uint64_t>(info.dli_fbase), info.dli_sname != nullptr ? info.dli_sname : "(none)");
+        if (info.dli_saddr != nullptr) {
+            const auto symbolAddress = reinterpret_cast<std::uint64_t>(info.dli_saddr);
+            const char* direction = target >= symbolAddress ? "+" : "-";
+            const auto distance = target >= symbolAddress ? target - symbolAddress : symbolAddress - target;
+            std::fprintf(stderr,
+                "rx: unresolved transfer target resolves in loaded image %s at image offset 0x%" PRIx64
+                ", nearest symbol %s at image offset 0x%" PRIx64 " (target delta %s0x%" PRIx64
+                "); image resolution does not establish executable code or a registered bridge\n",
+                imageName, target - imageBase, info.dli_sname != nullptr ? info.dli_sname : "(none)", symbolAddress - imageBase, direction, distance);
+        } else {
+            std::fprintf(stderr,
+                "rx: unresolved transfer target resolves in loaded image %s at image offset 0x%" PRIx64
+                ", with no nearest dynamic symbol; image resolution does not establish executable code or a registered bridge\n",
+                imageName, target - imageBase);
+        }
     }
 #endif
     if (const std::uint64_t base = ModuleBaseOf(target); base != 0)
         std::fprintf(stderr, "rx: the target lies inside the registered guest image, target module offset 0x%" PRIx64 "\n", target - base);
-    if (address == 0) Stop(nullptr, "host call to guest code with no translation", target, target);
-    Stop(context, "branch to code with no translation", address, target);
+    if (address == 0) {
+        std::fprintf(stderr, "rx: host call to guest code with no translation\n");
+        Stop(nullptr, "control transfer target has no translated entry or bridge", target, target);
+    }
+    Stop(context, "control transfer target has no translated entry or bridge", address, target);
 }
 
 #if !defined(_WIN32)

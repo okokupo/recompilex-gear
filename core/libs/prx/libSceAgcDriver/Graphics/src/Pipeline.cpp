@@ -12,6 +12,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/DepthSurface.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PipelineSpecialization.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MeshInterfaceTrim.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/RefusedPipeline.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/SampleOrder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/RuntimeSwitches.hpp"
@@ -138,7 +139,7 @@ void LogPipelineBuildStart(std::string_view kind, std::span<const CompiledShader
     writeBuildStart(PipelineBuildStartLine(currentThreadHash(), kind, shaders));
 }
 
-void ReportRefusedPipeline(VkResult result, const State& state, std::span<const CompiledShader> shaders) {
+void RequirePipelineBuilt(VkResult result, const State& state, std::span<const CompiledShader> shaders) {
     if (result == VK_SUCCESS) return;
     std::string sizes;
     if (state.stages.mesh) {
@@ -146,6 +147,8 @@ void ReportRefusedPipeline(VkResult result, const State& state, std::span<const 
         sizes = "; mesh group: " + std::to_string(mesh.threadsPerGroup) + " threads, " + std::to_string(mesh.maxVertices) + " vertices, " + std::to_string(mesh.maxPrimitives) + " primitives, " + std::to_string(mesh.ldsSizeDwords * 4u) + " bytes of guest shared memory";
     }
     std::fprintf(stderr, "[pipeline] the graphics driver refused a pipeline (Vulkan result %d)%s; %s\n", static_cast<int>(result), sizes.c_str(), PipelineBuildStartLine(currentThreadHash(), "graphics", shaders).c_str());
+    if (result == VK_ERROR_DEVICE_LOST) Check(result, "vkCreateGraphicsPipelines");
+    throw PipelineRefused("AGC graphics: vkCreateGraphicsPipelines: Vulkan result " + std::to_string(static_cast<int>(result)));
 }
 
 void LogComputePipelineBuildStart(const ShaderRecompiler::RecompileResult& shader, std::uint64_t programAddress) {
@@ -216,6 +219,10 @@ void LogPipelineStatistics_nid_no_patch(const Context& context, VkPipeline pipel
 
 bool HasStencil(VkFormat format) {
     return format == VK_FORMAT_D16_UNORM_S8_UINT || format == VK_FORMAT_D24_UNORM_S8_UINT || format == VK_FORMAT_D32_SFLOAT_S8_UINT || format == VK_FORMAT_S8_UINT;
+}
+
+bool HasDepthOrStencil(VkFormat format) {
+    return HasStencil(format) || format == VK_FORMAT_D16_UNORM || format == VK_FORMAT_X8_D24_UNORM_PACK32 || format == VK_FORMAT_D32_SFLOAT;
 }
 
 Framebuffer::Framebuffer(const Context& context, VkRenderPass renderPass, std::span<const VkImageView> targets, VkExtent2D extent, std::uint32_t layers) : context(context) {
@@ -1415,26 +1422,23 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         if (libraries) pipeline = LinkPipelineFromLibraries(context, pipelineInfo, rendering, layoutInfo, keys, &optimized, false, _modules);
         else {
             auto pipelineCacheLock = context.LockPipelineCacheForUse();
-            const auto created = PipelineFailure::Counted(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines"))(context.device, pipelineCache, 1, &pipelineInfo, nullptr, &pipeline);
+            const auto created = PipelineCreateResult(PipelineFailure::Counted(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines"))(context.device, pipelineCache, 1, &pipelineInfo, nullptr, &pipeline));
             if (!shaders.empty() && shaders.front().stage == ShaderRecompiler::ShaderStage::Mesh) SnapshotDiagnostic::Note(SnapshotDiagnostic::Event::Pipeline, SnapshotDiagnostic::PipelineFormat, int(created));
-            ReportRefusedPipeline(created, state, shaders);
-            Check(created, "vkCreateGraphicsPipelines");
+            RequirePipelineBuilt(created, state, shaders);
         }
         if (alternateAlpha) {
             blend.pAttachments = secondChannels.data();
             auto pipelineCacheLock = context.LockPipelineCacheForUse();
-            const auto created = PipelineFailure::Counted(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines"))(context.device, pipelineCache, 1, &pipelineInfo, nullptr, &secondChannel);
+            const auto created = PipelineCreateResult(PipelineFailure::Counted(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines"))(context.device, pipelineCache, 1, &pipelineInfo, nullptr, &secondChannel));
             if (!shaders.empty() && shaders.front().stage == ShaderRecompiler::ShaderStage::Mesh) SnapshotDiagnostic::Note(SnapshotDiagnostic::Event::Pipeline, SnapshotDiagnostic::PipelineFormat, int(created));
-            ReportRefusedPipeline(created, state, shaders);
-            Check(created, "vkCreateGraphicsPipelines");
+            RequirePipelineBuilt(created, state, shaders);
         }
         if (state.depthBiasPerFace) {
             raster.cullMode = VK_CULL_MODE_FRONT_BIT;
             auto pipelineCacheLock = context.LockPipelineCacheForUse();
-            const auto created = PipelineFailure::Counted(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines"))(context.device, pipelineCache, 1, &pipelineInfo, nullptr, &backFaces);
+            const auto created = PipelineCreateResult(PipelineFailure::Counted(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines"))(context.device, pipelineCache, 1, &pipelineInfo, nullptr, &backFaces));
             if (!shaders.empty() && shaders.front().stage == ShaderRecompiler::ShaderStage::Mesh) SnapshotDiagnostic::Note(SnapshotDiagnostic::Event::Pipeline, SnapshotDiagnostic::PipelineFormat, int(created));
-            ReportRefusedPipeline(created, state, shaders);
-            Check(created, "vkCreateGraphicsPipelines");
+            RequirePipelineBuilt(created, state, shaders);
         }
         for (const auto module : _modules) context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(context.device, module, nullptr);
         _modules.clear();
@@ -2016,6 +2020,14 @@ void reportPipelines(PipelineStore& store) {
     store.hits = store.misses = store.uncached = store.evicted = 0;
 }
 
+std::size_t shaderWords(std::span<const CompiledShader> shaders) {
+    std::size_t words = 0;
+    for (const auto& shader : shaders) {
+        if (shader.program != nullptr) words += shader.program->spirv.size();
+    }
+    return words;
+}
+
 }
 
 std::shared_ptr<Pipeline> CachedPipeline(const Context& context, const State& state, const VertexInputLayout& vertexInput, const ShaderResources& resources, std::span<const CompiledShader> shaders, VkImageLayout attachmentLayout) {
@@ -2113,8 +2125,11 @@ std::shared_ptr<Pipeline> CachedPipeline(const Context& context, const State& st
     // Built outside the mutex: a draw that finds its pipeline resident is not held behind another
     // thread's build (the journal replay builds here too), and a device's driver compiles in
     // parallel when several threads build at once.
-    auto pipeline = std::make_shared<Pipeline>(context, state, vertexInput, resources, shaders, attachmentLayout);
     const bool replaying = PipelineJournalReplaying();
+    const auto record = [&] {
+        if (PipelineJournalEnabled() && !replaying && state.tessellationCapture == nullptr) RecordGraphicsPipeline(MakeGraphicsPipelineRecipe(state, vertexInput, resources, shaders, attachmentLayout), shaders);
+    };
+    auto pipeline = BuildRefusablePipeline(context, shaderWords(shaders), !replaying, [&] { return std::make_shared<Pipeline>(context, state, vertexInput, resources, shaders, attachmentLayout); }, record);
     {
         std::lock_guard lock(store.mutex);
         if (pipeline->NarrowLibraryKeys() != narrowLibraryKeys) {
@@ -2163,7 +2178,7 @@ std::shared_ptr<Pipeline> CachedPipeline(const Context& context, const State& st
         if (storeHash != nullptr && store.index.contains(hash)) *storeHash = hash;
     }
     if (created != nullptr) *created = true;
-    if (PipelineJournalEnabled() && !PipelineJournalReplaying() && state.tessellationCapture == nullptr) RecordGraphicsPipeline(MakeGraphicsPipelineRecipe(state, vertexInput, resources, shaders, attachmentLayout), shaders);
+    record();
     return pipeline;
 }
 

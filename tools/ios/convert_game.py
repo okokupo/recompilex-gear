@@ -481,9 +481,11 @@ def main():
     parts = args.parts or max(32, args.jobs * 4)
     translated = work / "translated"
     translated.mkdir(exist_ok=True)
-    for stale in translated.glob("Part*.cpp"):
+    for stale in [*translated.glob("Part*.cpp"), *translated.glob("Entries*.cpp")]:
         stale.unlink()
-    run([rx, app, "--output-dir", translated, "--parts", parts, "--report", *seed_options(args)])
+    plan = REPO / "tools" / "ios" / "convert" / "memory-plans" / f"{title_id(game)}.txt"
+    run([rx, app, "--output-dir", translated, "--parts", parts, "--application-area-end", "0x8400000000", "--report",
+         *seed_options(args), *(["--memory-plan", plan] if plan.is_file() else [])])
     entry, _ = elf_entry_and_low(source / "eboot.elf")
     _, low = elf_entry_and_low(app)
     image = work / "image"
@@ -493,7 +495,7 @@ def main():
              "-nostdinc", "-nostdinc++", "-DRX_FREESTANDING", "-I", RX_HEADERS]
     sources = [*translated.glob("*.cpp"), image / "Image.cpp"]
     objects = work / "objects"
-    for stale in objects.glob("Part*.o") if objects.exists() else []:
+    for stale in [*objects.glob("Part*.o"), *objects.glob("Entries*.o")] if objects.exists() else []:
         if not (translated / (stale.stem + ".cpp")).exists():
             stale.unlink()
     budget, available = args.compile_budget_mb << 20, available_memory()
