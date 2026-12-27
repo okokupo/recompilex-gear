@@ -7878,7 +7878,7 @@ std::shared_ptr<ComputePipelineObjects> VulkanDevice::createComputePipeline(cons
         if (PipelineFailure::Creation(error.what())) {
             const auto identity = Graphics::DescribedPipelineIdentity(shader);
             const char* source = origin == ComputeBuildOrigin::Ahead ? "ahead" : origin == ComputeBuildOrigin::JournalReplay ? "journal" : "use";
-            PipelineFailure::Compute({"compute", 0, identity.high, identity.low, programAddress, transformed.empty() ? shader.spirv.Words() : std::span<const std::uint32_t>(transformed), source}, origin != ComputeBuildOrigin::AtUse, [&] {
+            PipelineFailure::Compute({"compute", 0, identity.high, identity.low, programAddress, transformed.empty() ? shader.spirv.Words() : std::span<const std::uint32_t>(transformed), source, state->graphicsPipelineLibrary ? 0u : 0x8000u}, origin != ComputeBuildOrigin::AtUse, [&] {
                 const auto binding = context.descriptorCache ? context.descriptorCache->BindingFlags(setLayout) : std::nullopt;
                 auto capture = computePipelineCapture(shader, layoutKey, binding ? std::span<const VkDescriptorBindingFlags>(*binding) : std::span<const VkDescriptorBindingFlags>{}, pushStages);
                 if (!transformed.empty()) capture.spirv = transformed;
@@ -7906,21 +7906,25 @@ VkPipeline VulkanDevice::specializedComputePipeline(const Graphics::Context& con
     VkPipeline pipeline = VK_NULL_HANDLE;
     std::vector<std::uint32_t> transformed;
     try {
-        module = createComputeModule(shader, programAddress, transformed);
-        if (Graphics::PipelineBuildStartLogging()) Graphics::LogComputePipelineBuildStart(shader, programAddress);
         Graphics::BuildRefusablePipeline(context, shader.spirv.size(), !buildingAhead, [&] {
             try {
+                if (!module) {
+                    transformed.clear();
+                    module = createComputeModule(shader, programAddress, transformed);
+                    if (Graphics::PipelineBuildStartLogging()) Graphics::LogComputePipelineBuildStart(shader, programAddress);
+                }
                 CreateComputePipeline(state->device, state->DeviceFunction<PFN_vkCreateComputePipelines>("vkCreateComputePipelines"), context.pipelineCache, module, objects.layout, computePipelineFlags(), computeStageFlags(shader), specialization.Info(), computeSubgroupSize(shader), &pipeline, context.pipelineCacheSynchronization);
             } catch (const std::exception& error) {
                 if (PipelineFailure::Creation(error.what())) {
                     const auto identity = Graphics::DescribedPipelineIdentity(shader);
-                    PipelineFailure::Compute({"compute", 0, identity.high, identity.low, programAddress, transformed.empty() ? shader.spirv.Words() : std::span<const std::uint32_t>(transformed), "variant"}, false, [&] {
+                    PipelineFailure::Compute({"compute", 0, identity.high, identity.low, programAddress, transformed.empty() ? shader.spirv.Words() : std::span<const std::uint32_t>(transformed), "variant", state->graphicsPipelineLibrary ? 0u : 0x8000u}, false, [&] {
                         const auto binding = context.descriptorCache ? context.descriptorCache->BindingFlags(objects.resourcesLayout) : std::nullopt;
                         auto capture = computePipelineCapture(shader, objects.diagnosticLayout, binding ? std::span<const VkDescriptorBindingFlags>(*binding) : std::span<const VkDescriptorBindingFlags>{}, objects.diagnosticPush);
                         if (!transformed.empty()) capture.spirv = transformed;
                         for (auto& value : capture.specialization) for (const auto& extra : replaced) if (value.id == extra.id) value.value = extra.value;
                         return capture;
                     });
+                    if (!module && PipelineFailure::RefusedModule(error.what())) throw Graphics::PipelineRefused(error.what());
                 }
                 throw;
             }

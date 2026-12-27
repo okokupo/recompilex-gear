@@ -5,6 +5,9 @@
 
 namespace {
 std::string logText;
+VKAPI_ATTR VkResult VKAPI_CALL RefuseModule(VkDevice, const VkShaderModuleCreateInfo*, const VkAllocationCallbacks*, VkShaderModule*) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+}
 int CaptureLog(std::FILE*, const char* text, std::size_t length) {
     logText.append(text, length);
     return 0;
@@ -41,6 +44,27 @@ int main() {
     capture.sets.push_back({0, {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, 0}}});
     capture.pushConstants.push_back({VK_SHADER_STAGE_COMPUTE_BIT, 0, 16});
     const Fault::Origin origin({31, 52, 77, 32});
+    CheckTest(Fault::LiteralGroupSize(capture.spirv) == std::array<std::uint32_t, 3>{1, 1, 1}, "literal group size missing");
+    CheckTest(Fault::LiteralGroupSize(std::span(capture.spirv).first(18)) == std::array<std::uint32_t, 3>{}, "truncated local size accepted");
+    {
+        Fault::BuildTrace trace;
+        ++trace.attempts;
+        Fault::Counted(&RefuseModule)(VK_NULL_HANDLE, nullptr, nullptr, nullptr);
+        CheckTest(Fault::RefusedModule("AGC graphics: vkCreateShaderModule: Vulkan result -3"), "module rejection bypasses retry");
+        CheckTest(!Fault::RefusedModule("vkCreateShaderModule: Vulkan result -4") && !Fault::RefusedModule("vkCreateShaderModule: Vulkan result -30"), "wrong retry classification");
+        CheckTest(trace.rejected && trace.modules == 1 && !trace.pipelines && Fault::last.module, "module refusal not counted");
+        {
+            Fault::BuildTrace inner;
+            ++inner.attempts;
+            Fault::Counted([] { return VK_SUCCESS; })();
+            Fault::EffectiveResult(VK_ERROR_OUT_OF_HOST_MEMORY);
+            CheckTest(inner.pipelines == 1 && Fault::last.raw == VK_SUCCESS && Fault::last.result == VK_ERROR_OUT_OF_HOST_MEMORY, "stale injected result");
+        }
+        ++trace.attempts;
+        Fault::Counted([] { return VK_SUCCESS; })();
+        CheckTest(Fault::building == &trace && trace.modules == 1 && trace.pipelines == 1 && trace.result == VK_SUCCESS, "nested retry leaked");
+    }
+    CheckTest(!Fault::building, "build scope leaked");
     Fault::Waiting ticket;
     std::atomic<bool> in{false}, finish{false};
     std::thread other([&] { Fault::Counted([&] {

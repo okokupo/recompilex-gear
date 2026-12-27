@@ -2,7 +2,9 @@
 
 #include "prx/libSceAgcDriver/Execution/include/ComputePipelineCapture.hpp"
 #include "prx/libc/include/Shutdown.hpp"
+#include <array>
 #include <atomic>
+#include <type_traits>
 #include <chrono>
 #include <cstdio>
 #include <exception>
@@ -37,8 +39,38 @@ struct Counts {
     int result = 0;
     unsigned running = 0, waiting = 0;
     Word micros = 0;
+    int raw = 0;
+    bool module = false;
 };
 inline thread_local Counts last{};
+
+struct BuildTrace;
+inline thread_local BuildTrace* building = nullptr;
+struct BuildTrace {
+    BuildTrace* previous = std::exchange(building, this);
+    int exceptions = std::uncaught_exceptions();
+    unsigned attempts = 0, modules = 0, pipelines = 0;
+    bool rejected = false;
+    int result = 0;
+    BuildTrace() = default;
+    BuildTrace(const BuildTrace&) = delete;
+    BuildTrace& operator=(const BuildTrace&) = delete;
+    ~BuildTrace() {
+        building = previous;
+        if (!rejected) return;
+        std::fprintf(stderr, "[pipeline] final=%s attempts=%u moduleCalls=%u pipelineCalls=%u lastVkResult=%d dispatch=%llu submission=%llu queue=%x\n",
+            std::uncaught_exceptions() > exceptions ? "failed" : "success", attempts, modules, pipelines, result, current.dispatch, current.submission, current.queue);
+        std::fflush(stderr);
+    }
+};
+
+inline void EffectiveResult(VkResult result) noexcept {
+    last.result = int(result);
+    if (building) {
+        building->result = last.result;
+        if (result != VK_SUCCESS) building->rejected = true;
+    }
+}
 
 template<class Function> auto Counted(Function fn) {
     return [fn](auto... args) {
@@ -46,12 +78,20 @@ template<class Function> auto Counted(Function fn) {
         ++active;
         struct Leave { ~Leave() { --active; } } leave;
         const auto result = fn(args...);
-        if (result != VK_SUCCESS) {
-            const auto elapsed = std::chrono::steady_clock::now() - start;
-            last = {int(result), active.load(), queued.load(), static_cast<Word>(std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count())};
+        constexpr bool module = std::is_same_v<Function, PFN_vkCreateShaderModule>;
+        if (building) {
+            if (module) ++building->modules;
+            else ++building->pipelines;
         }
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        last = {int(result), active.load(), queued.load(), static_cast<Word>(std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count()), int(result), module};
+        EffectiveResult(result);
         return result;
     };
+}
+
+inline bool RefusedModule(std::string_view text) noexcept {
+    return last.module && last.result == VK_ERROR_INITIALIZATION_FAILED && text.ends_with("vkCreateShaderModule: Vulkan result -3");
 }
 
 inline bool Creation(std::string_view text) noexcept {
@@ -101,7 +141,18 @@ struct Module {
     Word high, low, program;
     std::span<const std::uint32_t> words;
     const char* origin;
+    unsigned generatorXor = 0;
 };
+
+inline std::array<std::uint32_t, 3> LiteralGroupSize(std::span<const std::uint32_t> words) {
+    for (std::size_t at = 5; at < words.size();) {
+        const auto count = words[at] >> 16u;
+        if (!count || count > words.size() - at) break;
+        if (count == 6 && (words[at] & 0xffffu) == 16 && words[at + 2] == 17) return {words[at + 3], words[at + 4], words[at + 5]};
+        at += count;
+    }
+    return {};
+}
 
 struct Archive {
     static constexpr std::size_t FileLimit = 36u << 20;
@@ -126,9 +177,12 @@ template<class Save> void Record(Module module, bool background, Save save) noex
     auto& saved = background ? backgroundSaved : foregroundSaved;
     const bool first = !saved.exchange(true);
     if (!first && reports.fetch_add(1) >= 14) return;
+    const auto attempt = building ? building->attempts : 1u;
+    const auto group = LiteralGroupSize(module.words);
     char metadata[768]{};
-    std::snprintf(metadata, sizeof(metadata), "kind=%s stage=%u module=%016llx%016llx words=%zu prog=0x%llx vkResult=%d fnv=%016llx dispatch=%llu submission=%llu queue=%x origin=%s",
-        module.kind, module.stage, module.high, module.low, module.words.size(), module.program, counts.result, Fingerprint(module.words), current.dispatch, current.submission, current.queue, module.origin);
+    std::snprintf(metadata, sizeof(metadata), "kind=%s stage=%u module=%016llx%016llx words=%zu prog=0x%llx vkResult=%d fnv=%016llx dispatch=%llu submission=%llu queue=%x origin=%s operation=%s groupSize=%ux%ux%u generatorXor=0x%x rawVkResult=%d attempt=%u",
+        module.kind, module.stage, module.high, module.low, module.words.size(), module.program, counts.result, Fingerprint(module.words), current.dispatch, current.submission, current.queue, module.origin,
+        counts.module ? "module" : "pipeline", group[0], group[1], group[2], module.generatorXor, counts.raw, attempt);
     Archive archive;
     bool complete = false;
     try {
@@ -147,8 +201,8 @@ template<class Save> void Record(Module module, bool background, Save save) noex
     } catch (const std::exception& error) {
         std::fprintf(stderr, "[pipeline] capture unavailable: %.160s\n", error.what());
     } catch (...) {}
-    std::fprintf(stderr, "[pipeline] result=fail %s dump=%s bytes=%zu attempts=1 concurrentBuilds=%u active=%u queued=%u retry=0 compile_us=%llu\n",
-        metadata, complete ? archive.root.string().c_str() : "unavailable", archive.bytes, counts.running + counts.waiting, counts.running, counts.waiting, counts.micros);
+    std::fprintf(stderr, "[pipeline] result=fail %s dump=%s bytes=%zu attempts=%u concurrentBuilds=%u active=%u queued=%u retry=%u compile_us=%llu\n",
+        metadata, complete ? archive.root.string().c_str() : "unavailable", archive.bytes, attempt, counts.running + counts.waiting, counts.running, counts.waiting, attempt > 0 ? attempt - 1 : 0, counts.micros);
     std::fflush(stderr);
 }
 

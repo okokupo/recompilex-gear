@@ -45,7 +45,9 @@ private:
 template <typename Build>
 std::invoke_result_t<Build&> BuildRefusablePipeline(const Context& context, std::size_t words, bool retry, Build&& build, const std::function<void()>& remember) {
     RefusedPipelineBuild attempts(context, words, retry);
+    PipelineFailure::BuildTrace trace;
     for (;;) {
+        ++trace.attempts;
         try {
             return build();
         } catch (const PipelineRefused& refusal) {

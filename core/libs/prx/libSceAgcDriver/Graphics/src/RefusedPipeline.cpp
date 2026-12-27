@@ -35,7 +35,10 @@ RunningBuilds& runningBuilds() {
 
 VkResult PipelineCreateResult(VkResult created) {
     const auto result = createResultForTest.load(std::memory_order_acquire);
-    return result != nullptr ? result(created) : created;
+    if (!result || created == VK_ERROR_DEVICE_LOST) return created;
+    const auto effective = result(created);
+    PipelineFailure::EffectiveResult(effective);
+    return effective;
 }
 
 void SetPipelineCreateResultForTest(VkResult (*result)(VkResult)) {
