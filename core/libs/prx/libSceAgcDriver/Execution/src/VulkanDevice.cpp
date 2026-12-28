@@ -1284,11 +1284,12 @@ struct VulkanDevice::State {
     // and its statistics taken (under presentMutex).
     void RetireSlot(PresentSlot& slot, R36QueuePerf::Report* report = nullptr) {
         slot.inFlight = false;
-        if (slot.diagnosticBuffer && slot.diagnosticPixels.frame) {
+        if (slot.diagnosticPixels.frame && (slot.diagnosticPixels.metadataOnly || slot.diagnosticBuffer)) {
             auto& probe = slot.diagnosticPixels;
             const auto stamp = probeResults[probe.frame % probeResults.size()].load();
             if ((stamp >> 32) == probe.frame) probe.present = static_cast<int>(stamp & 0xffffffffu);
-            probe.Report(slot.diagnosticBuffer->Bytes(), probeSelector, lastActivity);
+            if (probe.metadataOnly) probe.Report({}, probeSelector, lastActivity);
+            else probe.Report(slot.diagnosticBuffer->Bytes(), probeSelector, lastActivity);
             if (probe.fullFinal || probe.fullSource) slot.diagnosticBuffer.reset();
             slot.diagnosticPixels = {};
         }
@@ -5563,7 +5564,6 @@ bool VulkanDevice::present(std::uint32_t width, std::uint32_t height, bool opaqu
     if (Graphics::SnapshotDiagnostic::Enabled() && !metalfxFrame && !dumpFrame) {
         using namespace Graphics::SnapshotDiagnostic;
         try {
-            const auto copy = state->DeviceFunction<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer");
             auto& probe = slot.diagnosticPixels;
             probe.frame = state->diagnosticFrame + 1;
             probe.time = MonotonicUs();
@@ -5612,60 +5612,64 @@ bool VulkanDevice::present(std::uint32_t width, std::uint32_t height, bool opaqu
                     probe.reason = resident ? "resident-raw" : "scaler-raw";
                 }
             }
-            if (probe.selection.full && finalSafe && Word(probe.width) * probe.height <= MaxFull / 4) {
-                probe.fullFinal = probe.width * probe.height * 4;
-                if (probe.source != VK_FORMAT_UNDEFINED && Word(probe.sourceWidth) * probe.sourceHeight <= MaxFull / 4)
-                    probe.fullSource = probe.sourceWidth * probe.sourceHeight * 4;
-                try {
-                    slot.diagnosticBuffer = std::make_unique<Graphics::Buffer>(graphicsContext(), GridBytes + probe.fullFinal + probe.fullSource, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-                } catch (...) {
-                    probe.fullFinal = probe.fullSource = 0;
+            probe.metadataOnly = !ScenePixels();
+            if (!probe.metadataOnly) {
+                const auto copy = state->DeviceFunction<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer");
+                if (probe.selection.full && finalSafe && Word(probe.width) * probe.height <= MaxFull / 4) {
+                    probe.fullFinal = probe.width * probe.height * 4;
+                    if (probe.source != VK_FORMAT_UNDEFINED && Word(probe.sourceWidth) * probe.sourceHeight <= MaxFull / 4)
+                        probe.fullSource = probe.sourceWidth * probe.sourceHeight * 4;
+                    try {
+                        slot.diagnosticBuffer = std::make_unique<Graphics::Buffer>(graphicsContext(), GridBytes + probe.fullFinal + probe.fullSource, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+                    } catch (...) {
+                        probe.fullFinal = probe.fullSource = 0;
+                    }
                 }
-            }
-            if (!slot.diagnosticBuffer) slot.diagnosticBuffer = std::make_unique<Graphics::Buffer>(graphicsContext(), GridBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-            const auto record = [&](VkImage image, VkImageLayout layout, unsigned w, unsigned h, unsigned layer, AspectFitRect box, unsigned offset, unsigned fullOffset) {
-                const auto regions = Grid(w, h, box, layer, offset);
-                copy(commands, image, layout, slot.diagnosticBuffer->Handle(), unsigned(regions.size()), regions.data());
-                if (fullOffset) {
-                    VkBufferImageCopy full{};
-                    full.bufferOffset = fullOffset;
-                    full.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, layer, 1};
-                    full.imageExtent = {w, h, 1};
-                    copy(commands, image, layout, slot.diagnosticBuffer->Handle(), 1, &full);
+                if (!slot.diagnosticBuffer) slot.diagnosticBuffer = std::make_unique<Graphics::Buffer>(graphicsContext(), GridBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+                const auto record = [&](VkImage image, VkImageLayout layout, unsigned w, unsigned h, unsigned layer, AspectFitRect box, unsigned offset, unsigned fullOffset) {
+                    const auto regions = Grid(w, h, box, layer, offset);
+                    copy(commands, image, layout, slot.diagnosticBuffer->Handle(), unsigned(regions.size()), regions.data());
+                    if (fullOffset) {
+                        VkBufferImageCopy full{};
+                        full.bufferOffset = fullOffset;
+                        full.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, layer, 1};
+                        full.imageExtent = {w, h, 1};
+                        copy(commands, image, layout, slot.diagnosticBuffer->Handle(), 1, &full);
+                    }
+                };
+                if (probe.source != VK_FORMAT_UNDEFINED) {
+                    const auto layout = resident ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+                    VkImageMemoryBarrier sync{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+                    sync.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+                    sync.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+                    sync.srcQueueFamilyIndex = sync.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    sync.oldLayout = sync.newLayout = layout;
+                    sync.image = src;
+                    sync.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, probe.layer, 1};
+                    pipelineBarrier(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &sync);
+                    record(src, layout, probe.sourceWidth, probe.sourceHeight, probe.layer, {0, 0, probe.sourceWidth, probe.sourceHeight}, 0, probe.fullSource ? GridBytes + probe.fullFinal : 0);
+                    sync.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+                    sync.dstAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+                    pipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &sync);
                 }
-            };
-            if (probe.source != VK_FORMAT_UNDEFINED) {
-                const auto layout = resident ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-                VkImageMemoryBarrier sync{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-                sync.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-                sync.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-                sync.srcQueueFamilyIndex = sync.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                sync.oldLayout = sync.newLayout = layout;
-                sync.image = src;
-                sync.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, probe.layer, 1};
-                pipelineBarrier(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &sync);
-                record(src, layout, probe.sourceWidth, probe.sourceHeight, probe.layer, {0, 0, probe.sourceWidth, probe.sourceHeight}, 0, probe.fullSource ? GridBytes + probe.fullFinal : 0);
-                sync.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-                sync.dstAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-                pipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &sync);
+                if (finalSafe) {
+                    auto sync = barrier;
+                    sync.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+                    sync.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+                    sync.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+                    sync.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+                    pipelineBarrier(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &sync);
+                    record(sync.image, sync.newLayout, probe.width, probe.height, 0, probe.box, SideStride, probe.fullFinal ? GridBytes : 0);
+                    std::swap(sync.oldLayout, sync.newLayout);
+                    sync.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+                    sync.dstAccessMask = 0;
+                    pipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &sync);
+                }
+                VkMemoryBarrier host{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+                host.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                host.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+                pipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &host, 0, nullptr, 0, nullptr);
             }
-            if (finalSafe) {
-                auto sync = barrier;
-                sync.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-                sync.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-                sync.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-                sync.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-                pipelineBarrier(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &sync);
-                record(sync.image, sync.newLayout, probe.width, probe.height, 0, probe.box, SideStride, probe.fullFinal ? GridBytes : 0);
-                std::swap(sync.oldLayout, sync.newLayout);
-                sync.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-                sync.dstAccessMask = 0;
-                pipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &sync);
-            }
-            VkMemoryBarrier host{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-            host.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            host.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
-            pipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &host, 0, nullptr, 0, nullptr);
         } catch (...) {
             slot.diagnosticPixels = {};
             Graphics::SnapshotDiagnostic::Note(Graphics::SnapshotDiagnostic::Event::Scene, "probe unavailable frame=%llu", state->diagnosticFrame + 1);
@@ -6899,10 +6903,17 @@ struct DispatchTimer {
 
 std::shared_ptr<const std::vector<std::uint32_t>> dispatchInputs(const ShaderRecompiler::RecompileResult& program) {
     using Role = ShaderRecompiler::DescriptorRole;
-    auto inputs = std::make_shared<std::vector<std::uint32_t>>();
+    const auto included = [](Role role) { return role == Role::GuestBuffers || role == Role::FlattenedSrt || role == Role::ShaderData; };
+    std::size_t count = 0;
     for (const auto& binding : program.bindings) {
+        if (included(binding.role)) count += 2u + binding.guestDescriptor.size();
+    }
+    if (!count) return {};
+    auto inputs = std::make_shared<std::vector<std::uint32_t>>();
+    inputs->reserve(count);
+    for (const auto& binding : program.bindings) {
+        if (!included(binding.role)) continue;
         const bool buffers = binding.role == Role::GuestBuffers;
-        if (!buffers && binding.role != Role::FlattenedSrt && binding.role != Role::ShaderData) continue;
         inputs->insert(inputs->end(), {buffers ? Graphics::GpuInput::Buffers : Graphics::GpuInput::Constants, static_cast<std::uint32_t>(binding.guestDescriptor.size())});
         inputs->insert(inputs->end(), binding.guestDescriptor.begin(), binding.guestDescriptor.end());
     }

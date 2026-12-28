@@ -152,6 +152,7 @@ struct Selector {
     Word previousKey = 0, tick = 0, observed = 0;
     int level = -1, sourceLevel = -1;
     unsigned rgbEdges = 4, periodicOrRgb = 8;
+    Word lastMetadata = 0;
     bool Take(unsigned trigger) {
         if (trigger & (1u | 2u | 4u | 8u | 16u | 64u | 128u)) return true;
         if (!trigger || !periodicOrRgb) return false;
@@ -197,7 +198,16 @@ struct Selector {
     }
 };
 
+inline bool ScenePixels() {
+    static const bool enabled = [] {
+        const auto* value = std::getenv("RX_SCENE_PIXELS");
+        return !value || std::strcmp(value, "0") != 0;
+    }();
+    return enabled;
+}
+
 struct SceneProbe {
+    bool metadataOnly = false;
     Word frame = 0, time = 0, address = 0, dcc = 0, generation = 0, pixelFormat = 0, version = 0;
     unsigned index = 0, slot = 0, width = 0, height = 0, sourceWidth = 0, sourceHeight = 0, layer = 0, usage = 0, mode = 0;
     int pending = -1, refresh = -1, present = VK_NOT_READY;
@@ -216,9 +226,9 @@ struct SceneProbe {
         return value;
     }
     void Report(std::span<const std::byte> bytes, Selector& selector, Activity& previous) const noexcept {
-        if (bytes.size() < GridBytes) return;
+        if (!metadataOnly && bytes.size() < GridBytes) return;
         Survey src, finalGrid, contentGrid;
-        for (unsigned i = 0; i < GridCount; ++i) {
+        for (unsigned i = 0; !metadataOnly && i < GridCount; ++i) {
             if (source != VK_FORMAT_UNDEFINED) src.Add(i, 0, Load(bytes, i * 4), ten);
             if (finalImage != VK_FORMAT_UNDEFINED) {
                 const auto pixel = Load(bytes, SideStride + i * 4);
@@ -226,20 +236,28 @@ struct SceneProbe {
                 if (i >= 5) contentGrid.Add(i, 0, pixel, false);
             }
         }
-        const auto trigger = selection.triggers | selector.Transition(frame, contentGrid.Level(), src.Level());
-        if (!selector.Take(trigger)) return;
+        const auto trigger = selection.triggers | (metadataOnly ? 0u : selector.Transition(frame, contentGrid.Level(), src.Level()));
+        const bool periodic = metadataOnly && (frame % 60u == 0u || (time >= selector.lastMetadata && time - selector.lastMetadata >= 10000000u));
+        if (!selector.Take(trigger) && !periodic) return;
+        if (metadataOnly) selector.lastMetadata = std::max(time, selector.lastMetadata);
         Note(Event::Scene, "scene frame=%llu trigger=%x transition=%s pass=%s recorded_us=%llu slot=%u image=%u present=%d rect=%d,%d,%u,%u recorder=%llu serial=%llu done=%llu:%llu meshSubmit=%llu:%llu meshComplete=%llu:%llu",
-             frame, trigger, trigger & 64 ? "to-white" : trigger & 128 ? "from-white" : trigger & 0xf00 ? "grid-rgb" : "none", pass, time, slot, index, present, box.x, box.y, box.width, box.height,
+             frame, trigger, metadataOnly ? "unobserved" : trigger & 64 ? "to-white" : trigger & 128 ? "from-white" : trigger & 0xf00 ? "grid-rgb" : "none", pass, time, slot, index, present, box.x, box.y, box.width, box.height,
              activity.recorder, activity.serial, activity.completedRecorder, activity.completed, activity.meshRecorder, activity.meshSerial, activity.meshDoneRecorder, activity.meshDone);
-        Note(Event::Scene, "source frame=%llu va=%llx dcc=%llx gen=%llu version=%llu format=%d usage=%x layer=%u pixelFormat=%llx mode=%x nits=%.2f pending=%d refresh=%d size=%ux%u status=%s finalFormat=%d gridCenterRaw=%08x:%08x",
-             frame, address, dcc, generation, version, int(source), usage, layer, pixelFormat, mode, double(nits), pending, refresh, sourceWidth, sourceHeight, reason, int(finalImage),
-             src.samples ? Load(bytes, 0) : 0u, finalGrid.samples ? Load(bytes, SideStride) : 0u);
+        if (metadataOnly) {
+            Note(Event::Scene, "source frame=%llu va=%llx gen=%llu format=%d size=%ux%u status=metadata-only finalFormat=%d",
+                 frame, address, generation, int(source), sourceWidth, sourceHeight, int(finalImage));
+        } else {
+            Note(Event::Scene, "source frame=%llu va=%llx dcc=%llx gen=%llu version=%llu format=%d usage=%x layer=%u pixelFormat=%llx mode=%x nits=%.2f pending=%d refresh=%d size=%ux%u status=%s finalFormat=%d gridCenterRaw=%08x:%08x",
+                 frame, address, dcc, generation, version, int(source), usage, layer, pixelFormat, mode, double(nits), pending, refresh, sourceWidth, sourceHeight, reason, int(finalImage),
+                 src.samples ? Load(bytes, 0) : 0u, finalGrid.samples ? Load(bytes, SideStride) : 0u);
+        }
         if (activity.draws >= previous.draws && activity.dispatches >= previous.dispatches && activity.meshes >= previous.meshes) {
             Note(Event::Scene, "work frame=%llu drawDelta=%llu dispatchDelta=%llu meshBatchDelta=%llu prog=%llx xyz=%u,%u,%u target0=%llx dimensions=%ux%u partialMask=%x targetBatch=%llu:%llu dispatchBatch=%llu:%llu blitThrough=%llu:%llu targetVaSerial=%llu targetVaDoneAtRecord=%d", frame,
                  activity.draws - previous.draws, activity.dispatches - previous.dispatches, activity.meshes - previous.meshes, activity.program, activity.x, activity.y, activity.z, activity.target, activity.targetWidth, activity.targetHeight, activity.partialMask,
                  activity.targetRecorder, activity.targetSerial, activity.dispatchRecorder, activity.dispatchSerial, activity.blitRecorder, activity.blitThrough, activity.targetVaSerial, activity.targetVaDoneAtRecord);
             previous = activity;
         }
+        if (metadataOnly) return;
         src.Print(frame, "source-grid");
         finalGrid.Print(frame, "final-grid");
         if (fullFinal && bytes.size() >= GridBytes + fullFinal) {

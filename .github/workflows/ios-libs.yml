@@ -175,7 +175,7 @@ jobs:
             LC_ALL=C grep -aqF "$marker" "$lib"
           done
           if [[ "$GITHUB_REF" == refs/heads/build/m3-arm-20261228 ]]; then
-            for marker in RX_PARTITION_IMAGE_SOURCE APS5_HOST_SHADER_MATH; do
+            for marker in RX_PARTITION_IMAGE_SOURCE APS5_HOST_SHADER_MATH RX_SCENE_PIXELS; do
               LC_ALL=C grep -aqF "$marker" "$lib"
             done
           fi
