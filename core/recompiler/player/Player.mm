@@ -48,8 +48,11 @@ std::atomic<std::uint64_t> presentedFrames{0};
 bool quitting = false;
 rx::player::ParkWatch parkWatch;
 
+enum LibrarySettingRow : NSInteger { DiagnosticsRow, DrawThreadsRow, GraphicsPassesRow, ImportGameRow, LibrarySettingCount };
+
 NSString* const DiagnosticsKey = @"RXShowDiagnostics";
 NSString* const DrawThreadsKey = @"RXDrawOnMoreCores";
+NSString* const GraphicsPassesKey = @"RXFasterGraphicsPasses";
 NSString* const HiddenGamesKey = @"RXHiddenGames";
 NSString* const FileGamePrefix = @"RecompileX-Game-";
 NSString* const FileGameSuffix = @".dylib.disabled";
@@ -168,10 +171,11 @@ NSString* TargetText(const rx::player::InputProfile& profile, const rx::player::
 
 void RedirectOutput(NSString* path) {
     NSFileManager* files = [NSFileManager defaultManager];
-    NSString* previous = [[path stringByDeletingPathExtension] stringByAppendingString:@"-previous.log"];
     if ([files fileExistsAtPath:path]) {
-        [files removeItemAtPath:previous error:nil];
-        [files moveItemAtPath:path toPath:previous error:nil];
+        NSString* previous = [[path stringByDeletingPathExtension] stringByAppendingString:@"-previous"];
+        NSArray<NSString*>* kept = @[path, [previous stringByAppendingString:@".log"], [previous stringByAppendingString:@"-2.log"], [previous stringByAppendingString:@"-3.log"]];
+        [files removeItemAtPath:kept.lastObject error:nil];
+        for (NSUInteger index = kept.count - 1; index > 0; --index) [files moveItemAtPath:kept[index - 1] toPath:kept[index] error:nil];
     }
     if (std::freopen(path.fileSystemRepresentation, "w", stderr) == nullptr) return;
     std::setvbuf(stderr, nullptr, _IONBF, 0);
@@ -746,13 +750,39 @@ BOOL AttachWindow(UIWindow* window) {
 }
 
 + (void)apply {
-    const BOOL enabled = [RxDrawThreads enabled];
-    Report(enabled ? @"draws are prepared on more cores" : @"draws are prepared on fewer cores");
-    if (!enabled) return;
+    if (![RxDrawThreads enabled]) {
+        // Presence enables the draw pipeline, even with a value of "0".
+        unsetenv("APS5_DRAW_PIPELINE");
+        unsetenv("APS5_PIPELINED_DRAWS");
+        unsetenv("APS5_PIPELINE_DISPATCH");
+        unsetenv("APS5_PIPELINE_DISPATCH_MISSES");
+        return;
+    }
     setenv("APS5_DRAW_PIPELINE", "1", 0);
     setenv("APS5_PIPELINED_DRAWS", "32", 0);
     setenv("APS5_PIPELINE_DISPATCH", "1", 0);
     setenv("APS5_PIPELINE_DISPATCH_MISSES", "1", 0);
+}
+
+@end
+
+@interface RxGraphicsPasses : NSObject
+@end
+
+@implementation RxGraphicsPasses
+
++ (BOOL)enabled {
+    NSUserDefaults* defaults = [NSUserDefaults standardUserDefaults];
+    return [defaults objectForKey:GraphicsPassesKey] == nil || [defaults boolForKey:GraphicsPassesKey];
+}
+
++ (void)setEnabled:(BOOL)enabled {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:GraphicsPassesKey];
+}
+
++ (void)apply {
+    if (![RxGraphicsPasses enabled]) setenv("RX_LIST_GPU_BUFFERS", "1", 1);
+    else if ([[NSUserDefaults standardUserDefaults] objectForKey:GraphicsPassesKey] != nil) unsetenv("RX_LIST_GPU_BUFFERS");
 }
 
 @end
@@ -881,7 +911,7 @@ BOOL AttachWindow(UIWindow* window) {
 }
 
 - (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section != 0) return 2;
+    if (section != 0) return LibrarySettingCount;
     return self.games.count > 0 ? static_cast<NSInteger>(self.games.count) : 1;
 }
 
@@ -891,13 +921,16 @@ BOOL AttachWindow(UIWindow* window) {
 
 - (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) return @"Copy each game's folder, the one with eboot.bin and sce_sys, into this app's Documents folder. Swipe left on a game to remove it. Pull down to refresh.";
-    return @"In a game, tap the screen with three fingers for the RecompileX menu: display size, diagnostics and quitting to this library. Switch \"Draw on more cores\" off if a game stops or shows a wrong picture; it counts from the next start.";
+    return @"In a game, tap the screen with three fingers for the RecompileX menu: display size, diagnostics and quitting to this library. If a game stops or shows a wrong picture, switch \"Faster graphics passes\" off first, then \"Draw on more cores\"; both count from the next start. Global and game env.txt overrides take priority.";
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
     if (indexPath.section == 1) {
         UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:@"setting" forIndexPath:indexPath];
-        if (indexPath.row == 1) {
+        cell.accessoryView = nil;
+        cell.accessoryType = UITableViewCellAccessoryNone;
+        if (indexPath.row == ImportGameRow) {
+            cell.selectionStyle = UITableViewCellSelectionStyleDefault;
             UIListContentConfiguration* addGame = [UIListContentConfiguration cellConfiguration];
             addGame.text = @"添加游戏库文件…";
             addGame.textProperties.color = AccentColor();
@@ -907,13 +940,14 @@ BOOL AttachWindow(UIWindow* window) {
             return cell;
         }
         UIListContentConfiguration* content = [UIListContentConfiguration valueCellConfiguration];
-        const BOOL threads = indexPath.row == 1;
-        content.text = threads ? @"Draw on more cores" : @"Show diagnostics in games";
+        const BOOL threads = indexPath.row == DrawThreadsRow;
+        const BOOL passes = indexPath.row == GraphicsPassesRow;
+        content.text = threads ? @"Draw on more cores" : passes ? @"Faster graphics passes" : @"Show diagnostics in games";
         cell.contentConfiguration = content;
         UISwitch* toggle = [[UISwitch alloc] init];
-        toggle.on = threads ? [RxDrawThreads enabled] : [RxDiagnostics enabled];
+        toggle.on = threads ? [RxDrawThreads enabled] : passes ? [RxGraphicsPasses enabled] : [RxDiagnostics enabled];
         toggle.onTintColor = AccentColor();
-        [toggle addTarget:self action:threads ? @selector(toggleDrawThreads:) : @selector(toggleDiagnostics:) forControlEvents:UIControlEventValueChanged];
+        [toggle addTarget:self action:threads ? @selector(toggleDrawThreads:) : passes ? @selector(toggleGraphicsPasses:) : @selector(toggleDiagnostics:) forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = toggle;
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         cell.backgroundColor = PanelColor();
@@ -955,7 +989,7 @@ BOOL AttachWindow(UIWindow* window) {
 
 - (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (indexPath.section == 1 && indexPath.row == 1) {
+    if (indexPath.section == 1 && indexPath.row == ImportGameRow) {
         UIDocumentPickerViewController* picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeData] asCopy:NO];
         picker.delegate = self;
         [self presentViewController:picker animated:YES completion:nil];
@@ -1122,6 +1156,10 @@ BOOL AttachWindow(UIWindow* window) {
 
 - (void)toggleDrawThreads:(UISwitch*)toggle {
     [RxDrawThreads setEnabled:toggle.on];
+}
+
+- (void)toggleGraphicsPasses:(UISwitch*)toggle {
+    [RxGraphicsPasses setEnabled:toggle.on];
 }
 
 @end
@@ -2491,7 +2529,13 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
         return;
     }
     NSString* vulkan = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libMoltenVK.dylib"];
+    // Global switches are defaults. Explicit per-file settings still win.
+    [RxDrawThreads apply];
+    [RxGraphicsPasses apply];
     RXLApplyLauncherEnvironment(game.titleId, root);
+    std::fprintf(stderr, "player: draw pipeline requested=%d enabled=%d; faster passes requested=%d list forced=%d\n",
+        [RxDrawThreads enabled], std::getenv("APS5_DRAW_PIPELINE") != nullptr,
+        [RxGraphicsPasses enabled], std::getenv("RX_LIST_GPU_BUFFERS") != nullptr);
     setenv("ANYPS5_VULKAN_LIBRARY", vulkan.fileSystemRepresentation, 1);
     setenv("SDL_VULKAN_LIBRARY", vulkan.fileSystemRepresentation, 1);
     [self prepareInputMapping];
@@ -2500,7 +2544,6 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
     [self skipReplacedCopies];
     [self importOnlyUsedMemory];
     [self keepGameMemoryInFile];
-    [RxDrawThreads apply];
     if (NSString* roots = [NSBundle.mainBundle pathForResource:@"TrustedRoots" ofType:@"pem"]; roots != nil) setenv("SSL_CERT_FILE", roots.fileSystemRepresentation, 0);
     if (chdir(root.fileSystemRepresentation) != 0) {
         [self report:@"无法打开游戏文件夹。"];

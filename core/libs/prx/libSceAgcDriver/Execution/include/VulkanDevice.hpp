@@ -491,7 +491,7 @@ private:
     friend struct VulkanDeviceTestAccess;
     void setWorkGroupCountLimitX(std::uint32_t limit);
     std::pair<VkBuffer, std::uint64_t> scratchPoolHeader(const ShaderRecompiler::RecompileResult& shader) const;
-    VkShaderModule createComputeModule(const ShaderRecompiler::RecompileResult& shader, std::uint64_t programAddress, std::vector<std::uint32_t>& transformed);
+    VkShaderModule createComputeModule(const ShaderRecompiler::RecompileResult& shader, std::uint64_t programAddress, std::vector<std::uint32_t>& transformed, std::uint32_t& generatorXor);
     VkPipeline specializedComputePipeline(const Graphics::Context& context, const ShaderRecompiler::RecompileResult& shader, ComputePipelineObjects& objects, const std::array<std::uint32_t, 3>& base, bool storePages, std::uint64_t programAddress, DispatchEvidence::Pipeline& evidence);
     ShaderRecompiler::SpirvTarget buildTarget() const;
     void withdrawFloat16();

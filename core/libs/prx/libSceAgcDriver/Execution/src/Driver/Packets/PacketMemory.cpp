@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Execution/include/R34Perf.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Driver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Diagnostics.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Draw/DrawPipeline.hpp"
@@ -348,10 +349,12 @@ bool Driver::enqueueSampleDumpPacket(std::span<const std::uint32_t> packet, std:
     if (address == 0 || !GuestMemory::Accessible(reinterpret_cast<const void*>(address), Pm4::SampleDumpBytes, true)) return false;
     DrawPipeline::Queue0().Enqueue(DrawPipeline::CommitKind::SampleDump, [this, queue, address, blocks] {
         GuestMemory::SetCurrentPacket(0x46, queue);
+        R34Perf::Store perfStore(R34Perf::Sample, address, Pm4::SampleDumpBytes);
         bool wrote = false;
         {
             GuestMemory::TagGpuLockSite(GuestMemory::GpuLockSite::Label);
             std::lock_guard gpuLock(GuestMemory::GpuMutex());
+            perfStore.Locked();
             if (const auto localDevice = device.Load()) {
                 recordDeferredLabels(localDevice.get(), queue);
                 wrote = localDevice->DumpSamplesOnGpu(address, blocks);
@@ -405,10 +408,12 @@ bool Driver::enqueueDmaPacket(std::span<const std::uint32_t> packet, std::uint32
         return true;
     }
     if (source == 2) {
-        const auto store = Pm4::ResolveStore(packet, state, immediateLimit);
+        auto store = Pm4::ResolveStore(packet, state, immediateLimit);
         if (!store.has_value() || store->Bytes().empty() || !GuestMemory::Accessible(reinterpret_cast<const void*>(store->address), store->Bytes().size(), true)) return false;
         const auto address = store->address;
-        std::vector<std::byte> bytes(store->Bytes().begin(), store->Bytes().end());
+        // DMA_DATA already owns its snapshot. Retain the copy for a borrowed view.
+        auto bytes = store->ownedBytes.empty() ? std::vector<std::byte>(store->Bytes().begin(), store->Bytes().end())
+                                               : std::move(store->ownedBytes);
         const auto size = bytes.size();
         const bool gds = Pm4::DmaDestination(packet) == Pm4::DmaSelectGds;
         const bool metadataFill = Pm4::DmaDestination(packet) != 1;
@@ -425,6 +430,7 @@ bool Driver::enqueueDmaPacket(std::span<const std::uint32_t> packet, std::uint32
                 Graphics::NoteDepthMetadataFill(fillAddress, fillBytes, pattern);
                 Graphics::NoteColorMetadataFill(fillAddress, fillBytes, pattern);
             }
+            R34Perf::Store perfStore(R34Perf::DmaWrite, address, bytes.size());
             commitStore(queue, address, bytes);
         }, {{address, address + size}});
         return true;
@@ -456,6 +462,7 @@ bool Driver::enqueueDmaPacket(std::span<const std::uint32_t> packet, std::uint32
         }
         std::vector<std::byte> bytes(copy.bytes);
         GuestMemory::Read(copy.source, bytes, 1);
+        R34Perf::Store perfStore(R34Perf::DmaCopy, copy.destination, bytes.size());
         commitStore(queue, copy.destination, bytes);
     }, {{copy->destination, copy->destination + copy->bytes}}, 0, {}, {{copy->source, copy->source + copy->bytes}});
     return true;
@@ -475,6 +482,7 @@ bool Driver::enqueueConstantRamDump(std::span<const std::uint32_t> packet, std::
     auto queued = bytes;
     DrawPipeline::Queue0().EnqueueStore([this, queue, address, bytes = std::move(bytes)] {
         GuestMemory::SetCurrentPacket(0x83, queue);
+        R34Perf::Store perfStore(R34Perf::ConstRam, address, bytes.size());
         commitStore(queue, address, bytes);
     }, address, std::move(queued));
     return true;
@@ -484,6 +492,7 @@ void Driver::commitStore(std::uint32_t queue, std::uint64_t address, std::span<c
     constexpr std::size_t gpuStoreLimit = 65536;
     GuestMemory::TagGpuLockSite(GuestMemory::GpuLockSite::Label);
     std::lock_guard gpuLock(GuestMemory::GpuMutex());
+    if (R34Perf::Enabled() && R34Perf::Store::active) R34Perf::Store::active->Locked();
     const auto localDevice = device.Load();
     Graphics::StorageTexture::FlushPending(address, bytes.size(), nullptr, "packet store", Graphics::PublishScope::PartialUnits);
     recordDeferredLabels(localDevice.get(), queue);
@@ -498,7 +507,10 @@ void Driver::commitStore(std::uint32_t queue, std::uint64_t address, std::span<c
         if (reason == 0) ++storesOnGpu;
         else ++storesBehindCompletions;
     } else {
-        if (reason != 1 && reason != 7 && localDevice != nullptr) localDevice->WaitIdle(VulkanDevice::IdleCause{.reason = "label-store"});
+        if (reason != 1 && reason != 7 && localDevice != nullptr) {
+            if (R34Perf::Enabled() && R34Perf::Store::active) R34Perf::Store::active->reason = reason;
+            localDevice->WaitIdle(VulkanDevice::IdleCause{.reason = "label-store"});
+        }
         GuestMemory::Write(address, bytes, 1);
         noteLabelStore(address, bytes, stamp != 0 ? stamp : ++eventSerial, queue, false);
         if (reason == 7) ++storesSyncedUnimported;
@@ -565,8 +577,10 @@ bool Driver::enqueueLabelPacket(std::span<const std::uint32_t> packet, std::uint
 }
 
 void Driver::commitLabel(std::uint32_t queue, std::uint64_t address, std::span<const std::byte> bytes, std::optional<std::uint32_t> interrupt) {
+    R34Perf::Store perfStore(R34Perf::Label, address, bytes.size());
     GuestMemory::TagGpuLockSite(GuestMemory::GpuLockSite::Label);
     std::lock_guard gpuLock(GuestMemory::GpuMutex());
+    perfStore.Locked();
     const auto localDevice = device.Load();
     recordDeferredLabels(localDevice.get(), queue);
     bool workOpen = Graphics::Recorder::RecordedWorkSinceSubmit() != 0;
@@ -576,7 +590,10 @@ void Driver::commitLabel(std::uint32_t queue, std::uint64_t address, std::span<c
         if (localDevice != nullptr && queue == 0 && Graphics::StorageTexture::StoreDrawnLinear("label") != 0) workOpen = true;
         reason = localDevice != nullptr ? localDevice->WriteLabelOnGpu(address, bytes, stamp, queue) : 4;
         if (reason != 0 && reason != 5 && reason != 6) {
-            if (reason != 1 && reason != 7 && localDevice != nullptr) localDevice->WaitIdle(VulkanDevice::IdleCause{.reason = "label"});
+            if (reason != 1 && reason != 7 && localDevice != nullptr) {
+                perfStore.reason = reason;
+                localDevice->WaitIdle(VulkanDevice::IdleCause{.reason = "label"});
+            }
             GuestMemory::Write(address, bytes, 4);
             KernelWakeSleepers_nid_no_patch();
         }

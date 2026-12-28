@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Execution/include/R34Perf.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/SceneEvidence.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PipelineFailure.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/SnapshotPixels.hpp"
@@ -13,6 +14,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/VertexInput.hpp"
 #include "prx/libSceAgcDriver/Execution/include/CaptureTrace.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Mutex.hpp"
+#include "prx/libSceAgcDriver/Execution/include/ThreadPriority.hpp"
 #include "prx/libSceAgcDriver/Execution/include/CompileBudget.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GpuIndex.hpp"
 #include "BdaAbi.hpp"
@@ -95,6 +97,7 @@
 #include "prx/libSceAgcDriver/Execution/include/AsyncLog.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GuestBufferMemory.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/LaneConditions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/LoopLimit.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/SharedAtomicOrder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
@@ -449,7 +452,7 @@ bool CoreVulkanCapability(std::uint32_t capability) {
     }
 }
 
-void CreateComputePipeline(VkDevice device, PFN_vkCreateComputePipelines create, VkPipelineCache cache, VkShaderModule module, VkPipelineLayout layout, VkPipelineCreateFlags flags, VkPipelineShaderStageCreateFlags stageFlags, const VkSpecializationInfo* specialization, std::uint32_t subgroupSize, VkPipeline* pipeline, Graphics::PipelineCacheSynchronization* synchronization = nullptr) {
+void CreateComputePipeline(VkDevice device, PFN_vkCreateComputePipelines create, VkPipelineCache cache, VkShaderModule module, VkPipelineLayout layout, VkPipelineCreateFlags flags, VkPipelineShaderStageCreateFlags stageFlags, const VkSpecializationInfo* specialization, std::uint32_t subgroupSize, VkPipeline* pipeline, Graphics::PipelineCacheSynchronization* synchronization = nullptr, R34Perf::Build timingTag = {}) {
     VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     info.flags = flags;
     info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -462,8 +465,11 @@ void CreateComputePipeline(VkDevice device, PFN_vkCreateComputePipelines create,
     subgroup.requiredSubgroupSize = subgroupSize;
     if (subgroupSize != 0) info.stage.pNext = &subgroup;
     info.layout = layout;
+    R34Perf::Pipeline measure{timingTag};
     auto cacheLock = synchronization != nullptr ? synchronization->LockForPipelineUse() : Graphics::PipelineCacheSynchronization::PipelineUseLock{};
+    measure.Locked();
     const auto created = Graphics::PipelineCreateResult(PipelineFailure::Counted(create)(device, cache, 1, &info, nullptr, pipeline));
+    if (measure.enabled) measure.End(PipelineFailure::last.micros, static_cast<int>(created));
     if (created != VK_SUCCESS && created != VK_ERROR_DEVICE_LOST) throw Graphics::PipelineRefused("vkCreateComputePipelines: Vulkan result " + std::to_string(created));
     check(created, "vkCreateComputePipelines");
     PerformanceCounters::CountPipeline();
@@ -874,6 +880,7 @@ struct VulkanDevice::State {
     // built once after setup (see graphicsContext); the context's pool reference is dropped before
     // the pool at teardown.
     Graphics::DeviceFunctions deviceFunctions;
+    PFN_vkDeviceWaitIdle waitIdle = nullptr;
     bool functionsReady = false;
     Graphics::StorageImageFormatCache storageImageFormats;
     Graphics::Context context;
@@ -1026,6 +1033,7 @@ struct VulkanDevice::State {
     bool queuePending = false;
     bool diagnosticTransfer = false;
     unsigned long long diagnosticFrame = 0;
+    R34Perf::Presents perfPresents;
     Graphics::SnapshotDiagnostic::Selector probeSelector;
     Graphics::SnapshotDiagnostic::Activity lastActivity;
     std::array<std::atomic<unsigned long long>, 64> probeResults{};
@@ -1681,7 +1689,8 @@ ComputePipelineReplayResult VulkanDevice::ReplayComputePipeline(const ComputePip
     check(state->DeviceFunction<PFN_vkCreatePipelineCache>("vkCreatePipelineCache")(state->device, &cacheInfo, nullptr, &replay.cache), "vkCreatePipelineCache replay");
     result.cacheMilliseconds = elapsed(phase);
     phase = std::chrono::steady_clock::now();
-    objects.module = Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, capture.spirv.data(), capture.spirv.size() * sizeof(std::uint32_t), "vkCreateShaderModule replay");
+    // v1 captures store the module input, not the device-specific generator XOR.
+    objects.module = Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, capture.spirv.data(), capture.spirv.size() * sizeof(std::uint32_t), "vkCreateShaderModule replay", Graphics::ShaderModuleGeneration(capture.spirv));
     result.moduleMilliseconds = elapsed(phase);
     phase = std::chrono::steady_clock::now();
     std::array<std::array<std::uint64_t, 4>, 2> descriptorCounts{};
@@ -1814,8 +1823,12 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     const char* const requestedUpscale = std::getenv("ANYPS5_UPSCALE");
     const bool metalFxRequested = requestedUpscale != nullptr && std::strcmp(requestedUpscale, "metalfx") == 0;
     const VkBool32 synchronousSubmits = (metalFxRequested || (asyncSubmits != nullptr && *asyncSubmits == '0')) ? VK_TRUE : VK_FALSE;
-    const VkLayerSettingEXT submitSetting{"MoltenVK", "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &synchronousSubmits};
-    const VkLayerSettingsCreateInfoEXT layerSettings{VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT, nullptr, 1, &submitSetting};
+    const std::uint32_t compressedShaderText = 1;
+    const std::array<VkLayerSettingEXT, 2> driverSettings{{
+        {"MoltenVK", "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &synchronousSubmits},
+        {"MoltenVK", "MVK_CONFIG_SHADER_COMPRESSION_ALGORITHM", VK_LAYER_SETTING_TYPE_UINT32_EXT, 1, &compressedShaderText},
+    }};
+    const VkLayerSettingsCreateInfoEXT layerSettings{VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT, nullptr, static_cast<std::uint32_t>(driverSettings.size()), driverSettings.data()};
     optionalInstanceExtensions.emplace_back(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
 #endif
     std::uint32_t availableInstanceExtensionCount = 0;
@@ -2546,6 +2559,13 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     queueInfo.queueFamilyIndex = family;
     queueInfo.queueCount = 1;
     queueInfo.pQueuePriorities = &priority;
+#ifdef __APPLE__
+    const VkDeviceQueueGlobalPriorityCreateInfoKHR globalPriority{VK_STRUCTURE_TYPE_DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO_KHR, nullptr, VK_QUEUE_GLOBAL_PRIORITY_HIGH_KHR};
+    if (ParseThreadPriorityMode(std::getenv("APS5_THREAD_PRIORITY")) != ThreadPriorityMode::Off && hasExtension(VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME)) {
+        deviceExtensions.push_back(VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME);
+        queueInfo.pNext = &globalPriority;
+    }
+#endif
     const float priorities[3]{1.0f, 1.0f, 1.0f};
 #ifdef _WIN32
     const bool settles = true;
@@ -3289,6 +3309,8 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     static const bool procTable = std::getenv("APS5_NO_PROC_TABLE") == nullptr;
     if (procTable) {
         Graphics::FillDeviceFunctions(graphicsContext(), state->deviceFunctions);
+        // Cache the entry point, not the result, on this device after checkpoint hooks.
+        state->waitIdle = state->DeviceFunction<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle");
         state->functionsReady = true;
     }
     Graphics::PrepareImportWatch(graphicsContext());
@@ -3789,7 +3811,8 @@ void VulkanDevice::DropGraphicsPipelines() {
 }
 
 void VulkanDevice::WaitIdle(const IdleCause& cause) {
-    {
+    R34Perf::Drain meter(cause.reason);
+    if (meter.LogEntry(cause.sized || cause.formatted)) {
         char size[24] = "?";
         if (cause.sized) std::snprintf(size, sizeof(size), "%ux%u", cause.width, cause.height);
         std::fprintf(stderr, "[gpu] wait-idle: reason=%s old=%ux%u new=%s fmt=%u/%u%s%u\n", cause.reason != nullptr ? cause.reason : "other", state->extent.width, state->extent.height, size,
@@ -3797,21 +3820,28 @@ void VulkanDevice::WaitIdle(const IdleCause& cause) {
         std::fflush(stderr);
     }
     APS5_LOG_CHARS_OUT_DEBUG("VulkanDevice::WaitIdle begin");
+    meter.Mark(0);
     static_cast<void>(Graphics::StorageTexture::StoreDrawnLinear("wait idle"));
+    meter.Mark(1);
     RetirePresents(0);
+    meter.Mark(2);
     if (state->recorder) {
         // Announced with this call's return address: the [recorder] site table then names the
         // driver site that drains (suspend point, label fallback, fill fallback, device replacement).
         if (!state->recorder->Idle()) Graphics::Recorder::CountSync(0, __builtin_return_address(0));
         state->recorder->Sync();
     }
+    meter.Mark(3);
     std::unique_lock presentQueueLock(state->presentQueueMutex, std::defer_lock);
     if (state->presentQueue != VK_NULL_HANDLE) presentQueueLock.lock();
     std::unique_lock settleQueueLock(state->settleQueueMutex, std::defer_lock);
     if (state->settleQueue != VK_NULL_HANDLE) settleQueueLock.lock();
     std::unique_lock sparseQueueLock(state->sparseQueueMutex, std::defer_lock);
     if (state->sparseQueue != VK_NULL_HANDLE) sparseQueueLock.lock();
-    const auto idle = state->DeviceFunction<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle")(state->device);
+    meter.Mark(4);
+    const auto waitIdle = state->waitIdle ? state->waitIdle : state->DeviceFunction<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle");
+    const auto idle = waitIdle(state->device);
+    meter.Mark(5);
     if (idle == VK_ERROR_DEVICE_LOST) {
         ::AgcDriver::SubmitRing::NoteLost();
         ::AgcDriver::SubmitRing::Print("vkDeviceWaitIdle returned VK_ERROR_DEVICE_LOST");
@@ -3819,6 +3849,7 @@ void VulkanDevice::WaitIdle(const IdleCause& cause) {
     check(idle, "vkDeviceWaitIdle");
     Graphics::CheckPixelFunctionLds(graphicsContext());
     APS5_LOG_CHARS_OUT_DEBUG("VulkanDevice::WaitIdle complete");
+    meter.Mark(6);
 }
 
 namespace {
@@ -5817,7 +5848,10 @@ void VulkanDevice::QueuePresent() {
     Graphics::SnapshotDiagnostic::Note(Graphics::SnapshotDiagnostic::Event::Present, Graphics::SnapshotDiagnostic::PresentFormat, state->diagnosticFrame, index, int(presented));
     if (presented == VK_ERROR_OUT_OF_DATE_KHR) state->extent = {0, 0};
     else if (presented != VK_SUBOPTIMAL_KHR) check(presented, "vkQueuePresentKHR");
-    if (state->queueGuestFrame && (presented == VK_SUCCESS || presented == VK_SUBOPTIMAL_KHR)) LibcRunReportFramePresented_nid_no_patch();
+    if (state->queueGuestFrame && (presented == VK_SUCCESS || presented == VK_SUBOPTIMAL_KHR)) {
+        LibcRunReportFramePresented_nid_no_patch();
+        state->perfPresents.Success(state->diagnosticFrame);
+    }
     state->queueGuestFrame = false;
     timing.Mark("queue_present");
     APS5_LOG_OUT_DEBUG("vkQueuePresentKHR queued imageIndex=%u", index);
@@ -7808,7 +7842,7 @@ ComputePipelineCapture VulkanDevice::DescribeComputePipeline(const ShaderRecompi
     return computePipelineCapture(shader, layouts.mainKey, layouts.mainFlags, pushConstants ? VK_SHADER_STAGE_COMPUTE_BIT : 0u);
 }
 
-VkShaderModule VulkanDevice::createComputeModule(const ShaderRecompiler::RecompileResult& shader, std::uint64_t programAddress, std::vector<std::uint32_t>& transformed) {
+VkShaderModule VulkanDevice::createComputeModule(const ShaderRecompiler::RecompileResult& shader, std::uint64_t programAddress, std::vector<std::uint32_t>& transformed, std::uint32_t& generatorXor) {
     static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
     const auto words = shader.spirv.Words();
     constexpr VkSubgroupFeatureFlags OrderedFeatures = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_BALLOT_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
@@ -7822,15 +7856,18 @@ VkShaderModule VulkanDevice::createComputeModule(const ShaderRecompiler::Recompi
     if (limited) transformed = std::move(limited->words);
     else if (ordered) transformed = std::move(ordered->words);
     const auto moduleWords = transformed.empty() ? words : std::span<const std::uint32_t>(transformed);
-    return Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, moduleWords.data(), moduleWords.size_bytes(), "vkCreateShaderModule");
+    const auto generation = Graphics::ShaderModuleGeneration(moduleWords);
+    // Record the full key before creation: a refused module needs the same evidence as a successful one.
+    generatorXor = generation ^ (state->graphicsPipelineLibrary ? 0u : 0x8000u);
+    return Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, moduleWords.data(), moduleWords.size_bytes(), "vkCreateShaderModule", generation);
 }
 
 static DispatchEvidence::Pipeline ComputeEvidence(const ShaderRecompiler::RecompileResult& shader, std::span<const std::uint32_t> transformed,
-                                                  bool library, const Graphics::PipelineSpecialization& specialization) noexcept {
+                                                  std::uint32_t generatorXor, const Graphics::PipelineSpecialization& specialization) noexcept {
     if (!DispatchEvidence::Enabled()) return {};
     const auto identity = Graphics::DescribedPipelineIdentity(shader);
     const auto hash = shader.spirv.ContentHash();
-    return DispatchEvidence::Built(identity.high, identity.low, hash.high, hash.low, transformed, library ? 0u : 0x8000u, specialization.Info());
+    return DispatchEvidence::Built(identity.high, identity.low, hash.high, hash.low, transformed, generatorXor, specialization.Info());
 }
 
 // The module, pipeline layout and pipeline of a compute result over `setLayout` (the set layout
@@ -7846,8 +7883,9 @@ std::shared_ptr<ComputePipelineObjects> VulkanDevice::createComputePipeline(cons
     objects->destroyLayout = state->DeviceFunction<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout");
     objects->destroyPipeline = state->DeviceFunction<PFN_vkDestroyPipeline>("vkDestroyPipeline");
     std::vector<std::uint32_t> transformed;
+    std::uint32_t generatorXor = 0;
     try {
-        objects->module = createComputeModule(shader, programAddress, transformed);
+        objects->module = createComputeModule(shader, programAddress, transformed, generatorXor);
         objects->resourcesLayout = setLayout;
         objects->diagnosticPush = pushStages;
         if (layoutKey.size() <= 16385) objects->diagnosticLayout.assign(layoutKey.begin(), layoutKey.end());
@@ -7895,8 +7933,8 @@ std::shared_ptr<ComputePipelineObjects> VulkanDevice::createComputePipeline(cons
         if (profile && shader.spirv.size() > 100000) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] creating a pipeline for %zu SPIR-V words (program 0x%llx)\n", shader.spirv.size(), static_cast<unsigned long long>(programAddress));
         if (profile && programAddress != 0 && shader.spirv.size() > 300000) Graphics::Recorder::ReportProgramCode(programAddress);
         if (Graphics::PipelineBuildStartLogging()) Graphics::LogComputePipelineBuildStart(shader, programAddress);
-        CreateComputePipeline(state->device, state->DeviceFunction<PFN_vkCreateComputePipelines>("vkCreateComputePipelines"), context.pipelineCache, objects->module, objects->layout, pipelineFlags, stageFlags, specialization.Info(), subgroupSize, &objects->pipeline, context.pipelineCacheSynchronization);
-        objects->evidence = ComputeEvidence(shader, transformed, state->graphicsPipelineLibrary, specialization);
+        CreateComputePipeline(state->device, state->DeviceFunction<PFN_vkCreateComputePipelines>("vkCreateComputePipelines"), context.pipelineCache, objects->module, objects->layout, pipelineFlags, stageFlags, specialization.Info(), subgroupSize, &objects->pipeline, context.pipelineCacheSynchronization, {programAddress, shader.spirv.size(), origin == ComputeBuildOrigin::Ahead ? "ahead" : origin == ComputeBuildOrigin::JournalReplay ? "journal" : "use"});
+        objects->evidence = ComputeEvidence(shader, transformed, generatorXor, specialization);
         objects->destroyModule(objects->device, objects->module, nullptr);
         objects->module = VK_NULL_HANDLE;
         if (Graphics::PipelineBuildStartLogging()) Graphics::LogComputePipelineBuilt(programAddress, reinterpret_cast<std::uintptr_t>(objects->pipeline), shader, "");
@@ -7912,7 +7950,7 @@ std::shared_ptr<ComputePipelineObjects> VulkanDevice::createComputePipeline(cons
         if (PipelineFailure::Creation(error.what())) {
             const auto identity = Graphics::DescribedPipelineIdentity(shader);
             const char* source = origin == ComputeBuildOrigin::Ahead ? "ahead" : origin == ComputeBuildOrigin::JournalReplay ? "journal" : "use";
-            PipelineFailure::Compute({"compute", 0, identity.high, identity.low, programAddress, transformed.empty() ? shader.spirv.Words() : std::span<const std::uint32_t>(transformed), source, state->graphicsPipelineLibrary ? 0u : 0x8000u}, origin != ComputeBuildOrigin::AtUse, [&] {
+            PipelineFailure::Compute({"compute", 0, identity.high, identity.low, programAddress, transformed.empty() ? shader.spirv.Words() : std::span<const std::uint32_t>(transformed), source, generatorXor}, origin != ComputeBuildOrigin::AtUse, [&] {
                 const auto binding = context.descriptorCache ? context.descriptorCache->BindingFlags(setLayout) : std::nullopt;
                 auto capture = computePipelineCapture(shader, layoutKey, binding ? std::span<const VkDescriptorBindingFlags>(*binding) : std::span<const VkDescriptorBindingFlags>{}, pushStages);
                 if (!transformed.empty()) capture.spirv = transformed;
@@ -7942,19 +7980,20 @@ VkPipeline VulkanDevice::specializedComputePipeline(const Graphics::Context& con
     VkShaderModule module = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
     std::vector<std::uint32_t> transformed;
+    std::uint32_t generatorXor = 0;
     try {
         Graphics::BuildRefusablePipeline(context, shader.spirv.size(), !buildingAhead, [&] {
             try {
                 if (!module) {
                     transformed.clear();
-                    module = createComputeModule(shader, programAddress, transformed);
+                    module = createComputeModule(shader, programAddress, transformed, generatorXor);
                     if (Graphics::PipelineBuildStartLogging()) Graphics::LogComputePipelineBuildStart(shader, programAddress);
                 }
-                CreateComputePipeline(state->device, state->DeviceFunction<PFN_vkCreateComputePipelines>("vkCreateComputePipelines"), context.pipelineCache, module, objects.layout, computePipelineFlags(), computeStageFlags(shader), specialization.Info(), computeSubgroupSize(shader), &pipeline, context.pipelineCacheSynchronization);
+                CreateComputePipeline(state->device, state->DeviceFunction<PFN_vkCreateComputePipelines>("vkCreateComputePipelines"), context.pipelineCache, module, objects.layout, computePipelineFlags(), computeStageFlags(shader), specialization.Info(), computeSubgroupSize(shader), &pipeline, context.pipelineCacheSynchronization, {programAddress, shader.spirv.size(), "variant"});
             } catch (const std::exception& error) {
                 if (PipelineFailure::Creation(error.what())) {
                     const auto identity = Graphics::DescribedPipelineIdentity(shader);
-                    PipelineFailure::Compute({"compute", 0, identity.high, identity.low, programAddress, transformed.empty() ? shader.spirv.Words() : std::span<const std::uint32_t>(transformed), "variant", state->graphicsPipelineLibrary ? 0u : 0x8000u}, false, [&] {
+                    PipelineFailure::Compute({"compute", 0, identity.high, identity.low, programAddress, transformed.empty() ? shader.spirv.Words() : std::span<const std::uint32_t>(transformed), "variant", generatorXor}, false, [&] {
                         const auto binding = context.descriptorCache ? context.descriptorCache->BindingFlags(objects.resourcesLayout) : std::nullopt;
                         auto capture = computePipelineCapture(shader, objects.diagnosticLayout, binding ? std::span<const VkDescriptorBindingFlags>(*binding) : std::span<const VkDescriptorBindingFlags>{}, objects.diagnosticPush);
                         if (!transformed.empty()) capture.spirv = transformed;
@@ -7976,7 +8015,7 @@ VkPipeline VulkanDevice::specializedComputePipeline(const Graphics::Context& con
     state->computePipelinesCreated.fetch_add(1, std::memory_order_relaxed);
     if (GuestMemory::GpuMutex().HeldByThisThread()) computePipelinesCreatedLocked.fetch_add(1, std::memory_order_relaxed);
     if (reported) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] created a pipeline variant for %zu SPIR-V words in %.0f ms (workgroup base %u %u %u%s, %s)\n", shader.spirv.size(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(), base[0], base[1], base[2], storePages ? ", store pages" : "", ComputePipelineBuildDetails(programAddress, buildingAhead ? ComputeBuildOrigin::Ahead : ComputeBuildOrigin::AtUse, DescribeSpirvShape(shader.spirv.Words())).c_str());
-    evidence = ComputeEvidence(shader, transformed, state->graphicsPipelineLibrary, specialization);
+    evidence = ComputeEvidence(shader, transformed, generatorXor, specialization);
     objects.splitPipelines.emplace(key, std::make_pair(pipeline, evidence));
     return pipeline;
 }
@@ -8037,7 +8076,12 @@ std::shared_ptr<ComputePipelineObjects> VulkanDevice::computePipeline(const Grap
         const auto record = [&] {
             if (Graphics::PipelineJournalEnabled() && !state->probingFloatControls) Graphics::RecordComputePipeline(shader, pushStages != 0);
         };
-        objects = Graphics::BuildRefusablePipeline(context, shader.spirv.size(), !buildingAhead && !state->probingFloatControls, [&] { return createComputePipeline(context, shader, setLayout, layoutKey, pushStages, programAddress, buildingAhead ? ComputeBuildOrigin::Ahead : ComputeBuildOrigin::AtUse); }, record);
+        const auto refused = [&] {
+            static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
+            record();
+            if (profile && programAddress != 0) Graphics::Recorder::ReportProgramCode(programAddress);
+        };
+        objects = Graphics::BuildRefusablePipeline(context, shader.spirv.size(), !buildingAhead && !state->probingFloatControls, [&] { return createComputePipeline(context, shader, setLayout, layoutKey, pushStages, programAddress, buildingAhead ? ComputeBuildOrigin::Ahead : ComputeBuildOrigin::AtUse); }, refused);
         record();
     } catch (...) {
         return finish(nullptr, std::current_exception());

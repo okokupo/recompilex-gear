@@ -175,6 +175,112 @@ void Driver::landPendingWaits(std::uint32_t queue) {
 
 namespace {
 
+// A store note may precede GPU visibility, and unfinishedWrites survives packet
+// execution until retirement. Neither is a reason to satisfy a WAIT. Take two
+// independent best-effort samples; never nest locks or log under either lock.
+[[gnu::noinline]] void PrintWaitProducers(std::uint32_t waiter, std::uint64_t address, std::size_t bytes, std::uint64_t received, bool landing,
+                                        std::span<const std::uint32_t> following, std::mutex& driverMutex, const auto& workers, const auto& slots,
+                                        const std::uint64_t& accepted, const std::uint64_t& completed, AgcDriver::Mutex& storesMutex, const auto& stores) {
+    static std::atomic<unsigned> reports{0};
+    constexpr unsigned limit = 16;
+    const auto report = reports.fetch_add(1, std::memory_order_relaxed);
+    if (report >= limit) return;
+    struct Row {
+        std::uint32_t queue;
+        std::uint32_t low, high;
+        std::uint64_t packet, awaited, serial, front;
+        std::size_t pending;
+    };
+    std::array<Row, 8> rows{};
+    std::size_t count = 0, candidates = 0;
+    std::uint64_t issued = 0, retired = 0;
+    bool sampled = false;
+    {
+        std::unique_lock lock(driverMutex, std::try_to_lock);
+        if (lock.owns_lock()) {
+            sampled = true;
+            issued = accepted;
+            retired = completed;
+            for (const auto& [id, worker] : workers) {
+                if (id != 0 && (id < 0x20 || id >= SubmissionQueueEnd)) continue;
+                const auto hits = [&](std::uint64_t key) {
+                    const auto it = worker.unfinishedWrites.find(key);
+                    return it == worker.unfinishedWrites.end() ? 0u : it->second;
+                };
+                const auto low = hits(address), high = bytes == 8 ? hits(address + 4) : 0u;
+                if (low || high) ++candidates;
+                const auto awaited = slots[id == 0 ? 0 : id - 0x20 + 1].address.load(std::memory_order_acquire);
+                if (id != waiter && !awaited && !low && !high) continue;
+                if (count < rows.size()) {
+                    rows[count] = {id, low, high, worker.executingPacket.load(std::memory_order_relaxed), awaited, worker.census.serial,
+                                   worker.pending.empty() ? 0 : worker.pending.front().serial, worker.pending.size()};
+                }
+                ++count;
+            }
+        }
+    }
+    std::array<std::array<LabelStore, LabelStoreHistory>, 2> notes{};
+    bool notesSampled = false;
+    {
+        std::unique_lock lock(storesMutex, std::try_to_lock);
+        if (lock.owns_lock()) {
+            notesSampled = true;
+            for (std::size_t i = 0; i < bytes / 4; ++i) {
+                if (const auto it = stores.find(address + i * 4); it != stores.end()) notes[i] = it->second;
+            }
+        }
+    }
+    const auto u = [](std::uint64_t value) { return static_cast<unsigned long long>(value); };
+    WriteLogLine(stderr, "[wait-probe %u] q=0x%x target=0x%llx+%zu received=%llu landing=%d driver=%s accepted=%llu completed=%llu candidateQueues=%zu rows=%zu/%zu notes=%s (not visibility)%s\n",
+                 report, waiter, u(address), bytes, u(received), landing, sampled ? "sampled" : "busy", u(issued), u(retired), candidates,
+                 std::min(count, rows.size()), count, notesSampled ? "sampled" : "busy", report + 1 == limit ? " last probe" : "");
+    const auto shown = std::span(rows).first(std::min(count, rows.size()));
+    for (const auto& row : shown) {
+        const auto position = row.packet >> 8u;
+        WriteLogLine(stderr, "[wait-probe %u] q=0x%x unfinishedLo/Hi=%u/%u waits=0x%llx cursorDW=%lld op=0x%x censusSerial=%llu pending=%zu frontSerial=%llu\n",
+                     report, row.queue, row.low, row.high, u(row.awaited), position ? static_cast<long long>(position - 1) : -1LL,
+                     static_cast<unsigned>(row.packet & 0xffu), u(row.serial), row.pending, u(row.front));
+    }
+    for (std::size_t i = 0; i < bytes / 4; ++i) {
+        for (const auto& note : notes[i]) {
+            if (!note.stamp) continue;
+            WriteLogLine(stderr, "[wait-probe %u] note addr=0x%llx q=0x%x value=0x%x stamp=%llu newerThanReceipt=%d ordered=%d\n",
+                         report, u(address + i * 4), note.queue, note.value, u(note.stamp), note.stamp > received, note.ordered);
+        }
+    }
+    // Match only the waiting worker's own stable tail, not another thread's
+    // mutable command buffer. Offsets start immediately AFTER this WAIT.
+    std::size_t at = 0, matches = 0;
+    for (std::size_t n = 0; n < 4096 && at < following.size() && matches < 4; ++n) {
+        const auto words = Pm4::PacketWords(following[at]);
+        if (words > following.size() - at) break;
+        const auto packet = following.subspan(at, words);
+        const auto opcode = (packet[0] >> 8u) & 0xffu;
+        const auto match = [&](std::uint64_t dest, std::size_t size, const char* kind, std::uint32_t first) {
+            for (const auto& row : shown) {
+                if (!row.awaited || row.awaited < dest || row.awaited - dest >= size || matches >= 4) continue;
+                WriteLogLine(stderr, "[wait-probe %u] candidate afterWaitDW=+%zu op=0x%x dest=0x%llx+%zu coversQ=0x%x %s=0x%x\n",
+                             report, at, opcode, u(dest), size, row.queue, kind, first);
+                ++matches;
+            }
+        };
+        if (opcode == 0x50 && words == 7) {
+            const auto dst = Pm4::DmaDestination(packet);
+            if (dst != Pm4::DmaDestinationNowhere && dst != Pm4::DmaSelectGds) {
+                const bool fill = Pm4::DmaSource(packet) == Pm4::DmaSourceData;
+                match(packet[4] | (static_cast<std::uint64_t>(packet[5]) << 32u), Pm4::DmaBytes(packet), fill ? "pattern" : "sourceLow", packet[2]);
+            }
+        } else if (const auto label = Pm4::DecodeLabelWrite(packet)) {
+            const bool clock = opcode == 0x49 && (packet[2] >> 29u) >= 3;
+            std::uint32_t first = 0;
+            if (!clock) std::memcpy(&first, label->Bytes().data(), sizeof(first));
+            match(label->address, label->Bytes().size(), clock ? "clockSelect" : "firstDW", clock ? packet[2] >> 29u : first);
+        }
+        at += words;
+    }
+    WriteLogLine(stderr, "[wait-probe %u] tailDW=%zu/%zu baseAddressMatches=%zu (label/DMA candidates only)\n", report, at, following.size(), matches);
+}
+
 void PrintLaterWrites(std::span<const std::uint32_t> following) {
     constexpr std::size_t ShownLaterWrites = 8;
     std::size_t laterWrites = 0;
@@ -638,6 +744,7 @@ void Driver::waitMemory(std::span<const std::uint32_t> packet, std::uint32_t que
             const std::uint64_t current = Pm4::LoadLabel(awaited, awaitedBytes);
             WriteLogLine(stderr, "[gpu] queue 0x%x WAIT_REG_MEM%s at 0x%llx still waiting after %dms (function %u ref 0x%llx value 0x%llx)\n", queue, wide ? "_64" : "", static_cast<unsigned long long>(awaited), 10 * waitTimeoutMs(), packet[1] & 7u,
                          static_cast<unsigned long long>(reference), static_cast<unsigned long long>(current));
+            PrintWaitProducers(queue, awaited, awaitedBytes, received, requireMemory, following, mutex, workers, awaitedSlots, accepted, completed, labelStoresMutex, labelStores);
             PrintLaterWrites(following);
         }
     }

@@ -1,4 +1,5 @@
 #include "prx/libSceAgcDriver/Graphics/include/ProcessMemoryTrim.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/BdaResources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DepthSurface.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GuestBufferMemory.hpp"
@@ -31,11 +32,17 @@ constexpr auto HeapInterval = std::chrono::seconds(10);
 constexpr auto ReportInterval = std::chrono::seconds(10);
 constexpr auto EmptyInterval = std::chrono::seconds(10);
 constexpr auto LongestEmptyInterval = std::chrono::seconds(160);
+constexpr auto CriticalInterval = std::chrono::seconds(2);
 constexpr std::uint64_t WorthReturning = 64ull << 20u;
 
 bool memoryLow() {
     const auto left = ProcessMemoryLeft();
     return left && *left < LowProcessMemory;
+}
+
+bool memoryCritical() {
+    const auto left = ProcessMemoryLeft();
+    return left && *left < CriticalProcessMemory;
 }
 
 std::uint64_t idlePresents(std::uint64_t left) {
@@ -46,13 +53,16 @@ std::uint64_t idlePresents(std::uint64_t left) {
 }
 
 std::uint64_t ProcessMemoryTrim::ReleaseIdle(const Context& context, std::chrono::steady_clock::time_point now) {
-    if (now - idleReleased < IdleInterval || !memoryLow()) return 0;
+    if (now - idleReleased < IdleInterval) return 0;
+    const auto measured = ProcessMemoryLeft();
+    if (context.bufferPool != nullptr) context.bufferPool->LimitRetained(measured && *measured < CriticalProcessMemory);
+    if (!measured || *measured >= LowProcessMemory) return 0;
     idleReleased = now;
     ReportDepthSurfaceMemory();
-    const auto left = ProcessMemoryLeft().value_or(LowProcessMemory);
+    const auto left = *measured;
     const auto presents = idlePresents(left);
     const auto images = ReleaseIdleStorageImages(presents) + ReleaseIdleDepthPlaneCopies(presents) + ReleaseIdleSampledTextures(presents);
-    std::uint64_t buffers = ReleaseIdleUploadCopies(CopyIdleRounds);
+    std::uint64_t buffers = ReleaseIdleUploadCopies(CopyIdleRounds) + BdaResources::ReleaseIdleFaultSlots(context.device);
     if (context.bufferPool != nullptr) buffers += left < CriticalProcessMemory ? context.bufferPool->ReleaseRetained() : context.bufferPool->ReleaseIdle(BufferIdle, now);
     returnEmpty(now);
     setTexturesAside(now);
@@ -74,7 +84,7 @@ std::uint64_t ProcessMemoryTrim::returnEmpty(std::chrono::steady_clock::time_poi
         if (auto* recorder = Recorder::Active(); recorder != nullptr) recorder->Sync();
     });
     emptyInterval = returned >= WorthReturning || emptyInterval == std::chrono::steady_clock::duration{} ? EmptyInterval : std::min<std::chrono::steady_clock::duration>(emptyInterval * 2, LongestEmptyInterval);
-    emptyNext = std::chrono::steady_clock::now() + emptyInterval;
+    emptyNext = std::chrono::steady_clock::now() + (returned >= WorthReturning && memoryCritical() ? CriticalInterval : emptyInterval);
     return returned;
 }
 
@@ -85,7 +95,7 @@ std::uint64_t ProcessMemoryTrim::setTexturesAside(std::chrono::steady_clock::tim
         if (auto* recorder = Recorder::Active(); recorder != nullptr) recorder->Sync();
     });
     asideInterval = kept != 0 || asideInterval == std::chrono::steady_clock::duration{} ? EmptyInterval : std::min<std::chrono::steady_clock::duration>(asideInterval * 2, LongestEmptyInterval);
-    asideNext = std::chrono::steady_clock::now() + asideInterval;
+    asideNext = std::chrono::steady_clock::now() + (kept >= WorthReturning && memoryCritical() ? CriticalInterval : asideInterval);
     return kept;
 }
 

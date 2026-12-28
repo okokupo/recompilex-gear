@@ -7312,7 +7312,7 @@ std::uint64_t StorageTexture::StampKeepingNewerResults(std::uint64_t address, st
             else kept.push_back({texture, unit, blockFrom, blockTo, generations[k], false, true});
         }
     }
-    const auto generation = stamp();
+    const auto generation = KeepImportedSamples(address, bytes, recorded, stamp);
     if (generation == 0 || kept.empty()) return generation;
     std::vector<Kept> confirmed;
     for (const auto& entry : kept) {
@@ -8547,6 +8547,17 @@ std::shared_ptr<StorageTexture> StorageTexture::FindLive(std::uint64_t address, 
         return texture->weak_from_this().lock();
     }
     return nullptr;
+}
+
+std::vector<std::shared_ptr<StorageTexture>> StorageTexture::DetachedImages() {
+    std::vector<std::shared_ptr<StorageTexture>> images;
+    auto& live = Live();
+    std::lock_guard lock(live.mutex);
+    for (const auto* texture : live.textures) {
+        if (texture->Cached()) continue;
+        if (auto held = std::const_pointer_cast<StorageTexture>(texture->weak_from_this().lock())) images.push_back(std::move(held));
+    }
+    return images;
 }
 
 bool StorageTexture::SameSurfaceShape(const StorageTexture& other) const {

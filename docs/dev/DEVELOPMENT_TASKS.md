@@ -100,6 +100,9 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
+- **Release rule (user, December 27).** Each release brings at least one newly confirmed game, unless it is a larger feature
+  release. Preview 4 and the website wait for PRAGMATA: it must start reliably, reach gameplay without a stop and run at
+  a frame rate the user is happy with.
 - **P0 — Player build with less wired memory on the Mac.** With the user's approval, run
   `bash "$HOME/recompilex-build.sh" player` and install the IPA together with tweak version 23.
 - **P0 — PRAGMATA: the very large programs at the start of a new game.** Metal builds them: 1,339,897 SPIR-V words
@@ -120,17 +123,48 @@ reset or discard unique commits or edits to recover repository access.
   of work that has not started. If the GPU still stops, read `fault record` and the `region` of the
   shared list (0x810 bytes: 512 items, then the counts of waiting items, busy groups, reads and writes).
   `loop guard` lines for a program of more than 100,000 words mean that groups still wait for each other.
-- **P0, first priority — PRAGMATA: frame rate.** Compare with 2.7 frames a second on the title screen
-  (`af4117229d9`). In the log look at:
+- **P0 — PRAGMATA: GPU memory in the second loading screen.** The 13:15 run passed it. If a later run stops there: hold
+  fewer batches in flight while the device is short, and look at the 875 MB of sampled textures.
+- **P0 — PRAGMATA: play the first scene of a new game.** The 18:48 run reached it and stopped for GPU memory. Look for
+  `[working-set]` (room was made 448 times), `[unused-memory]` (the memory set aside should stay) and `buffers in use by
+  size` (24.6 KiB slots come in chunks of 512 KiB). `unattributed_usage` should stay far below 650 MiB. If it says `without
+  enough room`, the imports of title memory (4.8 GB) are next: which of it no program reads.
+- **P0 — PRAGMATA: new shaders stop the game.** Metal took up to 23 s for one shader and two minutes in all, with up to
+  4.7 MB of Metal source each. Check that the next run does not repeat it. Then show a note while the player prepares
+  shaders, and look at why these programs become so large; smaller ones discard the stored shaders, so ask first.
+- **P0 — PRAGMATA: images outside the cache.** `[detached-images]` lists them with their holders, `[depth-memory]` the layered
+  copies. About 250 MiB had no known owner in the 17:58 run.
+- **P0 — PRAGMATA: storage images at the limit.** `[storage] ... evictions by reason` had 28 `cache eviction` in ten seconds
+  on the title screen in the 18:48 run (2,324 before). In the scene, one image could serve all arrays of a shadow map.
+- **P0 — PRAGMATA: the picture after the new conversion.** Compare the Moon, the keys of the ray tracing trees and the
+  picture before and after.
+- **P0 — PRAGMATA: does the new order between passes hold?** It did in the 17:58 run, up to the stop for memory. The log says
+  `graphics passes are ordered by one shared buffer`.
+  If a program is reported with `left a loop that did not end`, the GPU hangs or the picture has new faults, repeat the
+  run with *Faster graphics passes* off. If only the new way fails, compare the list, the shared buffer and the fences on
+  the Mac, with a clear, a scan whose groups wait for each other and a sort in eight passes that use only addresses.
+- **P0 — PRAGMATA: texture tables.** Look at `[textures] image tables replayed`: the counts after it say why a table was
+  resolved again. In both runs of December 27 it happened about five times a frame, 10 ms each, after changes of
+  depth surfaces elsewhere.
+- **PRAGMATA: indirect dispatches wait for the draw thread.** The queue worker stops until `draw-commit` has recorded all
+  before it: `packet drains by opcode` 0x16 (indirect dispatch) 174 and 0x93 (wait for memory) 145 times in ten
+  seconds, 3.5 seconds in all. Record indirect dispatches on that thread too, as direct ones are.
+- **P0, first priority — PRAGMATA: frame rate.** The title screen runs at 2.7 to 2.9 frames a second
+  (`b89cc87c535`), at 3.0 to 3.2 with fewer dispatches a frame (`e48c2601a7e`). The title keeps its graphics option, so
+  compare runs with the same count of `DISPATCH_INDIRECT` a submission on queue 0x0. In the log look at:
   - `player: processor ms`: which threads use the time besides `draw-commit`, and the sum of all.
-  - `[refresh-waits]`: the images that still wait for the GPU, with the cause. `[depth-memory]`: stores that were
-    waited for should not grow each frame.
-  - `[draw] pipelined`: the time per recorded draw (665 us before) and the share of waiting in it (27 %).
-  - The clock after the first minute (1.5 GHz before), and `vkQueueSubmit mean`.
+  - `[draw] pipelined`: the time per recorded draw (665 us before) and the drains of the queue.
+  - `[present]`: the GPU's share of a frame (118 to 160 of 380 ms now, 20 to 50 before).
+  - `[refresh-waits]`: images that still wait for the GPU. There is no such line when none did.
+  - `unnamed` in `player: processor ms`: MoltenVK's thread is among them (2.6 of ten seconds in the 17:58 log).
 
-  Next are `ReadDrawCount` on queue 0 (27 ms a frame), the number of submits (1,273 in ten seconds), the time to build
-  the bindings of a draw, and the title's sound thread (30 % of a core). Turning off ray tracing helps only once
-  the GPU is the limit. The title's own frame rate mode is reported to do that for reflections.
+  Compile the driver for the A12 and newer (`-march=armv8.3-a`, for faster atomic operations) together with the next
+  change that discards the stored shaders: the instruction set is part of their key.
+
+  Where the GPU is the limit, as in the opening screens: smaller half-precision math on the phone (its own NaN bits,
+  native minimum, maximum and reciprocal) and no fault checks on constants that were all readable. Both discard stored
+  shaders, so ask first, and only if the title screen turns out to need them. The copies between images that share
+  memory take 9 ms of a frame there (`[storage-pairs]`).
 
   If something looks wrong or stops, repeat the run with "Draw on more cores" off. Next are the mesh draws
   whose arguments the CPU reads after waiting for the GPU (about 20 ms a frame), the lookups of draw targets (0.4 of
@@ -155,8 +189,7 @@ reset or discard unique commits or edits to recover repository access.
 - **PRAGMATA: about 0.2 GB of Metal memory without an owner.** Another 0.4 GB were second copies of depth
   images and are gone. It is not leftover shader text: at the
   end of the 13:15 run the heap samples show 45 MB for the Metal source that MoltenVK's pipeline
-  cache keeps and 42 MB inside Metal itself. `MVK_CONFIG_SHADER_COMPRESSION_ALGORITHM` would shrink
-  the first part, but only for shaders converted from then on. Measure the pipelines next.
+  cache keeps and 42 MB inside Metal itself. The first part is compressed now. Measure the pipelines next.
 - **PRAGMATA: images over empty memory.** Creating an image imports its memory and so takes it into
   use, although its first contents are zeros. In the 14:41 run images took about 430 MB this way, and
   one sampled array of 128 MiB another 112 MB; at the end some 400 MB there still held only zeros.

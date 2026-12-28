@@ -191,6 +191,200 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**PRAGMATA: the first scene of a new game, new shaders, memory and rumble (December 27, 2026, from the 18:48 log).**
+The run used `f907faf64c1`. The new game loaded into its first scene for the first time, showed a few pictures and
+stopped for GPU memory. The controller rumbled for about two minutes.
+
+- *Confirmed.* Images on the title screen are no longer rebuilt in every frame. It runs at 2.6 to 3.1 frames a second.
+- *Finding.* Most of the freeze was Metal compiling very large shaders that the scene uses for the first time, one after
+  another: up to 23 s for one, about two minutes in all. Known shaders of this size load in about 3 ms, so this should
+  not come back in the next run.
+- *Finding.* Then the GPU was short of memory: room was made 448 times. It stopped at 7,813 of 8,192 MiB, with 588 MiB
+  left on the phone.
+- *Finding.* Title memory that holds only sampled textures is kept out of the GPU's memory, 200 to 420 MiB at a time. It
+  came back within seconds: an import next to it opens the pages that both share, and that was taken for a write. Its
+  edges went first, and each time the imports were made anew.
+- *Finding.* Buffers for fault reports grew from about 125 to 490 MiB. A chunk holds 21 slots, and a program that is
+  only cached kept its whole chunk.
+- *Finding.* MoltenVK's own memory grew from 210 to 650 MiB when the first tessellated draws came. It takes 512 bytes for
+  each vertex, whatever the shader writes, and keeps the buffers.
+- *Finding.* Copies of depth surfaces for sampling, 94 to 109 MiB each, stayed for 700 to 2,200 frames without use. One
+  shadow map was held as 11 arrays of 5 to 15 layers, 440 MiB in all.
+- *Finding.* The title had switched the rumble on before the freeze and could not switch it off. The player renewed the
+  last command every 700 ms.
+- *Change.* Memory set aside for textures comes back only if something was stored there.
+- *Change.* Fault report slots of programs that no work uses are released when at least 16 MiB become free.
+- *Change.* `tools/ios/size_tessellation_buffers.py`: buffers of tessellated draws have the size that the shaders write.
+- *Change.* Copies of depth surfaces are released once they are idle. A larger array of a surface replaces its smaller
+  ones when the cache is full.
+- *Change.* The rumble pauses when the title has shown no picture for 3 seconds, and goes on with the next one.
+- *Change.* `[gpu-memory] buffers in use by size` lists the largest groups of buffers.
+- *Checked.* Driver tests on Linux as before. New tests cover the memory set aside and the replaced arrays, and fail
+  without the change; others cover the fault slots, the released copies and the rumble. The MoltenVK change applies to the
+  pinned sources, but was not built. Nothing of this ran on a phone, and what it saves there is not measured.
+
+**PRAGMATA: images rebuilt in every frame, and the second stop for GPU memory (December 27, 2026, from the 17:58
+log).** The run used `b89cc87c535` with *Faster graphics passes* on. The user saw no gain, and the new game stopped again.
+
+- *Finding.* The title screen ran at 2.7 to 2.9 frames a second, against 3.0 to 3.2 in the 16:34 run, but it did more work
+  a frame: 17 instead of 2 indirect dispatches on the main queue. Most likely the title had saved "prioritize frame rate" at the end
+  of the run before, so the two are not comparable. In and after the options menu it was 2.1 to 2.3 against 1.5 to 2.0.
+- *Confirmed.* One shared buffer keeps the passes in order: no loop had to be ended, and the GPU did not hang. The threads
+  without a name, MoltenVK's among them, took 2.6 instead of 7.3 of ten seconds. The stored shader text fell from 354
+  to 54 MiB.
+- *Finding.* With this setting the scene needs a little more than the 512 MiB that storage images may always hold. While memory is
+  short they get no more. So each frame evicted about 80 images that the same frame needed again: 350 MiB of uploads
+  and 400 MiB of write-backs a frame, 57 instead of 38 batches, and 1.6 of ten seconds waiting for the GPU.
+- *Finding.* The GPU ran out of memory at 7,673 MiB, just below the 7,680 from which the driver makes room. In the last
+  sample before it, 483 MiB were finished buffers in the pools, and 629 MiB were left on the phone.
+- *Finding.* Copies of layered depth surfaces for storage access were kept until the end of the run. About 250 MiB of images
+  outside the cache had no known owner; these copies may be part of them.
+- *Finding.* Resolved texture tables were dropped 4,942 times because some depth surface was created or taken again. The title
+  does that in every frame, elsewhere in memory. Resolving one table again takes about 10 ms.
+- *Change.* While the GPU and the phone have room, images that this or the last frame used may exceed the budget, by at most
+  512 MiB.
+- *Change.* The driver makes room from 7,424 MiB of GPU memory on, or when the phone has less than 704 MiB left. It first
+  releases textures that no recent frame used. While memory is critical the pools of larger buffers keep 64 MiB each.
+- *Change.* Layered depth copies are released once they are idle. `[detached-images]` lists images outside the cache.
+- *Change.* A texture table stays when no changed depth surface or multisampled target lies under its textures.
+- *Checked.* Driver tests on Linux as before, with new ones for each change. Nothing of this ran on a phone.
+
+**PRAGMATA: options fixed, still about 3 frames a second, and a stop for GPU memory (December 27, 2026, from the
+16:34 log).** The run used `e48c2601a7e`. The user could change the options and start a new game; sound was better.
+
+- *Confirmed.* All 1,212 stored pipelines were built at the start, none was refused, and "prioritize frame rate" no longer
+  closes the game. Converting the shaders again took 512 s once. There was no GPU hang.
+- *Finding.* The title screen runs at 3.0 to 3.2 frames a second (2.3 to 2.9 before), and at 1.5 to 2.0 in and after the options
+  menu, which sends 71 instead of 38 batches a frame.
+- *Finding.* The largest part of a frame is MoltenVK's thread: about 240 of 320 ms, more than half of it in the system.
+  In the same loading stage the list of every addressable buffer costs about 4 ms for each submission. A frame has
+  about 490 passes, 300 of them for compute, because every Vulkan barrier ends a pass.
+- *Finding.* `draw-commit` works 187 ms a frame. About 55 ms of that resolve tables of some 1,650 textures again, although
+  the scene repeats them. The driver kept only four tables.
+- *Finding.* The new game stopped with `Insufficient Memory`: the GPU held 7,844 of 8,192 MiB. The driver makes room from
+  7,936 MiB on, so it never did.
+- *Finding.* MoltenVK holds the Metal source of every stored shader as plain text. With the old and the new conversions
+  the cache grew from 214 to 354 MiB, and it compiled all of them while loading.
+- *Change.* `tools/ios/order_passes.py`: one shared buffer keeps passes in order instead of the list, and compute passes
+  stay open across barriers. *Faster graphics passes* in the player's settings brings the list back.
+- *Change.* `tools/ios/trim_shader_cache.py` (before `forget_failed_conversions.py`): stored shader text is compressed, and a
+  stored shader is compiled when it is first used. `PipelineCache` accepts that the file becomes smaller.
+- *Change.* The driver makes room from 7,680 MiB on, keeps twelve texture tables and logs why a table is not reused.
+- *Change.* On Apple devices the driver stops timing classes of commands when the stamps measure almost nothing, as they
+  did here. Every stamp costs a pass of its own.
+- *Checked.* The changed ordering code of MoltenVK ran in a simulation on Linux: 20,000 random command sequences with
+  barriers inside and between command buffers. No required order was missing, whether Metal's fences wait for all
+  earlier updates or only for the last one; without the shared buffer the second reading fails. Three deliberate
+  mistakes were found. Driver and tool tests passed. The changed MoltenVK has not been built, and nothing ran on a phone.
+
+**PRAGMATA stops because GPU passes ran out of order (December 27, 2026, from the 15:03 log).** The run used
+`5b07b554681`. It ended after about 300 s in the second loading screen, when iOS stopped a batch that had run for 51 s.
+
+- *Finding.* Memory was not the cause: the GPU held 7,155 of 8,192 MiB, and no room had to be made.
+- *Finding.* The sorted list of the large ray tracing tree is damaged. The log still holds the second half of its 201,642
+  rows. There about 2,990 rows are in a wrong place, 3,900 are there twice, and 175 have a key but no triangle number.
+  This is what remains when a pass reads before all writes of the pass before it are visible.
+- *Finding.* The program that never ended (`0x70427bcc00`) does not read the tree. Its groups wait for each other through a
+  table that the dispatch before it clears. So the order between two passes was missing there as well.
+- *Cause, most likely.* `5b07b554681` stopped MoltenVK from listing every addressable buffer for each pass. That list also
+  tells Metal which passes use the same memory. The runs of December 26, 23:11 and December 27, 13:15 had it and show no
+  such damage. With the list, trees were damaged on December 26 at 16:20, when dispatches still shared barriers. The
+  fences that MoltenVK sets for Vulkan's barriers were not enough alone. Why is not known: in the source each dispatch
+  waits for the one before.
+- *Change.* MoltenVK lists the buffers again. The higher priority of `draw-commit` and of MoltenVK's thread stays.
+- *Finding.* The compute program of 169,743 words was refused again, although its conversion is fixed. MoltenVK treats a
+  failed conversion as a good one, keeps the empty result and saves it in the pipeline cache.
+- *Change.* `tools/ios/forget_failed_conversions.py` changes that: a failed conversion is not kept, and an empty stored
+  one is ignored.
+- *Change.* Programs that choose between results of other lanes, or between derivatives, get a new place in MoltenVK's
+  cache on Apple devices (`LaneConditions.cpp`). So they are converted again once with the corrected SPIRV-Cross, also in
+  other titles. Nothing is deleted. Of 308 different modules of the stored programs the rule takes 145. All 73 that the
+  old conversion wrote with a lane operation behind a condition are among them.
+- *Checked.* Linux: the driver tests as before, a test for the rule, the tests of the tools. The changed MoltenVK has not
+  been built yet, and nothing of this ran on a phone.
+
+**PRAGMATA's frame rate: three causes on the title screen (December 27, 2026, from the 13:15 log).** The 15:03 run did not
+reach the title screen, so there is no new number for it. The loading screens ran as fast as before.
+
+- *Finding.* A frame takes about 385 ms. The main graphics queue waits 90 ms of it for the GPU, for the arguments of two
+  indirect draws. It waits another 170 ms for the thread that records the draws.
+- *Finding.* That thread, `draw-commit`, is the one that everything waits for, but it ran at normal priority while the
+  queue workers ran at the highest. In 47 % of the samples it had work, and it got 29 % of a core.
+- *Finding.* MoltenVK encodes all passes on one thread. For every pass with a program that uses addresses it listed
+  every addressable buffer of the title as read and written, although a residency set already keeps them available.
+  About 45 submits a frame then hand such lists to the system. The threads without a name, mostly this one, took 6 to
+  7 of ten seconds, more than half of it in the system. It delays the GPU's start and keeps such passes from overlapping.
+- *Change.* `draw-commit` gets the same priority as the queue workers, and so does MoltenVK's thread.
+- *Change, withdrawn.* The player's MoltenVK no longer listed the buffers when a residency set exists. The entry above
+  shows why it does again.
+- *Finding.* The same GPU work took about three times as long as on December 26 (storage uploads of 174 MiB: 3.6 ms
+  instead of 1.1), and the fast cores ran at about 1.5 GHz. The phone lowers both clocks, so less work per frame counts
+  more than spreading it.
+
+**PRAGMATA reaches the title screen again and stops over one compute program (December 27, 2026, from the 13:15 log).**
+The run used `5899c1984cc` with "Draw on more cores" on. It passed the second loading screen without a memory error.
+
+- *Finding.* The title screen ran from 280 to 370 s at 2.3 to 2.9 frames a second, no faster than on December 26. The
+  GPU works for 118 to 160 ms of a frame now (20 to 50 before) and is idle for 190 to 280 ms.
+- *Finding.* The run ended when the title left the options and used a new compute program of 169,743 SPIR-V words.
+  MoltenVK refused it seven times. On December 26 the same module was refused with "SPIR-V to MSL conversion error:
+  Cannot resolve expression type", so SPIRV-Cross stops, not Metal, and trying again cannot help.
+- *Cause.* SPIRV-Cross writes the last blocks of a short loop into the `for (...)` line, ahead of the loop's body. When
+  they use a value of the body, it moves that value ahead of the loop, but only if the loop ends in a single block.
+  RecompileX folds checks whose result is known, so one block with a memory access becomes a chain of two or more.
+  Then SPIRV-Cross either stops with this error or drops the update of the loop's variables. Its newest version
+  (`41c2648`) does the same. The failing program's code is in no log, but stored programs of the title, changed so that a
+  loop ends in a memory access, give the same error.
+- *Change.* `tools/ios/keep_loop_values.py` changes SPIRV-Cross for the player's MoltenVK: such loops are written as
+  `for (;;)` with their last blocks in place, blocks that can never run no longer write a loop's end early, and up to 32
+  passes are allowed instead of 3, because one valid program needed 4.
+- *Evidence.* Of about 4,900 random valid modules, 31 failed before; none of about 25,000 fails now. All 554 modules
+  of the stored programs give the same Metal source as before. The Mac has not built this MoltenVK yet.
+- *Change.* When a compute program is refused, the log also gets its code.
+- *Finding.* The pinned SPIRV-Cross also writes exchanges between lanes, and derivatives, into `?:`, `&&` and `||`. SPIR-V
+  runs them for all lanes; Metal then runs them only where the condition holds, and the other lanes read undefined
+  values. 142 of the 554 stored modules are written that way. Whether this shows in the picture, for example as
+  the noise on the Moon, is not known.
+- *Change.* The build script adds seven upstream corrections to SPIRV-Cross. No stored module has a lane exchange inside a
+  condition any more. Two related corrections (`bf0e342`, `83fa691`) stay out: with them valid loops fail.
+- *Limit.* MoltenVK's cache keeps the Metal source of programs that were converted before. Those keep the old text
+  until they are converted again, which needs the user's approval.
+
+**PRAGMATA stops in the second loading screen, for lack of GPU memory (December 27, 2026, from the 12:02 log).** The
+run used `78ac1d5bd7c` with "Draw on more cores" off. A run with it on closed as well, but its log was
+overwritten by the runs after it.
+
+- *Correction.* The entry for the 10:59 log below first said that the title screen ran at 12 to 13 frames a second and
+  that a level appeared. Both were wrong. Those were the opening screens, and the run stopped in the second loading
+  screen. The runs of December 26 passed the opening screens at the same speed. The new build has not reached the
+  title screen yet, so its frame rate there is not known.
+- *Finding.* This run went past the place of the 10:59 stop. At 225 s Metal ended a command buffer with "Insufficient
+  Memory". The GPU held 7,732 MiB, below its own limit of 8,192, so the driver never made room. The whole phone had
+  run short: about 640 MB were free or held files 10 s before, then new textures took 311 MB and unused buffers 173 MB
+  within about four seconds. The three runs that reached the title screen came as low as 596 to 610 MB.
+- *Change.* The driver also makes room when less than 512 MiB are free or hold files on the whole device: unused
+  buffers first, then textures, then it waits for the GPU. `[working-set]` tells how often and the least that was left.
+- *Change.* While memory is critical, title memory that only textures were read from is set aside every two seconds
+  instead of every ten, as long as that frees 64 MiB.
+- *Change.* The player keeps the logs of the three runs before the last one.
+
+**PRAGMATA stops over a late mark (December 27, 2026, from the 10:59 log).** The run used `704a565aeb4`.
+
+- *Finding.* At the same stage, a recorded draw or dispatch takes 124 to 145 us in the opening screens (169 to 229 us
+  on December 26), at the same 12 to 14 frames a second. There the GPU is the limit: 60 ms of a 71 ms frame. One program
+  takes 20 ms of it, an upscaler with 2,356 words that writes 3840x2160 pixels. It becomes 110,219 SPIR-V words here.
+  Exact NaN bits in its half-precision math are 39 % of that. On the title screen of December 26 the same step took
+  under 10 ms of 370, so a smaller one would hardly help there.
+- *Finding.* In the second loading screen the driver stopped with "guest writes over native multisample depth". A
+  dispatch marks the memory it wrote once when it is recorded, and again when the GPU is done with it. A depth target
+  that took over that memory in between saw the second mark as a new write. Before `704a565aeb4` the import waited for
+  the GPU, so the second mark always came first.
+- *Change.* The second mark of a write that was recorded before the import no longer counts as a new one. That also
+  holds for stores through addresses. The test for samples in the GPU's order repeats the late mark; without the
+  change it fails.
+- *Change.* If title memory under a multisampled depth target does change, the message names the target, the changed
+  pages and who wrote them.
+
 **PRAGMATA's frame rate: the processor, not the GPU (December 26, 2026, from the 23:11 log).** The title screen
 still ran at 2 to 4 frames a second.
 

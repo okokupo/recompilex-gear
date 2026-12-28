@@ -67,6 +67,19 @@ if(BUILD_TESTING AND WIN32)
 endif()
 
 if(BUILD_TESTING)
+    add_test_executable(agc_lane_conditions_tests tests/LaneConditions.cpp Graphics/src/LaneConditions.cpp)
+    target_include_directories(agc_lane_conditions_tests PRIVATE ${LIBS_INCLUDE_DIR} ${ANYPS5_SPIRV_HEADERS_INCLUDE_DIR})
+    target_link_libraries(agc_lane_conditions_tests PRIVATE libc)
+    configure_windows_unwind(agc_lane_conditions_tests)
+    add_test(NAME agc_lane_conditions COMMAND agc_lane_conditions_tests)
+    set_tests_properties(agc_lane_conditions PROPERTIES TIMEOUT 20)
+    if(WIN32)
+        set_tests_properties(agc_lane_conditions PROPERTIES ENVIRONMENT_MODIFICATION
+                "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
+    endif()
+endif()
+
+if(BUILD_TESTING)
     add_test_executable(agc_submit_ring_tests tests/SubmitRing.cpp)
     target_include_directories(agc_submit_ring_tests PRIVATE ${LIBS_INCLUDE_DIR})
     target_compile_features(agc_submit_ring_tests PRIVATE cxx_std_20)
@@ -627,6 +640,7 @@ set(agcDriverSources
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/PictureReport.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/WorkingSetRoom.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/SharedAtomicOrder.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/LaneConditions.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/SpirvLoops.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/LoopLimit.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/Sampler.cpp

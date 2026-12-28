@@ -2859,6 +2859,14 @@ std::atomic<std::uint64_t> submissionsAtPresent{0};
 std::atomic<std::uint64_t> settledFrames{0};
 std::atomic<std::uint64_t> settledFrameBusyNs{0};
 std::atomic<bool> batchStampsRequested{false};
+std::atomic<bool> classTimingEmpty{false};
+#ifdef __APPLE__
+constexpr bool StampsCanBeEmpty = true;
+#else
+constexpr bool StampsCanBeEmpty = false;
+#endif
+constexpr std::uint64_t EmptyTimingBatches = 64;
+constexpr double EmptyTimingMsPerBatch = 0.5;
 struct StampedTotals { std::uint64_t batches = 0; std::uint64_t nanoseconds = 0; };
 AgcDriver::Mutex stampedMutex;
 StampedTotals stampedTotals;
@@ -2945,7 +2953,7 @@ std::uint64_t Recorder::ClassTimingPeriod() {
 }
 
 bool Recorder::ClassTimingSampled() {
-    return GpuTimingEnabled() && Presents() % ClassTimingPeriod() == 0;
+    return GpuTimingEnabled() && !classTimingEmpty.load(std::memory_order_relaxed) && Presents() % ClassTimingPeriod() == 0;
 }
 
 bool Recorder::BatchStampsEnabled() {
@@ -4123,6 +4131,7 @@ void Recorder::readGpuTiming(Batch& batch) {
     for (std::size_t i = 0; i < hot.size() && i < 12; ++i) AgcDriver::ProfilePrint_nid_no_patch(" %s x%llu %.0fms", Recorder::TimingKeyLabel(hot[i].first).c_str(), static_cast<unsigned long long>(hot[i].second.count), hot[i].second.ms);
     AgcDriver::ProfilePrint_nid_no_patch("; by class:%s\n", classes.c_str());
     reportCostlyCode(hot, perPresent);
+    if (StampsCanBeEmpty && timingBatches >= EmptyTimingBatches && timingUnionMs < EmptyTimingMsPerBatch * static_cast<double>(timingBatches) && !classTimingEmpty.exchange(true, std::memory_order_relaxed)) AgcDriver::ProfilePrint_nid_no_patch("[gputime] the stamps of this driver measure almost nothing; only whole batches are timed from now on\n");
     timingByKey.clear();
     timingProgramMs = timingClassMs = timingUnionMs = timingBatchMs = timingUnsampledBatchMs = 0;
     timingBatches = 0;
@@ -4350,15 +4359,18 @@ void Recorder::finishInFlight(const std::function<bool()>& more, std::uint64_t& 
 void Recorder::keepWorkingSetRoom() {
     const auto now = WorkingSetRoom::Clock::now();
     if (!room.Due(now)) return;
+    bool finished = false;
     room.Keep(now, {
         [&] { return ReadGpuWorkingSet(context.memoryProperties2, context.physical, context.memory); },
         [&](std::uint64_t missing) {
-            static_cast<void>(ReleaseTextureCaches(missing));
-            if (context.bufferPool != nullptr) static_cast<void>(context.bufferPool->ReleaseRetained());
+            static_cast<void>(BdaResources::ReleaseIdleFaultSlots(context.device));
+            const std::uint64_t retained = context.bufferPool != nullptr ? context.bufferPool->ReleaseRetained() : 0u;
+            if (retained < missing) static_cast<void>(finished ? ReleaseTextureCaches(missing - retained) : ReleaseOldTextures(missing - retained));
             DestroyDeferredAtIdle(context, std::chrono::steady_clock::time_point::max());
         },
         [&] {
             std::uint64_t waited = 0;
+            finished = true;
             Submit();
             finishInFlight([] { return true; }, waited);
             if (DeferredBytes() != 0) DestroyDeferred(TakeDeferred(), false);
