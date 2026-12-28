@@ -595,6 +595,7 @@ struct ComputePipelineObjects {
     VkShaderStageFlags diagnosticPush = 0;
     bool storePages = false;
     Graphics::Waiting waiting = Graphics::Waiting::None;
+    bool partitionImage = false;
     std::mutex splitMutex;
     DispatchEvidence::Pipeline evidence;
     std::map<std::array<std::uint32_t, 4>, std::pair<VkPipeline, DispatchEvidence::Pipeline>> splitPipelines;
@@ -7363,6 +7364,51 @@ std::span<const std::uint32_t> VulkanDevice::SplitTargets() {
     return {reinterpret_cast<const std::uint32_t*>(bytes.data()), bytes.size() / sizeof(std::uint32_t)};
 }
 
+static bool PartitionImageCompute(const DispatchEvidence::Pipeline& evidence, std::span<const std::uint32_t> words) {
+    const char* filter = std::getenv("RX_PARTITION_IMAGE_COMPUTE");
+    if (!filter || std::getenv("APS5_NO_SLOW_DISPATCH_PARTS") || !evidence.generation || evidence.changed) return false;
+    char key[33]{};
+    std::snprintf(key, sizeof(key), "%016llx%016llx", static_cast<unsigned long long>(evidence.high), static_cast<unsigned long long>(evidence.low));
+    if (std::strcmp(filter, key) != 0 || words.size() < 5 || words[0] != spv::MagicNumber) return false;
+    unsigned stores = 0;
+    bool loops = false;
+    bool groupId = false;
+    for (std::size_t at = 5; at < words.size();) {
+        const auto size = words[at] >> 16;
+        if (!size || size > words.size() - at) return false;
+        const auto op = words[at] & 0xffffu;
+        const auto* data = words.data() + at;
+        if (op == spv::OpVariable) {
+            if (size < 4 || (data[3] != spv::StorageClassInput && data[3] != spv::StorageClassStorageBuffer &&
+                             data[3] != spv::StorageClassPushConstant && data[3] != spv::StorageClassUniformConstant)) return false;
+        } else if (op == spv::OpDecorate || op == spv::OpMemberDecorate) {
+            const auto index = op == spv::OpDecorate ? 2u : 3u;
+            if (size <= index) return false;
+            if (data[index] == spv::DecorationBuiltIn) {
+                if (size <= index + 1 || data[index + 1] == spv::BuiltInNumWorkgroups) return false;
+                groupId |= data[index + 1] == spv::BuiltInWorkgroupId;
+            }
+        } else if (op == spv::OpLoopMerge) {
+            loops = true;
+        } else if (op == spv::OpImageWrite) {
+            ++stores;
+        } else if ((op >= spv::OpStore && op <= spv::OpCopyMemorySized) || op == spv::OpImageTexelPointer ||
+                   (op >= spv::OpSampledImage && op <= spv::OpImageRead) || op == spv::OpControlBarrier ||
+                   op == spv::OpMemoryBarrier || (op >= spv::OpAtomicLoad && op <= spv::OpAtomicXor) ||
+                   op == spv::OpGroupDecorate || op == spv::OpGroupMemberDecorate || op > spv::OpGroupNonUniformBallot) {
+            return false;
+        }
+        at += size;
+    }
+    return loops && groupId && stores == 1;
+}
+
+static std::uint32_t ImageComputeParts(const Graphics::GpuWork& work, std::uint32_t original, bool selected) {
+    if (!selected || original != 1u || !work.divisible || work.indirect || work.waiting != Graphics::Waiting::None ||
+        !work.x || !work.y || !work.z || std::max({work.x, work.y, work.z}) < 4u) return original;
+    return 4u;
+}
+
 void VulkanDevice::recordDispatch(RecordedDispatch& record) {
     auto& d = Dispatches();
     auto& recorder = *state->recorder;
@@ -7428,13 +7474,13 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
     bool unordered = false;
     const auto overlapQueue = Graphics::Recorder::TakeDispatchOrder(unordered);
     const auto* groupLimit = state->properties.limits.maxComputeWorkGroupCount;
-    const bool overlapCapable = !split && !record.shader->program->bindlessHeap && overlapQueue != 0 && Graphics::Recorder::DispatchOverlapEnabled() && arguments == 0 && argumentImport == nullptr && record.threadGroup == std::array<std::uint32_t, 3>{} && record.shader->program->workgroupMemoryDwords == 0 && state->checkpointMarker == nullptr && state->bufferMarker == nullptr && record.x <= groupLimit[0] && record.y <= groupLimit[1] && record.z <= groupLimit[2] && !resources.HasHostGpuCopies();
+    const bool overlapCapable = !record.objects->partitionImage && !split && !record.shader->program->bindlessHeap && overlapQueue != 0 && Graphics::Recorder::DispatchOverlapEnabled() && arguments == 0 && argumentImport == nullptr && record.threadGroup == std::array<std::uint32_t, 3>{} && record.shader->program->workgroupMemoryDwords == 0 && state->checkpointMarker == nullptr && state->bufferMarker == nullptr && record.x <= groupLimit[0] && record.y <= groupLimit[1] && record.z <= groupLimit[2] && !resources.HasHostGpuCopies();
     std::vector<Graphics::Recorder::RunAccess> runAccesses;
     if (overlapCapable) resources.RunAccesses(runAccesses, record.dataRefresh != RecordedDispatch::DataRefresh::None);
     VkAccessFlags covered = 0;
     bool overlapped = false;
     const std::array<const void*, 2> runOwners{record.resources.get(), resources.MemoryOwner()};
-    const auto commands = overlapCapable && unordered ? recorder.OverlapCommands(overlapQueue, runOwners, runAccesses, &covered, overlapped, Graphics::PassBreak::Dispatch) : recorder.Commands(Graphics::PassBreak::Dispatch, &covered);
+    auto commands = overlapCapable && unordered ? recorder.OverlapCommands(overlapQueue, runOwners, runAccesses, &covered, overlapped, Graphics::PassBreak::Dispatch) : recorder.Commands(Graphics::PassBreak::Dispatch, &covered);
     constexpr VkAccessFlags runLeadingCovered = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
     if (overlapCapable && !overlapped && (covered & runLeadingCovered) != runLeadingCovered) covered = 0;
     if (record.shader->program->bindlessHeap) covered = 0;
@@ -7595,7 +7641,18 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
     const bool divisible = !split && argumentImport == nullptr && record.shader->program->groupMultiplier == 1u && record.shader->program->workgroupMemoryDwords == 0u && record.shader->program->scratchPoolSlotDwords == 0u && record.x <= groupLimit[0] && record.y <= groupLimit[1] && record.z <= groupLimit[2];
     Graphics::GpuWork work{pacedProgram, record.x, record.y, record.z, argumentImport != nullptr, record.shader->program->spirv.size(), 1u, divisible, record.objects->waiting, record.shader->program->variantId, argumentImport != nullptr ? record.arguments : 0u, record.shader->program->spirv.ContentHash().low};
     if (recorder.PacesGpu()) work.inputs = dispatchInputs(*record.shader->program);
-    const auto dispatchParts = work.parts = recorder.DispatchParts(work);
+    const bool selectedImage = record.objects->partitionImage && !record.cpuArguments && !record.arguments && !storePages &&
+                               !record.htileClear && !resources.ChecksFaults() && !resources.UsesAddressTable() &&
+                               recorder.PacesGpu() && recorder.CanPartitionCompute();
+    const auto tunedParts = recorder.DispatchParts(work);
+    const auto dispatchParts = work.parts = ImageComputeParts(work, tunedParts, selectedImage);
+    const bool independent = selectedImage && dispatchParts == 4u && tunedParts == 1u;
+    if (record.objects->partitionImage) {
+        std::fprintf(stderr, "[rx-parts] plan=%u groups=%ux%ux%u parts=%u tuned=%u ready=%u pacing=%u divisible=%u waiting=%u indirect=%u pages=%u bda=%u htile=%u\n",
+                     unsigned(independent), record.x, record.y, record.z, dispatchParts, tunedParts, unsigned(recorder.CanPartitionCompute()), unsigned(recorder.PacesGpu()),
+                     unsigned(work.divisible), unsigned(work.waiting), unsigned(work.indirect || record.cpuArguments || record.arguments), unsigned(storePages),
+                     unsigned(resources.ChecksFaults() || resources.UsesAddressTable()), unsigned(record.htileClear.has_value()));
+    }
     recorder.NoteDispatch(work);
     if (Graphics::PictureReport::Active()) Graphics::PictureReport::NoteDispatch(work, *record.shader->program);
     const auto gpuTiming = recorder.BeginGpuTiming(record.programAddress != 0 ? record.programAddress : record.shader->program->variantId);
@@ -7705,6 +7762,13 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
             const auto dispatchBase = context.Function<PFN_vkCmdDispatchBase>("vkCmdDispatchBase");
             bool first = true;
             for (const auto& part : Graphics::SplitDispatch(record.x, record.y, record.z, dispatchParts)) {
+                if (!first && independent) {
+                    commands = recorder.ContinueCompute(commands);
+                    context.BindComputePipeline(commands, boundPipeline);
+                    if (record.bindings) context.Resolved(&Graphics::DeviceFunctions::cmdBindDescriptorSets, "vkCmdBindDescriptorSets")(commands, VK_PIPELINE_BIND_POINT_COMPUTE, record.objects->layout, 0, 1, &record.bindings->allocation.set, 0, nullptr);
+                    else resources.Bind(commands, VK_PIPELINE_BIND_POINT_COMPUTE, record.objects->layout);
+                    if (record.pushStages) context.Resolved(&Graphics::DeviceFunctions::cmdPushConstants, "vkCmdPushConstants")(commands, record.objects->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, Graphics::ComputePushConstantBytes, record.pushBytes->data());
+                }
                 if (!first) Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
                 first = false;
                 dispatchBase(commands, part.base[0], part.base[1], part.base[2], part.count[0], part.count[1], part.count[2]);
@@ -7939,6 +8003,7 @@ std::shared_ptr<ComputePipelineObjects> VulkanDevice::createComputePipeline(cons
         if (Graphics::PipelineBuildStartLogging()) Graphics::LogComputePipelineBuildStart(shader, programAddress);
         CreateComputePipeline(state->device, state->DeviceFunction<PFN_vkCreateComputePipelines>("vkCreateComputePipelines"), context.pipelineCache, objects->module, objects->layout, pipelineFlags, stageFlags, specialization.Info(), subgroupSize, &objects->pipeline, context.pipelineCacheSynchronization, {programAddress, shader.spirv.size(), origin == ComputeBuildOrigin::Ahead ? "ahead" : origin == ComputeBuildOrigin::JournalReplay ? "journal" : "use"});
         objects->evidence = ComputeEvidence(shader, transformed, generatorXor, specialization);
+        objects->partitionImage = Graphics::GpuPace::SlowBatch().count() > 0 && !shader.bindlessHeap && PartitionImageCompute(objects->evidence, words);
         objects->destroyModule(objects->device, objects->module, nullptr);
         objects->module = VK_NULL_HANDLE;
         if (Graphics::PipelineBuildStartLogging()) Graphics::LogComputePipelineBuilt(programAddress, reinterpret_cast<std::uintptr_t>(objects->pipeline), shader, "");

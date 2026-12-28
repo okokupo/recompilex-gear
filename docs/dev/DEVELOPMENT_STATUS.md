@@ -3845,3 +3845,8 @@ The iPhoneOS SDK correction was published to `main` in
 `abb1ee929055b745966af8a4d634b5a0ea01b092`
 (`fix(ios): select native iPhoneOS SDK [skip ci]`). No remote build was
 started. GitHub Actions workflow execution remains manual-only.
+
+
+## Opt-in image compute submission experiment
+
+A selected direct compute pipeline can record four primary command buffers and submit them in order with a single final completion point. The selection is off by default. The driver reports its decision, the submission result and host retirement separately. CPU Vulkan tests covered one versus four submissions and twelve combinations of timeline and fence synchronization. Apple hardware results are pending.

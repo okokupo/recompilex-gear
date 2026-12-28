@@ -31,7 +31,7 @@ permissions:
 
 jobs:
   ios-libs:
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/build/r22-agc-20261225' || (github.ref == 'refs/heads/build/m1-metal-20261228' && inputs.runner == 'macos-26' && inputs.targets == 'libs' && inputs.player && !inputs.keep_going)
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/build/r22-agc-20261225' || (github.ref == 'refs/heads/build/m1-metal-20261228' && inputs.runner == 'macos-26' && inputs.targets == 'libs' && inputs.player && !inputs.keep_going) || (github.ref == 'refs/heads/build/m2-queue-20261228' && inputs.runner == 'macos-26' && inputs.targets == 'core/libs/libs/libSceAgcDriver.prx' && !inputs.player && !inputs.keep_going)
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 360
     defaults:
@@ -61,6 +61,13 @@ jobs:
           test "$TARGETS" = libs
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           echo "M1_BEGIN sha=$GITHUB_SHA ref=$GITHUB_REF runner=$LABEL targets=$TARGETS player=true keep_going=false"
+
+      - name: Verify M2 driver checkout
+        if: github.ref == 'refs/heads/build/m2-queue-20261228'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(uname -m)" = arm64
 
       - name: Install build tools
         run: |
@@ -137,6 +144,30 @@ jobs:
           cmake --build build-ios --target "${targets[@]}" "${keep[@]}" 2>&1 | tee build.log
           echo "status=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
           ccache --show-stats || true
+
+      - name: Verify M2 driver for local packaging
+        if: github.ref == 'refs/heads/build/m2-queue-20261228'
+        env:
+          LIB_RESULT: ${{ steps.build.outputs.status }}
+        run: |
+          set -euo pipefail
+          test "$LIB_RESULT" = 0
+          test "$IOS_TARGET_ARCH" = arm64
+          test "$(xcrun --sdk iphoneos --show-sdk-version | cut -d. -f1)" = 26
+          lib=build-ios/core/libs/libs/libSceAgcDriver.prx
+          test -s "$lib"
+          test "$(lipo -archs "$lib")" = arm64
+          mkdir m2-info
+          xcodebuild -version > m2-info/toolchain.txt
+          xcrun --sdk iphoneos --show-sdk-version >> m2-info/toolchain.txt
+          vtool -show-build "$lib" > m2-info/platform.txt
+          grep -Eq 'platform (IOS|2)$' m2-info/platform.txt
+          otool -L "$lib" > m2-info/linked.txt
+          for marker in RX_PARTITION_IMAGE_COMPUTE '[rx-parts] serial=' '[rx-parts] plan=' '[rx-parts] retired=' RX_NATIVE_TILE; do
+            LC_ALL=C grep -aqF "$marker" "$lib"
+          done
+          echo "$GITHUB_SHA" > m2-info/commit.txt
+          shasum -a 256 "$lib" > m2-info/sha256.txt
 
       - name: Build m1 custom MoltenVK and package player
         if: github.ref == 'refs/heads/build/m1-metal-20261228'
@@ -216,6 +247,7 @@ jobs:
           if-no-files-found: ignore
           path: |
             configure.log
+            m2-info/
             build.log
             ios-build-summary.md
             build-ios/core/libs/libs/*.prx

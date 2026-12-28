@@ -266,6 +266,8 @@ public:
     void NoteDispatch(const GpuWork& work);
     void SeparateSlowDispatch(const GpuWork& work);
     std::uint32_t DispatchParts(const GpuWork& work) const;
+    bool CanPartitionCompute() const;
+    VkCommandBuffer ContinueCompute(VkCommandBuffer previous);
     void NoteDraw(const GpuDraw& draw);
     bool PacesGpu() const { return pace != nullptr; }
     static void NoteEndedLoop(std::uint64_t code);
@@ -901,6 +903,8 @@ private:
         std::uint64_t sampleBatch = 0;
         std::vector<SampleSegment> foldedSamples;
         VkCommandBuffer commands = VK_NULL_HANDLE;
+        std::array<VkCommandBuffer, 3> previousCommands{};
+        std::uint32_t previousCount = 0;
         CommandState graphicsState;
         VkFence fence = VK_NULL_HANDLE;
         std::vector<std::shared_ptr<void>> kept;

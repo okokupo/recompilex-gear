@@ -5676,6 +5676,62 @@ void Recorder::FailNextSubmitsForTest(unsigned count) {
     injectedSubmitFailures.store(count, std::memory_order_relaxed);
 }
 
+bool Recorder::CanPartitionCompute() const {
+    return open && !open->previousCount && !open->renderPass.open && !open->sampleActive && !open->segmentActive &&
+           !open->run.open && !open->deferredDispatchQueue && open->afterRun.empty() && !HasQueuedStores() && !HasQueuedKeyStores();
+}
+
+VkCommandBuffer Recorder::ContinueCompute(VkCommandBuffer previous) {
+    GuestMemory::AssertGpuLockHeld("Recorder::ContinueCompute");
+    Require(open && open->commands == previous && open->previousCount < open->previousCommands.size(), "invalid compute continuation");
+    VkCommandBufferAllocateInfo allocation{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    allocation.commandPool = context.pool;
+    allocation.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    allocation.commandBufferCount = 1;
+    VkCommandBuffer next = VK_NULL_HANDLE;
+    Check(context.Function<PFN_vkAllocateCommandBuffers>("vkAllocateCommandBuffers")(context.device, &allocation, &next), "vkAllocateCommandBuffers part");
+    open->previousCommands[open->previousCount++] = previous;
+    open->commands = next;
+    Check(function(endCommandBuffer, "vkEndCommandBuffer")(previous), "vkEndCommandBuffer part");
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    Check(function(beginCommandBuffer, "vkBeginCommandBuffer")(next, &begin), "vkBeginCommandBuffer part");
+    ++passGeneration;
+    open->graphicsState.Begin(next, std::getenv("APS5_NO_STATE_SUPPRESSION") == nullptr);
+    open->coveredAccess = 0;
+    return next;
+}
+
+static VkResult SubmitParts(PFN_vkQueueSubmit submit, VkQueue queue, const VkSubmitInfo& last, const VkTimelineSemaphoreSubmitInfoKHR& timeline, VkFence fence, std::span<const VkCommandBuffer> previous) {
+    if (previous.empty()) return submit(queue, 1, &last, fence);
+    std::array<VkSubmitInfo, 4> list{};
+    if (previous.size() >= list.size()) return VK_ERROR_INITIALIZATION_FAILED;
+    for (std::size_t i = 0; i < previous.size(); ++i) {
+        list[i].sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        list[i].commandBufferCount = 1;
+        list[i].pCommandBuffers = &previous[i];
+    }
+    auto& end = list[previous.size()];
+    end = last;
+    VkTimelineSemaphoreSubmitInfoKHR wait = timeline;
+    VkTimelineSemaphoreSubmitInfoKHR signal = timeline;
+    wait.signalSemaphoreValueCount = 0;
+    wait.pSignalSemaphoreValues = nullptr;
+    signal.waitSemaphoreValueCount = 0;
+    signal.pWaitSemaphoreValues = nullptr;
+    if (last.waitSemaphoreCount) {
+        list[0].pNext = &wait;
+        list[0].waitSemaphoreCount = last.waitSemaphoreCount;
+        list[0].pWaitSemaphores = last.pWaitSemaphores;
+        list[0].pWaitDstStageMask = last.pWaitDstStageMask;
+        end.waitSemaphoreCount = 0;
+        end.pWaitSemaphores = nullptr;
+        end.pWaitDstStageMask = nullptr;
+    }
+    end.pNext = last.signalSemaphoreCount ? &signal : nullptr;
+    return submit(queue, static_cast<std::uint32_t>(previous.size() + 1), list.data(), fence);
+}
+
 void Recorder::Submit() {
     PerformanceTimer frameTiming("Recorder.Submit");
     // The work count is cleared even when nothing is open: the driver counts a dispatch after its
@@ -5791,7 +5847,14 @@ void Recorder::Submit() {
     const auto rxStart=rxTid ? mach_absolute_time() : 0ULL;
 #endif
     if (measureQueue) batch->queueEnter = std::chrono::steady_clock::now();
-    const auto result = submitFn(context.queue, 1, &submission, batch->fence);
+    const auto result = SubmitParts(submitFn, context.queue, submission, timelineInfo, batch->fence, std::span(batch->previousCommands).first(batch->previousCount));
+    if (batch->previousCount) {
+        std::fprintf(stderr, "[rx-parts] serial=%llu submits=%u wait=%u signal=%u result=%d\n", static_cast<unsigned long long>(serial), batch->previousCount + 1u, submission.waitSemaphoreCount, submission.signalSemaphoreCount, int(result));
+        if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) {
+            const auto idle = context.Function<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle")(context.device);
+            if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST) std::terminate();
+        }
+    }
     if (measureQueue) batch->queueLeave = std::chrono::steady_clock::now();
 #if defined(__APPLE__)
     const auto rxEnd=rxStart ? mach_absolute_time() : 0ULL;
@@ -6434,6 +6497,10 @@ void Recorder::finish(std::unique_ptr<Batch> batch, bool wait, int source, bool 
     if (batch->diagnosticMesh || batch->ringDraws || batch->ringDispatches) SnapshotDiagnostic::Completed(id, batch->serial, batch->diagnosticMesh);
     if (batch->diagnosticProducer) SnapshotDiagnostic::Note(SnapshotDiagnostic::Event::ProducerDone, "producer-done batch=%llu:%llu wait=%d", SnapshotDiagnostic::Word(id), SnapshotDiagnostic::Word(batch->serial), int(wait));
     if (batch->diagnosticMesh) SnapshotDiagnostic::Note(SnapshotDiagnostic::Event::Done, SnapshotDiagnostic::CompleteFormat, SnapshotDiagnostic::Word(id), SnapshotDiagnostic::Word(batch->serial), int(wait));
+    if (batch->previousCount) {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - batch->submittedAt).count();
+        std::fprintf(stderr, "[rx-parts] retired=%llu submits=%u waited=%u host_us=%lld\n", static_cast<unsigned long long>(batch->serial), batch->previousCount + 1u, unsigned(wait), static_cast<long long>(elapsed));
+    }
     ::AgcDriver::SubmitRing::MarkDone(batch->ringSeq, wait ? ::AgcDriver::SubmitRing::How::Wait : ::AgcDriver::SubmitRing::How::Timeline);
     ::AgcDriver::SubmitRing::MarkDoneThrough(::AgcDriver::SubmitRing::Tag::Recorder, ::AgcDriver::SubmitRing::ComposeId(id, batch->serial));
     if (!publishActions || validationFailure != nullptr) {
@@ -6621,6 +6688,11 @@ void Recorder::release(Batch& batch) noexcept {
     batch.segments = VK_NULL_HANDLE;
     batch.segmentPool.reset();
     static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
+    if (batch.previousCount) {
+        context.Function<PFN_vkFreeCommandBuffers>("vkFreeCommandBuffers")(context.device, context.pool, batch.previousCount, batch.previousCommands.data());
+        if (profile) commandBuffersFreed.fetch_add(batch.previousCount, std::memory_order_relaxed);
+        batch.previousCount = 0;
+    }
     if (batch.commands != VK_NULL_HANDLE) {
         context.Function<PFN_vkFreeCommandBuffers>("vkFreeCommandBuffers")(context.device, context.pool, 1, &batch.commands);
         if (profile) commandBuffersFreed.fetch_add(1, std::memory_order_relaxed);
