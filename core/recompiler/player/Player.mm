@@ -700,7 +700,7 @@ BOOL AttachWindow(UIWindow* window) {
     const kern_return_t result = task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count);
     const auto footprint = rx::player::TaskCurrentFootprintFromInfo(result == KERN_SUCCESS, static_cast<std::uint32_t>(count),
         static_cast<std::uint32_t>(TASK_VM_INFO_REV1_COUNT), static_cast<std::uint64_t>(info.phys_footprint));
-    if (!footprint) return @"unavailable";
+    if (!footprint) return @"未知";
     return [NSString stringWithFormat:@"%.0f MB", static_cast<double>(*footprint) / (1024.0 * 1024.0)];
 }
 
@@ -729,7 +729,7 @@ BOOL AttachWindow(UIWindow* window) {
     self.lastFrames = frames;
     self.lastTime = now;
     const double available = static_cast<double>(os_proc_available_memory()) / (1024.0 * 1024.0);
-    self.label.text = [NSString stringWithFormat:@"  FPS %.0f   CPU %.0f%%  \n  Memory %@, %.0f MB free  \n  Heat %@   Battery %@  ",
+    self.label.text = [NSString stringWithFormat:@"  帧率 %.0f   CPU %.0f%%  \n  内存占用 %@，可用 %.0f MB  \n  温度 %@   电量 %@  ",
                        fps, [self cpuPercent], [self footprintText], available, [self heat], [self battery]];
 }
 
@@ -834,7 +834,7 @@ BOOL AttachWindow(UIWindow* window) {
         self.window.hidden = YES;
         return;
     }
-    self.label.text = [NSString stringWithFormat:@"  Building a shader for this scene: %u s  \n  This happens once. A large one can take a few minutes.  ", static_cast<unsigned>(seconds)];
+    self.label.text = [NSString stringWithFormat:@"  正在编译当前场景的着色器：%u 秒  \n  首次编译较大的着色器可能需要几分钟。  ", static_cast<unsigned>(seconds)];
     self.window.hidden = NO;
 }
 
@@ -920,8 +920,8 @@ BOOL AttachWindow(UIWindow* window) {
 }
 
 - (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0) return @"Copy each game's folder, the one with eboot.bin and sce_sys, into this app's Documents folder. Swipe left on a game to remove it. Pull down to refresh.";
-    return @"In a game, tap the screen with three fingers for the RecompileX menu: display size, diagnostics and quitting to this library. If a game stops or shows a wrong picture, switch \"Faster graphics passes\" off first, then \"Draw on more cores\"; both count from the next start. Global and game env.txt overrides take priority.";
+    if (section == 0) return @"把每个游戏的文件夹（含 eboot.bin 和 sce_sys）复制到本应用的 Documents 目录。向左滑动游戏可移除，下拉可刷新。";
+    return @"游戏中三指轻点屏幕可打开 RecompileX 菜单，调整显示、查看诊断信息或退出到游戏库。若游戏卡住或画面异常，先关闭“加速图形渲染”，若仍有问题再关闭“多核绘制”。这两项设置下次启动游戏时生效。全局和单个游戏的 env.txt 设置优先。";
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
@@ -942,7 +942,7 @@ BOOL AttachWindow(UIWindow* window) {
         UIListContentConfiguration* content = [UIListContentConfiguration valueCellConfiguration];
         const BOOL threads = indexPath.row == DrawThreadsRow;
         const BOOL passes = indexPath.row == GraphicsPassesRow;
-        content.text = threads ? @"Draw on more cores" : passes ? @"Faster graphics passes" : @"Show diagnostics in games";
+        content.text = threads ? @"多核绘制" : passes ? @"加速图形渲染" : @"在游戏中显示诊断浮层";
         cell.contentConfiguration = content;
         UISwitch* toggle = [[UISwitch alloc] init];
         toggle.on = threads ? [RxDrawThreads enabled] : passes ? [RxGraphicsPasses enabled] : [RxDiagnostics enabled];
@@ -2231,7 +2231,7 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
         style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
         [weakSelf showDisplayMenu];
     }]];
-    [menu addAction:[UIAlertAction actionWithTitle:@"Report picture problem" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
+    [menu addAction:[UIAlertAction actionWithTitle:@"报告画面问题" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
         [weakSelf closeMenu];
         [weakSelf reportPicture];
     }]];
@@ -2264,7 +2264,7 @@ NSString* ChordButtonsText(const rx::player::InputProfile& profile, std::size_t 
     [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer* timer) {
         if (pending()) return;
         [timer invalidate];
-        [weakSelf showNotice:@"Picture report written" message:@"It is in player.log, with small copies of this picture and parts of the game's shaders. Share it only with someone you trust."];
+        [weakSelf showNotice:@"画面报告已写入日志" message:@"报告已保存到 player.log，包含当前画面的缩略图和部分游戏着色器。请只分享给你信任的人。"];
     }];
 }
 

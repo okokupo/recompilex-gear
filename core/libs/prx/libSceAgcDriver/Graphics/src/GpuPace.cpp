@@ -1,5 +1,6 @@
 #include "prx/libSceAgcDriver/Graphics/include/GpuPace.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/SpirvLoops.hpp"
+#include "prx/libSceAgcDriver/Execution/include/R34Perf.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -129,16 +130,22 @@ void GpuPace::Submitted(std::uint64_t serial, std::vector<GpuWork> work, std::ui
 }
 
 void GpuPace::Completed(std::uint64_t serial, Clock::time_point at) {
-    std::lock_guard lock(mutex);
+    std::unique_lock lock(mutex);
     const auto end = std::find_if(entries.begin(), entries.end(), [&](const Entry& entry) { return entry.serial > serial; });
     if (end == entries.begin()) return;
     const auto started = std::max(entries.front().submittedAt, completedAt);
     completedAt = at;
     const auto duration = at > started ? at - started : Clock::duration{};
     if (at > started) settle(entries.begin(), end, duration, at);
+    const bool report = R34Perf::Enabled() && batchPerf.Observe(entries.begin(), end, at);
     if (finished.size() == KeptGroups) finished.pop_front();
     finished.push_back({{std::make_move_iterator(entries.begin()), std::make_move_iterator(entries.begin() + (end - entries.cbegin()))}, duration, at});
     entries.erase(entries.begin(), end);
+    if (report) {
+        const auto snapshot = batchPerf.Finish();
+        lock.unlock();
+        snapshot.Print(R34Perf::Tid());
+    }
 }
 
 void GpuPace::settle(std::deque<Entry>::const_iterator begin, std::deque<Entry>::const_iterator end, Clock::duration duration, Clock::time_point at) {

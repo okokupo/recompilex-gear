@@ -1,4 +1,5 @@
 #include "prx/libSceAgcDriver/Execution/include/R34Perf.hpp"
+#include "prx/libSceAgcDriver/Execution/include/R36QueuePerf.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/SceneEvidence.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PipelineFailure.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/SnapshotPixels.hpp"
@@ -1028,6 +1029,7 @@ struct VulkanDevice::State {
         std::uint64_t throughSerial;
     };
     std::deque<RetiredRange> retiredRanges;
+    R36QueuePerf::Window queuePerf;
     AgcDriver::Mutex presentMutex;
     // The presentation present() submitted and QueuePresent has not handed to the swapchain.
     bool queuePending = false;
@@ -1277,7 +1279,7 @@ struct VulkanDevice::State {
 
     // A presentation slot whose fence signaled: its frame dump is written, its kept image released
     // and its statistics taken (under presentMutex).
-    void RetireSlot(PresentSlot& slot) {
+    void RetireSlot(PresentSlot& slot, R36QueuePerf::Report* report = nullptr) {
         slot.inFlight = false;
         if (slot.diagnosticBuffer && slot.diagnosticPixels.frame) {
             auto& probe = slot.diagnosticPixels;
@@ -1307,7 +1309,7 @@ struct VulkanDevice::State {
         presentCounters.batchesAfterFlip += afterFlip;
         if (auto* frame = PerformanceContext::Current()) frame->NoteRetired(afterFlip, 0, 0);
         retiredRanges.push_back({slot.previousSerial, slot.recorderSerial});
-        SettleRetired(false);
+        SettleRetired(false, report);
     }
 
     // The GPU accounting of retired slots ([present] line, frame record): a batch's completion
@@ -1315,7 +1317,7 @@ struct VulkanDevice::State {
     // signaled (compute queues never reap), so a range read at the retire was mostly unread. Each
     // range waits until every serial in it has a record, or until the ring could have dropped its
     // oldest one (`force`: at teardown). Under presentMutex.
-    void SettleRetired(bool force) {
+    void SettleRetired(bool force, R36QueuePerf::Report* report = nullptr) {
         const auto newest = recorder->NewestSubmitted();
         while (!retiredRanges.empty()) {
             const auto range = retiredRanges.front();
@@ -1323,6 +1325,7 @@ struct VulkanDevice::State {
             const auto batches = recorder->CompletedBatches(range.afterSerial, range.throughSerial, missing);
             if (missing != 0 && !force && newest < range.afterSerial + Graphics::Recorder::CompletedRingSize / 2) break;
             retiredRanges.pop_front();
+            if (report && R34Perf::Enabled()) queuePerf.Observe(range.afterSerial, range.throughSerial, missing, batches, *report);
             double busyMs = 0, firstNs = 0, lastNs = 0;
             bool stamped = false;
             std::uint64_t checked = 0, overwritten = 0;
@@ -5793,6 +5796,7 @@ double VulkanDevice::RetirePresents(std::size_t keepInFlight) {
     auto& slots = state->presentSlots;
     if (slots.empty()) return 0;
     PerformanceTimer timing("Vulkan.Retire");
+    R36QueuePerf::Deferred report; // Destruction prints after presentMutex is released.
     std::lock_guard lock(state->presentMutex);
     const auto status = state->DeviceFunction<PFN_vkGetFenceStatus>("vkGetFenceStatus");
     auto inFlight = static_cast<std::size_t>(std::count_if(slots.begin(), slots.end(), [](const auto& slot) { return slot.inFlight; }));
@@ -5816,7 +5820,7 @@ double VulkanDevice::RetirePresents(std::size_t keepInFlight) {
         }
         const bool dump = slot.dumpRecorded;
         if (slot.submitRingSeq != 0) ::AgcDriver::SubmitRing::MarkDone(slot.submitRingSeq, ::AgcDriver::SubmitRing::How::Fence);
-        state->RetireSlot(slot);
+        state->RetireSlot(slot, &report.value);
         retired = true;
         if (dump) timing.Mark("dump");
         --inFlight;

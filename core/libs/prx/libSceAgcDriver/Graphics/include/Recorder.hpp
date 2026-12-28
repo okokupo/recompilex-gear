@@ -865,6 +865,7 @@ public:
         double gpuStartNs = 0;
         double gpuEndNs = 0;
         std::chrono::steady_clock::time_point submittedAt{};
+        std::chrono::steady_clock::time_point queueEnter{}, queueLeave{};
         std::chrono::steady_clock::time_point fenceSeenAt{};
         std::uint64_t readGeneration = 0;
         std::vector<std::pair<std::uint64_t, std::uint64_t>> reads;
@@ -950,6 +951,7 @@ private:
         // (the [syncwait] line reports what a wait's target and the batches ahead of it were).
         std::uint32_t queue = 0xffffffffu;
         std::chrono::steady_clock::time_point submittedAt{};
+        std::chrono::steady_clock::time_point queueEnter{}, queueLeave{};
         VkQueryPool queries = VK_NULL_HANDLE;
         std::vector<VkQueryPool> morePools;
         VkQueryPool samples = VK_NULL_HANDLE;

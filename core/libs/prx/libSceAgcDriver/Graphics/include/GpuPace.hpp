@@ -2,6 +2,7 @@
 #define CORE_LIBS_PRX_LIBSCEAGCDRIVER_GRAPHICS_INCLUDE_GPUPACE_HPP
 
 #include "prx/libSceAgcDriver/Execution/include/Mutex.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/R36BatchPerf.hpp"
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -156,6 +157,7 @@ private:
     std::size_t described = 0;
     std::uint64_t endedLoops = 0;
     Clock::time_point completedAt{};
+    R36BatchPerf::Window batchPerf;
 };
 
 }

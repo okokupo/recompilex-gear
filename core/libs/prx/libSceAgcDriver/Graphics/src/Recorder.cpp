@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Execution/include/R34Perf.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/SceneEvidence.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PipelineFailure.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/SnapshotDiagnostic.hpp"
@@ -5750,7 +5751,11 @@ void Recorder::Submit() {
         timeline != VK_NULL_HANDLE ? 1u : 0u, batch->fence != VK_NULL_HANDLE ? 1u : 0u, MergeBarriers() ? "merged" : "full", ringDispatch);
     const auto submitStart = std::chrono::steady_clock::now();
     batch->submitStarted.store(true, std::memory_order_release);
-    const auto result = function(queueSubmit, "vkQueueSubmit")(context.queue, 1, &submission, batch->fence);
+    const auto submitFn = function(queueSubmit, "vkQueueSubmit");
+    const bool measureQueue = R34Perf::Enabled();
+    if (measureQueue) batch->queueEnter = std::chrono::steady_clock::now();
+    const auto result = submitFn(context.queue, 1, &submission, batch->fence);
+    if (measureQueue) batch->queueLeave = std::chrono::steady_clock::now();
     ::AgcDriver::SubmitRing::NoteResult(ringSeq, static_cast<std::int32_t>(result));
     if (result == VK_ERROR_DEVICE_LOST) {
         ::AgcDriver::SubmitRing::NoteLost();
@@ -6415,6 +6420,8 @@ void Recorder::finish(std::unique_ptr<Batch> batch, bool wait, int source, bool 
         entry.gpuStartNs = batch->gpuStartNs;
         entry.gpuEndNs = batch->gpuEndNs;
         entry.submittedAt = batch->submittedAt;
+        entry.queueEnter = batch->queueEnter;
+        entry.queueLeave = batch->queueLeave;
         entry.fenceSeenAt = std::chrono::steady_clock::now();
         entry.readGeneration = batch->readGeneration;
         entry.reads.clear();

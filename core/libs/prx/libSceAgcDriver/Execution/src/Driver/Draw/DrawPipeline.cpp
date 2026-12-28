@@ -1,6 +1,7 @@
 #include "prx/libSceAgcDriver/Execution/include/PipelineFailure.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Draw/DrawPipeline.hpp"
 #include "prx/libSceAgcDriver/Execution/include/HostStall.hpp"
+#include "prx/libSceAgcDriver/Execution/include/R36HostPerf.hpp"
 #include "prx/libc/include/HostThread.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Driver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Queues/WorkerAffinity.hpp"
@@ -652,19 +653,26 @@ void DrawPipeline::run() {
     ReserveCommitterCore();
     StartCommitterSampler();
     static const bool timed = std::getenv("APS5_PROFILE_DRAW") != nullptr || std::getenv("APS5_PIPELINE_STATS") != nullptr;
+    R36HostPerf::Meter<> host{KindNames};
     for (;;) {
         Commit* commit = nullptr;
         bool isDraw = false;
+        bool wasEmpty = false;
+        CommitKind hostKind = CommitKind::Other;
+        host.BeforeTake();
         SpinUntil(HandoffSpinWindow(), [&] { return outstanding.load(std::memory_order_acquire) != 0; });
         {
             std::unique_lock lock(mutex);
             committerWaiting = true;
+            wasEmpty = items.empty();
             wake.wait(lock, [&] { return !items.empty() || closing; });
             committerWaiting = false;
             if (items.empty()) break;
             commit = stopped ? nullptr : &items.front().commit;
             isDraw = items.front().draw;
+            hostKind = items.front().kind;
         }
+        host.Taken(wasEmpty);
         const auto start = commitClock(timed);
         std::exception_ptr fatal;
         bool failed = false;
@@ -682,6 +690,7 @@ void DrawPipeline::run() {
             fatal = std::current_exception();
         }
         const auto spent = timed ? static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(commitClock(timed) - start).count()) : 0u;
+        host.Finished(hostKind, commit != nullptr, fatal != nullptr);
         if (fatal != nullptr && !stopped) {
             stopped = true;
             if (!shutdown) {
@@ -711,8 +720,10 @@ void DrawPipeline::run() {
             }
         }
         if (emptied && this == &Queue0()) Driver::Get().WakeDormantQueue0();
+        host.Retired();
     }
     runningCommitters.fetch_sub(1, std::memory_order_acq_rel);
+    host.Stopped();
 }
 
 void DrawPipeline::Stop() {
