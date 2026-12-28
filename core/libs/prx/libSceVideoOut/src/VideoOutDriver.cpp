@@ -755,6 +755,12 @@ void VideoOutDriver::vblankEnd(std::uint64_t tick) {
 void VideoOutDriver::processFlip(FlipRequest& req) {
     AgcDriver::PerformanceContext timingContext(req.timing.get());
     AgcDriver::PerformanceTimer timing("VideoOut.Flip");
+    static const bool rxProbe=[] {
+        const auto* v=std::getenv("RX_METAL_PRESENT");
+        return v && !std::strcmp(v,"1");
+    }();
+    uint64_t rxVblanks=0;
+    bool rxHigh=false;
     {
         std::unique_lock lock(req.cfg->mutex);
         timing.Mark("config_mutex_wait");
@@ -779,6 +785,10 @@ void VideoOutDriver::processFlip(FlipRequest& req) {
         if (req.cfg->Closed()) {
             req.ReleaseLocked();
             return;
+        }
+        if (rxProbe) {
+            rxHigh=req.cfg->outputMode==VIDEO_OUT_OUTPUT_MODE_119_88HZ;
+            rxVblanks=req.cfg->vblankStatus.count-req.cfg->lastFlipVblank;
         }
         req.cfg->lastFlipVblank = req.cfg->vblankStatus.count;
     }
@@ -877,6 +887,20 @@ void VideoOutDriver::processFlip(FlipRequest& req) {
     const bool mainOutput = req.cfg->busType == VIDEO_OUT_BUS_TYPE_MAIN;
     lock.unlock();
     if (mainOutput) {
+        if (rxProbe) {
+            const auto& limit=AgcDriver::ConfiguredFrameLimit();
+            const auto host=GetDisplayRefreshRate();
+            const int key=(rxHigh ? 4:0)+req.flipRate;
+            static thread_local int previousKey=-1, previousHost=-1;
+            if (key!=previousKey || host!=previousHost || sequence<=4 || !(sequence%120)) {
+                std::fprintf(stderr,"[rx-flip] gen=%llu seq=%llu host=%d high=%d rate=%d blanks=%llu cap_milli=%llu us=%llu\n",
+                    (unsigned long long)req.generation,(unsigned long long)sequence,host,int(rxHigh),req.flipRate,
+                    (unsigned long long)rxVblanks,(unsigned long long)(limit ? limit->milliFramesPerSecond:0),
+                    (unsigned long long)processTimeUs);
+                previousKey=key;
+                previousHost=host;
+            }
+        }
         if (auto* telemetry = VideoOutTelemetry::Instance()) {
             telemetry->EmitCompletedFlip(req.generation, sequence, processTimeUs);
         }

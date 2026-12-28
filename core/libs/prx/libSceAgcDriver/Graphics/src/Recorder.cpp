@@ -71,6 +71,39 @@
 #include <unordered_map>
 #include "prx/libc/include/general/AtomicSharedPtr.hpp"
 
+#if defined(__APPLE__)
+
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <cstdint>
+#include <mach/mach_time.h>
+#include <pthread.h>
+#include <unistd.h>
+namespace { namespace RxBatch {
+using U = unsigned long long;
+inline bool enabled() {
+    static const bool on = []{
+        const char* s = std::getenv("RX_METAL_BATCH");
+        return s && std::strcmp(s,"1")==0;
+    }();
+    return on;
+}
+inline U token(U x) {
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return (x ^ (x >> 31)) & 0xffffffffffffULL;
+}
+inline bool selected(U serial) {
+    return serial && enabled() && (serial<=8 || (token(serial) & 63)==0);
+}
+inline U threadID() {
+    uint64_t t = 0;
+    return pthread_threadid_np(nullptr, &t)==0 ? t : 0;
+}
+} }
+#endif
 namespace AgcDriver::Graphics {
 
 namespace {
@@ -5753,9 +5786,28 @@ void Recorder::Submit() {
     batch->submitStarted.store(true, std::memory_order_release);
     const auto submitFn = function(queueSubmit, "vkQueueSubmit");
     const bool measureQueue = R34Perf::Enabled();
+#if defined(__APPLE__)
+    const auto rxTid=timeline!=VK_NULL_HANDLE && RxBatch::selected(serial) ? RxBatch::threadID() : 0ULL;
+    const auto rxStart=rxTid ? mach_absolute_time() : 0ULL;
+#endif
     if (measureQueue) batch->queueEnter = std::chrono::steady_clock::now();
     const auto result = submitFn(context.queue, 1, &submission, batch->fence);
     if (measureQueue) batch->queueLeave = std::chrono::steady_clock::now();
+#if defined(__APPLE__)
+    const auto rxEnd=rxStart ? mach_absolute_time() : 0ULL;
+
+    if (rxStart) {
+        const auto& first=batch->ringDispatch[0];
+        using W=RxBatch::U;
+        std::fprintf(stderr,"[rxbt-H] %d %llu %llu %llu %llu %llu %llu %d %u %u %u %u %u %llu %u %u %u %u %u !\n",
+            getpid(),RxBatch::token((uintptr_t)timeline),W(serial),rxTid,W(rxStart),W(rxEnd),W(id),int(result),
+            unsigned(batch->queue),unsigned(batch->guestWork),unsigned(batch->ringDraws),
+            unsigned(batch->ringDispatches),unsigned(batch->ringBindings),
+            ringGroupCount ? W(first.program) : 0ULL, ringGroupCount ? unsigned(first.x) : 0u,
+            ringGroupCount ? unsigned(first.y) : 0u, ringGroupCount ? unsigned(first.z) : 0u,
+            unsigned(hold!=VK_NULL_HANDLE),ringGroupCount ? unsigned(first.indirect) : 0u);
+    }
+#endif
     ::AgcDriver::SubmitRing::NoteResult(ringSeq, static_cast<std::int32_t>(result));
     if (result == VK_ERROR_DEVICE_LOST) {
         ::AgcDriver::SubmitRing::NoteLost();

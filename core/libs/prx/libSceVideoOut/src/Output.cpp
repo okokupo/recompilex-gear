@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <optional>
@@ -438,6 +439,10 @@ int APS5_VABI sceVideoOutIsOutputSupported(int handle, uint64_t mode, const Vide
 
 int APS5_VABI sceVideoOutConfigureOutput(int handle, uint64_t mode, const VideoOutOutputOptions* options, void* reservedPtr, uint64_t reserved) try {
     const int supported = sceVideoOutIsOutputSupported(handle, mode, options, reservedPtr, reserved);
+    const auto* probe=std::getenv("RX_METAL_PRESENT");
+    if (probe && !std::strcmp(probe,"1"))
+        std::fprintf(stderr,"[rx-mode] requested=%llu high=%d support=%d\n",
+            (unsigned long long)mode,int(mode==VIDEO_OUT_OUTPUT_MODE_119_88HZ),supported);
     if (supported < 0) {
         return supported;
     }

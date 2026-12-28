@@ -31,7 +31,7 @@ permissions:
 
 jobs:
   ios-libs:
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/build/r22-agc-20261225' || (github.ref == 'refs/heads/build/r36-diag-20261228' && inputs.runner == 'macos-26' && inputs.targets == 'libs' && inputs.player && !inputs.keep_going)
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/build/r22-agc-20261225' || (github.ref == 'refs/heads/build/m1-metal-20261228' && inputs.runner == 'macos-26' && inputs.targets == 'libs' && inputs.player && !inputs.keep_going)
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 360
     defaults:
@@ -49,18 +49,18 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Confirm r36 inputs and checkout
-        if: github.ref == 'refs/heads/build/r36-diag-20261228'
+      - name: Confirm m1 inputs and checkout
+        if: github.ref == 'refs/heads/build/m1-metal-20261228'
         env:
           LABEL: ${{ inputs.runner }}
           TARGETS: ${{ inputs.targets }}
         run: |
           set -euo pipefail
-          test "$GITHUB_REF" = refs/heads/build/r36-diag-20261228
+          test "$GITHUB_REF" = refs/heads/build/m1-metal-20261228
           test "$LABEL" = macos-26
           test "$TARGETS" = libs
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          echo "R36_BEGIN sha=$GITHUB_SHA ref=$GITHUB_REF runner=$LABEL targets=$TARGETS player=true keep_going=false"
+          echo "M1_BEGIN sha=$GITHUB_SHA ref=$GITHUB_REF runner=$LABEL targets=$TARGETS player=true keep_going=false"
 
       - name: Install build tools
         run: |
@@ -138,8 +138,8 @@ jobs:
           echo "status=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
           ccache --show-stats || true
 
-      - name: Build r36 custom MoltenVK and package player
-        if: github.ref == 'refs/heads/build/r36-diag-20261228'
+      - name: Build m1 custom MoltenVK and package player
+        if: github.ref == 'refs/heads/build/m1-metal-20261228'
         env:
           LIB_RESULT: ${{ steps.build.outputs.status }}
         run: |
@@ -149,9 +149,9 @@ jobs:
           test "$(uname -m)" = arm64
           xcodebuild -version | grep -E '^Xcode 26([.]|$)'
           test "$(xcrun --sdk iphoneos --show-sdk-version | cut -d. -f1)" = 26
-          mkdir r36-mvk
-          out="$PWD/r36-mvk"
-          work=$(mktemp -d "$RUNNER_TEMP/r36-mvk.XXXXXX")
+          mkdir m1-mvk
+          out="$PWD/m1-mvk"
+          work=$(mktemp -d "$RUNNER_TEMP/m1-mvk.XXXXXX")
           trap 'if test -s "$work/build.log"; then gzip -c "$work/build.log" > "$out/build.log.gz"; fi' EXIT
           for t in localize_mesh_outputs keep_loop_values trim_shader_cache order_passes size_tessellation_buffers set_linked_sdk; do
             python3 -B "tools/ios/tests/test_$t.py"
@@ -176,13 +176,14 @@ jobs:
           grep -Eq 'platform (IOS|2)$' "$out/platform.txt"
           test "$(lipo -archs "$out/packed.dylib")" = arm64
           LC_ALL=C grep -aqF RX_LIST_GPU_BUFFERS "$out/packed.dylib"
+          python3 -B tools/ios/rx_tile/verify_pack.py RxPlayer-unsigned.ipa | tee "$out/components.json"
           echo "$GITHUB_SHA" > "$out/commit.txt"
-          shasum -a 256 r36-mvk/{libMoltenVK.dylib,packed.dylib,moltenvk.key} RxPlayer-unsigned.ipa > "$out/sha256.txt"
-          echo "R36_PACKED sha=$GITHUB_SHA key=$(cat "$out/moltenvk.key")"
+          shasum -a 256 m1-mvk/{libMoltenVK.dylib,packed.dylib,moltenvk.key} RxPlayer-unsigned.ipa > "$out/sha256.txt"
+          echo "M1_PACKED sha=$GITHUB_SHA key=$(cat "$out/moltenvk.key")"
 
       - id: moltenvk
         name: Fetch MoltenVK
-        if: ${{ !cancelled() && inputs.player && github.ref != 'refs/heads/build/r36-diag-20261228' }}
+        if: ${{ !cancelled() && inputs.player && github.ref != 'refs/heads/build/m1-metal-20261228' }}
         env:
           GH_TOKEN: ${{ github.token }}
           MOLTENVK_TAG: v1.4.2
@@ -223,12 +224,12 @@ jobs:
             RxPlayer-unsigned.ipa
             RxPlayer-unsigned.zip
 
-      - name: Save r36 custom MoltenVK and diagnostics
-        if: ${{ !cancelled() && github.ref == 'refs/heads/build/r36-diag-20261228' }}
+      - name: Save m1 custom MoltenVK and diagnostics
+        if: ${{ !cancelled() && github.ref == 'refs/heads/build/m1-metal-20261228' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: r36-mvk-${{ github.run_number }}
-          path: r36-mvk/
+          name: m1-mvk-${{ github.run_number }}
+          path: m1-mvk/
           if-no-files-found: error
 
       - name: Fail when the build failed

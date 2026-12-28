@@ -22,6 +22,60 @@
 #include <new>
 #include <stdexcept>
 #include <string>
+#ifdef __APPLE__
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+
+namespace AgcDriver::Graphics {
+namespace {
+using RxRecord = VkBool32 (VKAPI_PTR *)(VkCommandBuffer, VkBuffer, VkDeviceSize, VkBuffer,
+    VkDeviceSize, VkImageView, uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);
+
+static bool rxTryTile(const Context& ctx, VkCommandBuffer cb, VkBuffer tiled, uint64_t off,
+                      VkBuffer linear, uint64_t lo, VkImageView view, TextureTileMode mode,
+                      uint32_t bytes, const TileMipLayout& m, const DetileWindow& win,
+                      uint32_t slice, bool thick, bool pack, uint32_t endX, uint32_t endY) {
+    static const int active=[] {
+        const char* s=std::getenv("RX_NATIVE_TILE");
+        return s && (s[0]=='1' || s[0]=='2') && !s[1] ? s[0]-'0' : 0;
+    }();
+    if (!active) return false;
+    const auto kind=(view ? 2u:0u)+uint32_t(pack);
+    const uint64_t need=uint64_t(m.blocksPerRow)*((uint64_t(m.height)+127)/128)*65536;
+    const uint64_t span=m.height ? uint64_t(m.pitchBytes)*(m.height-1)+uint64_t(m.width)*4 : 0;
+    bool eligible=mode==TextureTileMode::kR64KBX && bytes==4 && !thick && !m.tail &&
+        !m.gcnMicroTiled && !m.gcnSplitStride && !m.tailX && !m.tailY &&
+        !win.rangeBegin && !win.tiledBase && !win.linearBase && !win.columnBegin && !win.rowBegin &&
+        endX==m.width && endY==m.height && m.width && m.height && m.width<=16384 && m.height<=16384 &&
+        m.blocksPerRow>=(m.width+127)/128 && m.blocksPerRow<=256 && need<=m.tiledSize &&
+        need<=win.rangeEnd && slice<256 && win.pipeBankXor<65536 && !(win.pipeBankXor&3) &&
+        (view || (linear && linear!=tiled && !(m.pitchBytes&3) && m.pitchBytes>=m.width*4 &&
+                  span<=UINT32_MAX && span<=m.linearSize && (!win.linearBytes || span<=win.linearBytes)));
+    bool recorded=false;
+    if (eligible && active==1 && ctx.deviceProc) {
+        auto fn=reinterpret_cast<RxRecord>(ctx.deviceProc(ctx.device,"vkCmdRxTileV1MVK"));
+        if (fn) recorded=fn(cb,tiled,off,linear,lo,view,m.width,m.height,m.pitchBytes/4,
+                            m.blocksPerRow,slice,win.pipeBankXor,kind)==VK_TRUE;
+    }
+    struct Counts { std::atomic<uint64_t> calls{0}, fits{0}, native{0}, payload{0}; };
+    static Counts data[4];
+    auto& c=data[kind];
+    if (eligible) c.fits.fetch_add(1,std::memory_order_relaxed);
+    if (recorded) {
+        c.native.fetch_add(1,std::memory_order_relaxed);
+        c.payload.fetch_add(uint64_t(m.width)*m.height*4,std::memory_order_relaxed);
+    }
+    const auto n=c.calls.fetch_add(1,std::memory_order_relaxed)+1;
+    if (!(n&(n-1)) || !(n%4096))
+        std::fprintf(stderr,"[rx-tile] mode=%d kind=%u calls=%llu fits=%llu recorded=%llu bytes=%llu\n",
+            active,kind,(unsigned long long)n,(unsigned long long)c.fits.load(),
+            (unsigned long long)c.native.load(),(unsigned long long)c.payload.load());
+    return recorded;
+}
+}
+}
+#endif
 
 namespace AgcDriver::Graphics {
 
@@ -358,7 +412,6 @@ void TextureDetiler::Dispatch(VkCommandBuffer commands, TextureTileMode tileMode
     Require(source != VK_NULL_HANDLE && destination != VK_NULL_HANDLE, "texture detiling requires source and destination buffers");
     std::uint32_t columnEnd = 0, rowEnd = 0;
     checkWindow(layout, window, columnEnd, rowEnd);
-    const auto target = pipeline(MipTileMode(tileMode, layout), elementBytes, retile, thick && !(IsGcnThick(tileMode) && layout.gcnMicroTiled));
     const auto alignment = std::max<VkDeviceSize>(context.limits.minStorageBufferOffsetAlignment, 4);
     const auto sourceDescriptorOffset = sourceOffset - sourceOffset % alignment;
     const auto destinationDescriptorOffset = destinationOffset - destinationOffset % alignment;
@@ -377,6 +430,12 @@ void TextureDetiler::Dispatch(VkCommandBuffer commands, TextureTileMode tileMode
         if (!bands.empty()) return;
     }
     Require(sourceRange <= context.limits.maxStorageBufferRange && destinationRange <= context.limits.maxStorageBufferRange, "texture detiling buffer range exceeds device limits");
+#ifdef __APPLE__
+    if (rxTryTile(context,commands,retile ? destination:source,retile ? destinationOffset:sourceOffset,
+                  retile ? source:destination,retile ? sourceOffset:destinationOffset,VK_NULL_HANDLE,
+                  tileMode,elementBytes,layout,window,slice,thick,retile,columnEnd,rowEnd)) return;
+#endif
+    const auto target = pipeline(MipTileMode(tileMode, layout), elementBytes, retile, thick && !(IsGcnThick(tileMode) && layout.gcnMicroTiled));
     const auto set = allocateSet();
     const VkDescriptorBufferInfo sourceInfo{source, sourceDescriptorOffset, sourceRange};
     const VkDescriptorBufferInfo destinationInfo{destination, destinationDescriptorOffset, destinationRange};
@@ -638,7 +697,6 @@ void TextureDetiler::DispatchImage(VkCommandBuffer commands, TextureTileMode til
     Require(ImageElementFormat(elementBytes) != VK_FORMAT_UNDEFINED, "unsupported element size for texture detiling through an image");
     std::uint32_t columnEnd = 0, rowEnd = 0;
     checkWindow(layout, window, columnEnd, rowEnd);
-    const auto target = pipeline(MipTileMode(tileMode, layout), elementBytes, retile, false, true);
     const auto alignment = std::max<VkDeviceSize>(context.limits.minStorageBufferOffsetAlignment, 4);
     const auto descriptorOffset = tiledOffset - tiledOffset % alignment;
     const auto base = tiledOffset - descriptorOffset;
@@ -651,6 +709,10 @@ void TextureDetiler::DispatchImage(VkCommandBuffer commands, TextureTileMode til
         if (!bands.empty()) return;
     }
     Require(range <= context.limits.maxStorageBufferRange, "texture detiling buffer range exceeds device limits");
+#ifdef __APPLE__
+    if (rxTryTile(context,commands,tiled,tiledOffset,VK_NULL_HANDLE,0,view,tileMode,elementBytes,layout,window,slice,false,retile,columnEnd,rowEnd)) return;
+#endif
+    const auto target = pipeline(MipTileMode(tileMode, layout), elementBytes, retile, false, true);
     const auto set = allocateSet(true);
     const VkDescriptorBufferInfo bufferInfo{tiled, descriptorOffset, range};
     const VkDescriptorImageInfo imageInfo{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL};
