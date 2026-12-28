@@ -31,7 +31,7 @@ permissions:
 
 jobs:
   ios-libs:
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/build/r22-agc-20261225' || (github.ref == 'refs/heads/build/m1-metal-20261228' && inputs.runner == 'macos-26' && inputs.targets == 'libs' && inputs.player && !inputs.keep_going)
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/build/r22-agc-20261225' || (github.ref == 'refs/heads/build/m1-metal-intel-20261228' && inputs.runner == 'macos-26-intel' && inputs.targets == 'libs' && inputs.player && !inputs.keep_going)
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 360
     defaults:
@@ -50,14 +50,14 @@ jobs:
           persist-credentials: false
 
       - name: Confirm m1 inputs and checkout
-        if: github.ref == 'refs/heads/build/m1-metal-20261228'
+        if: github.ref == 'refs/heads/build/m1-metal-intel-20261228'
         env:
           LABEL: ${{ inputs.runner }}
           TARGETS: ${{ inputs.targets }}
         run: |
           set -euo pipefail
-          test "$GITHUB_REF" = refs/heads/build/m1-metal-20261228
-          test "$LABEL" = macos-26
+          test "$GITHUB_REF" = refs/heads/build/m1-metal-intel-20261228
+          test "$LABEL" = macos-26-intel
           test "$TARGETS" = libs
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           echo "M1_BEGIN sha=$GITHUB_SHA ref=$GITHUB_REF runner=$LABEL targets=$TARGETS player=true keep_going=false"
@@ -80,6 +80,33 @@ jobs:
           IOS_TARGET_TRIPLE="arm64-apple-ios${IOS_DEPLOYMENT_TARGET}"
           printf 'IOS_SDK_PATH=%s\n' "$IOS_SDK_PATH" >> "$GITHUB_ENV"
           printf 'IOS_TARGET_TRIPLE=%s\n' "$IOS_TARGET_TRIPLE" >> "$GITHUB_ENV"
+
+      - name: Build and check the iPhoneOS Metal library
+        if: github.ref == 'refs/heads/build/m1-metal-intel-20261228'
+        run: |
+          set -euo pipefail
+          test "$IOS_TARGET_ARCH" = arm64
+          test "$(uname -m)" = x86_64
+          xcodebuild -version | grep -E '^Xcode 26([.]|$)'
+          test "$(xcrun --sdk iphoneos --show-sdk-version | cut -d. -f1)" = 26
+          mkdir m1-mvk
+          out="$PWD/m1-mvk"
+          work=$(mktemp -d "$RUNNER_TEMP/m1-mvk.XXXXXX")
+          trap 'if test -s "$work/build.log"; then gzip -c "$work/build.log" > "$out/build.log.gz"; fi' EXIT
+          for t in localize_mesh_outputs keep_loop_values trim_shader_cache order_passes size_tessellation_buffers set_linked_sdk; do
+            python3 -B "tools/ios/tests/test_$t.py"
+          done
+          bash tools/ios/build-moltenvk.sh "$out" "$work" 2>&1 | tee "$out/custom.log"
+          test -s "$work/build.log"
+          test -s "$out/moltenvk.key"
+          lib="$out/libMoltenVK.dylib"
+          test "$(tail -n 1 "$out/custom.log")" = "$lib"
+          test "$(git -C "$work/MoltenVK" rev-parse HEAD)" = b93bdef3e3a218a2a670c9a25f65682967ebdc85
+          test "$(git -C "$work/SPIRV-Cross" rev-parse HEAD)" = 6c09849fe88c48eaed08413aa022aaa136a3a057
+          nm -gUj "$lib" > "$out/exports.txt"
+          for suffix in EXT IndirectEXT IndirectCountEXT; do
+            grep -Fx "_vkCmdDrawMeshTasks$suffix" "$out/exports.txt"
+          done
 
       - id: keys
         name: Key the caches on the toolchain and dependencies
@@ -138,35 +165,17 @@ jobs:
           echo "status=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
           ccache --show-stats || true
 
-      - name: Build m1 custom MoltenVK and package player
-        if: github.ref == 'refs/heads/build/m1-metal-20261228'
+      - name: Package player with the checked Metal library
+        if: github.ref == 'refs/heads/build/m1-metal-intel-20261228'
         env:
           LIB_RESULT: ${{ steps.build.outputs.status }}
         run: |
           set -euo pipefail
           test "$LIB_RESULT" = 0
-          test "$IOS_TARGET_ARCH" = arm64
-          test "$(uname -m)" = arm64
-          xcodebuild -version | grep -E '^Xcode 26([.]|$)'
-          test "$(xcrun --sdk iphoneos --show-sdk-version | cut -d. -f1)" = 26
-          mkdir m1-mvk
           out="$PWD/m1-mvk"
-          work=$(mktemp -d "$RUNNER_TEMP/m1-mvk.XXXXXX")
-          trap 'if test -s "$work/build.log"; then gzip -c "$work/build.log" > "$out/build.log.gz"; fi' EXIT
-          for t in localize_mesh_outputs keep_loop_values trim_shader_cache order_passes size_tessellation_buffers set_linked_sdk; do
-            python3 -B "tools/ios/tests/test_$t.py"
-          done
-          bash tools/ios/build-moltenvk.sh "$out" "$work" 2>&1 | tee "$out/custom.log"
-          test -s "$work/build.log"
-          test -s "$out/moltenvk.key"
           lib="$out/libMoltenVK.dylib"
-          test "$(tail -n 1 "$out/custom.log")" = "$lib"
-          test "$(git -C "$work/MoltenVK" rev-parse HEAD)" = b93bdef3e3a218a2a670c9a25f65682967ebdc85
-          test "$(git -C "$work/SPIRV-Cross" rev-parse HEAD)" = 6c09849fe88c48eaed08413aa022aaa136a3a057
-          nm -gUj "$lib" > "$out/exports.txt"
-          for suffix in EXT IndirectEXT IndirectCountEXT; do
-            grep -Fx "_vkCmdDrawMeshTasks$suffix" "$out/exports.txt"
-          done
+          test -s "$lib"
+          test -s "$out/moltenvk.key"
           cmake --build build-ios --target rx_player rx_runtime 2>&1 | tee player-build.log
           bash tools/ios/package-player.sh build-ios "$lib" RxPlayer-unsigned.ipa
           unzip -p RxPlayer-unsigned.ipa Payload/RxPlayer.app/Frameworks/libMoltenVK.dylib > "$out/packed.dylib"
@@ -183,7 +192,7 @@ jobs:
 
       - id: moltenvk
         name: Fetch MoltenVK
-        if: ${{ !cancelled() && inputs.player && github.ref != 'refs/heads/build/m1-metal-20261228' }}
+        if: ${{ !cancelled() && inputs.player && github.ref != 'refs/heads/build/m1-metal-intel-20261228' }}
         env:
           GH_TOKEN: ${{ github.token }}
           MOLTENVK_TAG: v1.4.2
@@ -225,7 +234,7 @@ jobs:
             RxPlayer-unsigned.zip
 
       - name: Save m1 custom MoltenVK and diagnostics
-        if: ${{ !cancelled() && github.ref == 'refs/heads/build/m1-metal-20261228' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/build/m1-metal-intel-20261228' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: m1-mvk-${{ github.run_number }}
