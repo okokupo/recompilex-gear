@@ -257,6 +257,25 @@ void EndedLoopIsDescribed() {
     Expect(asked.size() == 3 && asked.front() == 0x1000u, "the memory of groups that wait for each other does not come first");
 }
 
+void DescribeSkipsOversizedRegions() {
+    GpuWork work{1, 1, 1, 1};
+    work.inputs = std::make_shared<const std::vector<std::uint32_t>>(std::vector<std::uint32_t>{
+        GpuInput::Buffers, 16u,
+        0x1000u, 0x00040000u, 0x10000000u, 0u,
+        0x2000u, 0x00040000u, 3u, 0u,
+        0x3001u, 0x00040000u, 1u, 0u,
+        0x4000u, 0x00040000u, 1u, 0u});
+    std::vector<std::uint64_t> asked;
+    const auto read = [&](std::uint64_t address, std::span<std::uint32_t> words) {
+        asked.push_back(address);
+        return words.size() == 1;
+    };
+    const auto text = GpuPace::Describe(std::span(&work, 1), read, 4u);
+    Expect(asked == std::vector<std::uint64_t>{0x4000u}, "a diagnostic requested memory beyond its budget");
+    Expect(text.find("region 0x1000+0x40000000 left out") != std::string::npos, "a skipped region was not reported");
+    Expect(text.find("region 0x4000+0x4\n") != std::string::npos, "a skipped region consumed the budget");
+}
+
 void WaitingProgramStartsInParts() {
     Gpu gpu(Slow);
     const auto work = [](std::uint32_t x, std::uint32_t y, Waiting waiting, std::uint32_t parts = 1) {
@@ -484,6 +503,7 @@ int main() {
     ProgramsRunOnceOnTheirOwn();
     WaitingLoopsAreFound();
     EndedLoopIsDescribed();
+    DescribeSkipsOversizedRegions();
     WaitingProgramStartsInParts();
     ChainedGroupsNeverRunTogether();
     CodeIsReportedOnce();

@@ -413,8 +413,11 @@ std::string GpuPace::Describe(std::span<const GpuWork> works, const ReadArgument
     for (const auto& [address, bytes] : nearest) {
         char line[120];
         const auto size = bytes / sizeof(std::uint32_t);
-        words.assign(size, 0u);
-        const bool kept = size != 0 && address % sizeof(std::uint32_t) == 0 && bytes <= MostRegionBytes && total + bytes <= mostBytes && read && read(address, words);
+        bool kept = false;
+        if (size != 0 && address % sizeof(std::uint32_t) == 0 && bytes <= MostRegionBytes && bytes <= mostBytes - total && read) {
+            words.assign(size, 0u);
+            kept = read(address, words);
+        }
         std::snprintf(line, sizeof(line), "[slow-gpu] region 0x%llx+0x%zx%s\n", static_cast<unsigned long long>(address), bytes, kept ? "" : " left out");
         text += line;
         if (!kept) continue;
