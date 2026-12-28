@@ -31,7 +31,7 @@ permissions:
 
 jobs:
   ios-libs:
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/build/r22-agc-20261225' || (github.ref == 'refs/heads/build/m1-metal-20261228' && inputs.runner == 'macos-26' && inputs.targets == 'libs' && inputs.player && !inputs.keep_going) || (github.ref == 'refs/heads/build/m2-queue-20261228' && inputs.runner == 'macos-26' && inputs.targets == 'core/libs/libs/libSceAgcDriver.prx' && !inputs.player && !inputs.keep_going)
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/build/r22-agc-20261225' || (github.ref == 'refs/heads/build/m1-metal-20261228' && inputs.runner == 'macos-26' && inputs.targets == 'libs' && inputs.player && !inputs.keep_going) || ((github.ref == 'refs/heads/build/m2-queue-20261228' || github.ref == 'refs/heads/build/m3-arm-20261228') && inputs.runner == 'macos-26' && inputs.targets == 'core/libs/libs/libSceAgcDriver.prx' && !inputs.player && !inputs.keep_going)
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 360
     defaults:
@@ -62,8 +62,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           echo "M1_BEGIN sha=$GITHUB_SHA ref=$GITHUB_REF runner=$LABEL targets=$TARGETS player=true keep_going=false"
 
-      - name: Verify M2 driver checkout
-        if: github.ref == 'refs/heads/build/m2-queue-20261228'
+      - name: Verify selected driver checkout
+        if: (github.ref == 'refs/heads/build/m2-queue-20261228' || github.ref == 'refs/heads/build/m3-arm-20261228')
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -87,6 +87,14 @@ jobs:
           IOS_TARGET_TRIPLE="arm64-apple-ios${IOS_DEPLOYMENT_TARGET}"
           printf 'IOS_SDK_PATH=%s\n' "$IOS_SDK_PATH" >> "$GITHUB_ENV"
           printf 'IOS_TARGET_TRIPLE=%s\n' "$IOS_TARGET_TRIPLE" >> "$GITHUB_ENV"
+
+      - name: Check ARM driver compatibility before compilation
+        if: github.ref == 'refs/heads/build/m3-arm-20261228'
+        run: |
+          set -euo pipefail
+          test "$IOS_TARGET_ARCH" = arm64
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 26.5
+          test "$IOS_DEPLOYMENT_TARGET" = 18.0
 
       - id: keys
         name: Key the caches on the toolchain and dependencies
@@ -145,8 +153,8 @@ jobs:
           echo "status=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
           ccache --show-stats || true
 
-      - name: Verify M2 driver for local packaging
-        if: github.ref == 'refs/heads/build/m2-queue-20261228'
+      - name: Verify selected driver for local packaging
+        if: (github.ref == 'refs/heads/build/m2-queue-20261228' || github.ref == 'refs/heads/build/m3-arm-20261228')
         env:
           LIB_RESULT: ${{ steps.build.outputs.status }}
         run: |
@@ -166,6 +174,11 @@ jobs:
           for marker in RX_PARTITION_IMAGE_COMPUTE '[rx-parts] serial=' '[rx-parts] plan=' '[rx-parts] retired=' RX_NATIVE_TILE; do
             LC_ALL=C grep -aqF "$marker" "$lib"
           done
+          if [[ "$GITHUB_REF" == refs/heads/build/m3-arm-20261228 ]]; then
+            for marker in RX_PARTITION_IMAGE_SOURCE APS5_HOST_SHADER_MATH; do
+              LC_ALL=C grep -aqF "$marker" "$lib"
+            done
+          fi
           echo "$GITHUB_SHA" > m2-info/commit.txt
           shasum -a 256 "$lib" > m2-info/sha256.txt
 
