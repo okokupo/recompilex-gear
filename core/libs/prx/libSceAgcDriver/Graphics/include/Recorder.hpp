@@ -6,6 +6,9 @@
 #include "prx/libSceAgcDriver/Graphics/include/GpuPace.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PassHazards.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/WorkingSetRoom.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/GpuTimestampRetry.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/TimestampSlots.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/DescriptorBindingMemo.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Mutex.hpp"
 #include "prx/libSceAgcDriver/Execution/include/SubmissionSnapshots.hpp"
 #include <unordered_map>
@@ -78,6 +81,7 @@ public:
     bool Known(Slot slot) const { return (valid & Mask(slot)) != 0; }
     VkPipeline BoundPipeline() const { return pipelineKnown ? pipeline : VK_NULL_HANDLE; }
     void BindPipeline(const Context& context, VkPipeline pipeline, std::uint32_t dynamicSlots);
+    void BindDescriptorSet(const Context& context, VkPipelineBindPoint bindPoint, VkPipelineLayout layout, std::uint32_t setIndex, VkDescriptorSet set);
     void ExecuteCommands(const Context& context, std::uint32_t count, const VkCommandBuffer* buffers);
     void SetViewport(const Context& context, const VkViewport& viewport);
     void SetScissor(const Context& context, const VkRect2D& scissor);
@@ -123,6 +127,7 @@ private:
     std::uint32_t dynamicSlots = 0;
     VkPipeline pipeline = VK_NULL_HANDLE;
     bool pipelineKnown = false;
+    DescriptorBindingMemo<VkPipelineLayout, VkDescriptorSet> descriptorBindings;
     VkViewport viewport{};
     VkRect2D scissor{};
     std::array<float, 3> depthBias{};
@@ -353,8 +358,10 @@ public:
     std::uint64_t WriteNoteCount() const { return writeNoteCount; }
     std::vector<std::uint64_t> StampedNotesSince(std::uint64_t note) const;
     bool PendingWritesStamped(std::uint64_t address, std::size_t bytes) const;
+    bool UnstampedWritePending(std::uint64_t address, std::size_t bytes, std::span<const std::uint64_t> exceptNotes, std::uint64_t after, bool reach) const;
     std::uint64_t NewestWriteNote(std::uint64_t address, std::size_t bytes) const;
     std::uint64_t NewestStoreNote(std::uint64_t address, std::size_t bytes) const;
+    bool StorePendingAfter(std::uint64_t address, std::size_t bytes, std::uint64_t after, std::span<const std::uint64_t> exceptNotes) const;
     struct PendingWrite {
         std::uint64_t begin;
         std::uint64_t end;
@@ -471,7 +478,19 @@ public:
     void CountSamples();
     bool CountingSamples() const { return countingSamples; }
     bool CountsSamplesInSegments() const { return segmentMode(); }
-    bool RecordMeshArguments(VkCommandBuffer commands, VkDeviceAddress record, VkDeviceAddress arguments, std::span<const std::uint32_t, 10> rules);
+    struct MeshArgumentWork {
+        VkDeviceAddress records = 0;
+        VkDeviceAddress arguments = 0;
+        VkDeviceAddress count = 0;
+        std::array<std::uint32_t, 10> rules{};
+        std::uint32_t recordStride = 0;
+        std::uint32_t argumentStride = 0;
+        std::uint32_t recordWords = 0;
+        std::uint32_t countIndirect = 0;
+        std::uint32_t indexBias = 0;
+        std::uint32_t reserved = 0;
+    };
+    bool RecordMeshArguments(VkCommandBuffer commands, const MeshArgumentWork& work, std::uint32_t recordCount);
     bool RecordChangedCopy(VkCommandBuffer commands, VkDeviceAddress result, VkDeviceAddress snapshot, VkDeviceAddress target, std::uint32_t dwords, VkDeviceAddress counter = 0);
     struct BoundWords {
         VkBuffer buffer = VK_NULL_HANDLE;
@@ -956,8 +975,8 @@ private:
         std::uint32_t queue = 0xffffffffu;
         std::chrono::steady_clock::time_point submittedAt{};
         std::chrono::steady_clock::time_point queueEnter{}, queueLeave{};
-        VkQueryPool queries = VK_NULL_HANDLE;
-        std::vector<VkQueryPool> morePools;
+        std::vector<TimestampSlot> timingSlots;
+        bool timingPoolUnavailable = false;
         VkQueryPool samples = VK_NULL_HANDLE;
         std::shared_ptr<void> samplePool;
         std::vector<VkQueryPool> endedSamples;
@@ -1093,8 +1112,12 @@ private:
         bool overPending = false;
     };
     void readGpuTiming(Batch& batch);
-    VkQueryPool timingPool();
-    static VkQueryPool timingQueries(const Batch& batch, std::size_t index);
+    struct TimingPools {
+        TimestampSlots slots;
+        std::vector<VkQueryPool> pools;
+    };
+    bool takeTimingSlot(TimingPools& timing);
+    TimingPools& timingPoolsOf(const Batch& batch) { return batch.classTimed ? classTimingPools : batchTimingPools; }
     void beginSamples(Batch& batch);
     void readSamples(Batch& batch);
     bool gpuSampleCounter();
@@ -1243,6 +1266,11 @@ private:
     std::uint64_t heldSerial = 0;
     struct ProgressWatcher;
     std::shared_ptr<GpuPace> pace;
+    std::chrono::steady_clock::time_point costedAt = std::chrono::steady_clock::now();
+    std::uint64_t costedPresent = std::numeric_limits<std::uint64_t>::max();
+    std::uint64_t seenPresent = 0;
+    bool costsCommands();
+    void reportCosts();
     std::unique_ptr<ProgressWatcher> progressWatcher;
     // Identity for a thread that released the mutex around a wait (syncThroughUnlocked): the
     // recorder may have been torn down meanwhile, so it is looked up by this id, not by pointer.
@@ -1295,8 +1323,15 @@ private:
     std::shared_ptr<Buffer> drawUpload;
     VkDeviceSize drawUploadUsed = 0;
     std::vector<VkFence> spare;
-    std::vector<VkQueryPool> sparePools;
+    static constexpr std::uint32_t TimedRangesPerSlot = 128;
+    static constexpr std::uint32_t TimingSlotsPerPool = 4;
+    static constexpr std::uint32_t MaxClassTimingPools = 8;
+    static constexpr std::uint32_t BatchStampsPerPool = 256;
+    static constexpr std::uint32_t MaxBatchTimingPools = 2;
+    TimingPools classTimingPools{TimestampSlots(TimedRangesPerSlot, TimingSlotsPerPool, MaxClassTimingPools), {}};
+    TimingPools batchTimingPools{TimestampSlots(1u, BatchStampsPerPool, MaxBatchTimingPools), {}};
     std::uint64_t timingPoolsCreated = 0;
+    GpuTimestampRetry timingPoolRetry;
     mutable AgcDriver::Mutex completedMutex;
     std::array<Completed, CompletedRingSize> completed;
     std::uint64_t newestSubmitted = 0;

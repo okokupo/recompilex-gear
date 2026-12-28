@@ -1,5 +1,127 @@
 # Development tasks
 
+## PRAGMATA performance: next steps after the December 28 pass
+
+**P0.** Picture rate on the title screen and in gameplay. Keep StopReport, the game libraries, object
+caches, saves and the working memory limits as they are.
+
+1. The user builds the player and plays the opening, the title screen and the first gameplay scene.
+   The first run rebuilds every shader, so the second run is the one to judge.
+2. Read these lines of the next log:
+   - `[texture-cache]`: textures cached and made again per 10 seconds in gameplay. Thousands mean the
+     scene needs more texture memory than there is room for, not a wrong order.
+   - `[draws]`, part "indirect": how many draws went to the GPU side, and why the others did not.
+   - `[rescache] address-based draws not kept for reuse`: the reason that now dominates.
+   - `[address]`: spaces moved after an allocation change against rebuilds.
+   - `[gpu-query-pools]`: creates, failures and requests past the shared pools, beside any MoltenVK
+     counter buffer warning.
+   - `[gputime]`: GPU busy against idle time per picture.
+3. If the GPU becomes the limit: stop copying render targets that only share memory. The pairs with
+   the most bytes are 3840x2160 format 36 against 1920x1080 formats 66, 20 and 50 at the same base.
+   This needs a proof that the later target is fully overwritten.
+4. If the commit thread stays the limit: let address-based draws with image views across several
+   imports be reused, and hold the GPU mutex for less time in the asynchronous compute queue.
+5. Check Dreaming Sarah and Mortal Kombat: Legacy Kollection at 60 pictures per second.
+
+## PRAGMATA graphics performance follow-up at 788c62e (historical)
+
+The statement below that several mesh records need a new shader interface was settled by the pass above.
+
+**Current P0:** improve PRAGMATA rendering performance while preserving shader caches, converted game libraries, saves, StopReport, and existing Dreaming Sarah/Mortal Kombat behavior.
+
+Latest physical follow-up after `bcfb880e`: zero working-set GPU completion waits, peak reported working set 6,643 MiB, but title-screen performance remains 2–5 FPS. One interval recorded 12,648 MiB of direct storage-image uploads and 12,519 MiB of partial write-backs; average GPU busy/idle time was 43.7/208.5 ms per frame. The user reports 38 remaining MoltenVK timestamp-allocation errors. Preserve the memory-management improvement and StopReport.
+
+Source audit shows that unchanged resident storage images already bypass upload when epoch, write-stamp, pending-write and content proofs hold. Uploads follow changed guest bytes or DCC keys; partial write-backs preserve pending GPU output for guest-visible memory/overlapping resources. The direct paths are GPU detile/retile through a host import, not necessarily CPU readback. The provided interval lacks storage cache create/hit/eviction and upload-reason counts, so a safe byte-elimination rule is not established. Existing draw-recipe hit telemetry needs the `[recipe] draw` pre-check miss/attach line to separate lack of eligible direct draws from cache misses. The recipe does not cover indirect mesh draws.
+
+Safe multi-record GPU mesh processing needs a shader and embedded SPIR-V ABI change: current `MeshArguments.comp` consumes one guest record and driver admission requires one record. That changes pipeline-cache inputs. Do not proceed with that cache-invalidating work until the user approves. The narrow `imageResolveUs` interval reset omission is fixed and covered by a focused reset test. No player build or cache change was made.
+
+The latest physical report after revision 70f840c7 measured 36.1 FPS in the opening, 3–6 FPS at the title screen, and about 0.1–1.5 FPS during gameplay. One interval reported 19,358 MiB cumulatively reclaimed over 152 GPU completion waits, plus 4,037 MiB guest imports, 338 MiB detached images, 9,982 ms of resource-binding attribution in a nominal 10-second interval, and 276 MoltenVK timestamp allocation failures with fallback. StopReport remains enabled. The reclaim total is cumulative, not simultaneous memory.
+
+The emergency path previously bypassed the normal cooldown and called the full retained-pool trim. It now admits one bounded emergency pass per second while process-available memory remains at or below 768 MiB, and rearms after availability exceeds 1 GiB. Without a measured GPU deficit, emergency release requests the existing 64 MiB margin; with a deficit, it requests the measured shortfall plus that margin. The targeted overload evicts oldest free, non-slab allocations, capped at 64 evictions and at most a further 64 MiB beyond the requested target; live allocations and reusable slabs are preserved. A remaining GPU deficit can trigger another bounded callback after required completion. Critical idle trimming uses the same 64 MiB incremental target. When Vulkan reports a real working-set shortage, the existing measured shortage handling and queue-safe wait remain available.
+
+Draw resource reporting now splits resource-plan construction from deferred image resolution and image-table lookup. Upload, descriptor update, and other time remain separately reported. The reported 9,982 ms is not assumed to be time inside Vulkan descriptor-bind calls. The next physical trace should compare these phases alongside live/ever import bytes, detached-image ownership counts, working-set waits and frame rate.
+
+Guest imports have separate current-live and process-lifetime successful-import counters; the reported 4,037 MiB cannot be labeled live or cumulative without the exact report field. Detached images still referenced by recorded/in-flight commands are retained for correctness. The earlier compatible array supersession path remains; this work does not release unsafe in-flight resources.
+
+The periodic gpu-query-pools report now shows query-pool create success, direct failure and backoff-deferred counts, even if timestamp reads did not complete. MoltenVK's internal allocation fallback may happen after vkCreateQueryPool returns success, so those counters cannot prove or catch an internal driver fallback. Timestamp pool capacity and detailed sampling limits remain unchanged; excess ranges continue to use the existing dropped-range counter. The new counters are instrumentation only and do not change shader-cache inputs.
+
+The existing indirect path skips broad completion only when imported argument and count ranges are proven settled. Other CPU record-reading paths remain where writes are unresolved or mesh multi-record semantics cannot be expressed by the current argument shader ABI. Do not remove those checks without a validated per-record design.
+
+Strict GCC WorkingSetRoom tests and ASan/UBSan pass with LeakSanitizer disabled; a source-fragment harness checks targeted pool eviction. Full Vulkan/AGC build, same-GPU validation-layer test, and physical performance validation remain pending. No player build, workflow, cache change, shader change, game-library change, or save change was made. Preserve StopReport and retest Dreaming Sarah/Mortal Kombat frame rates before making compatibility claims.
+
+## Earlier PRAGMATA graphics follow-up at 81db2bb/3de26b8 (historical)
+
+
+The user reports one PRAGMATA graphics interval with 14.9 GiB cumulatively
+reclaimed across 220 working-set rounds, 217 of which called the GPU completion
+path. This is cumulative work, not simultaneous memory use. The user also
+reports CPU-side indirect mesh draw work, repeated binding overhead and failed
+GPU timestamp-pool allocations. StopReport remains enabled because PRAGMATA
+force-closes early without it.
+
+Source review at `81db2bb275305c69782d7cc6abde750a32cf583e` found that
+WorkingSetRoom could run a second full GPU drain shortly after a prior drain
+had restored room. It now applies a bounded adaptive cooldown after a drain
+while usage stays near the existing budget, and returns to the normal polling
+interval after the working set is comfortably below that threshold. Memory
+limits and resource-release ordering are unchanged.
+
+Timestamp query-pool allocation failures now use a 100 ms exponential retry
+backoff capped at 3.2 s, rate-limited diagnostics, and at most one failed pool
+allocation attempt per batch. Descriptor-set binds through the draw command
+state are memoized only for the exact same bind point, pipeline layout, set
+index and descriptor-set handle; command-state invalidation and layout changes
+clear the affected memo state. This avoids redundant bind commands, but does
+not establish that duplicate resource objects are being removed.
+
+The indirect mesh path remains conservative: multi-record and count-buffer
+mesh draws can require CPU-side handling because the current guest mesh-argument
+ABI supplies one argument address to the shader. Reworking this needs a
+correct per-record shader/argument design and validation; no such change or
+shader-cache-affecting change is included. Pending storage-image writes still
+use their required synchronization. No measured PRAGMATA performance result is
+available for these source changes.
+
+Four focused host tests cover working-set cooldown and emergency cleanup,
+descriptor binding memo behavior, indirect lease-finish decisions and storage
+array replacement identity. They passed strict GCC warnings and ASan/UBSan.
+WorkingSetRoom uses a type-only Vulkan header shim because Vulkan SDK headers
+are unavailable here. No full AGC build, Vulkan validation-layer test, GPU
+comparison or player build was possible. Dreaming Sarah and Mortal Kombat 60 FPS
+compatibility is not newly validated. The next player validation must keep
+StopReport enabled and compare the same scene, workload and reporting interval,
+including working-set rounds/waits, indirect path counts, binding time,
+timestamp-pool failures and gameplay frame-rate checks.
+
+#### Player-build compile fix review at a7ef98ef
+
+The user-reported Xcode compile error was in `CommandState::BindDescriptorSet`:
+`DeviceFunctions::cmdBindDescriptorSets` is declared as a plain Vulkan
+function pointer, while `Context::tracked` accepts only `TrackedFunction`
+members. The call now uses `Context::Resolved`, which supports the plain pointer
+and the existing per-call resolver fallback. Other modified tracked calls were
+matched against `Context.hpp`; the remaining `context.tracked` calls refer to
+`TrackedFunction` members. Draw and ShaderResources direct descriptor calls
+already use `Resolved`.
+
+The focused host regressions and strict warnings remain passing; this workspace
+cannot compile the full AGC target or run an Apple SDK build. No player build or
+workflow was started. The source correction is awaiting independent review and
+local Mac mini compilation.
+
+#### Follow-up source review at 3de26b8e
+
+The cooldown now checks iOS process-available memory at most once every 50 ms while a post-drain cooldown is active. At or below the existing 768 MiB process reserve, the pass bypasses the adaptive delay and requests the existing 64 MiB idle-release target even if Vulkan reports no working-set shortage or GPU telemetry is unavailable; unavailable process-memory data never triggers the override. If Vulkan budget remains short, the existing ordered release and queue-safe completion path still applies.
+
+Descriptor memoization now follows the existing `CommandState::Begin(..., suppress)` setting: when suppression is disabled, every non-null descriptor set is bound and memo state for that bind point is invalidated. With suppression enabled, exact bind-point/layout/set-index/set matching remains in effect. The audit found direct graphics binds only in no-recording-state fallback paths; command begin, invalidation, secondary command execution and pipeline-layout transitions clear the tracked state.
+
+For imported indirect argument and count ranges that `Recorder::PendingWriteSettled` proves have no pending GPU writer, CPU record/count reads no longer call the broader `FinishLeaseWrites` completion path. Count ranges are now checked even when the argument range is already settled. Pending image, label/copy, unimported and unsettled paths keep their existing synchronization and conservative behavior. CPU reads remain where draw semantics need per-record mesh handling; this change removes a redundant global wait, not the record data dependency.
+
+A cached, clean, smaller array image is now retired when a strictly larger image for the same base, layout and DCC identity is created, even when the cache remains under budget. Dirty entries remain protected. In-flight references still follow recorder retention and queue completion. This addresses superseded array allocations without touching shader code, shader cache keys or cache directories. Cropped multisample depth shadows remain separately keyed by extent because those images may still be referenced by recorded commands; no unsafe shared-shadow reuse was introduced.
+
+Added host tests cover the emergency threshold, unknown memory, 50 ms throttling, cooldown bypass and idle-release request without a Vulkan shortage; descriptor suppression disabled/enabled transitions; settled argument/count completion decisions; and exact storage-array supersession identity. Focused GCC strict-warning and sanitizer tests are run locally. Full AGC compilation, Vulkan validation-layer testing, GPU comparisons and physical performance validation are unavailable here. StopReport remains enabled; a player build is still required before any frame-time, reclamation or 60 FPS claim.
+
+
 The Game Troubleshooting and Development ChatGPT project maintains the routine
 development instructions in this file on `icbto09/RecompileX` main. Before
 starting work, Codex reads the latest published version and this file.
@@ -125,13 +247,11 @@ reset or discard unique commits or edits to recover repository access.
   `loop guard` lines for a program of more than 100,000 words mean that groups still wait for each other.
 - **P0 — PRAGMATA: GPU memory in the second loading screen.** The 13:15 run passed it. If a later run stops there: hold
   fewer batches in flight while the device is short, and look at the 875 MB of sampled textures.
-- **P0 — PRAGMATA: play the first scene of a new game.** The 18:48 run reached it and stopped for GPU memory. Look for
-  `[working-set]` (room was made 448 times), `[unused-memory]` (the memory set aside should stay) and `buffers in use by
-  size` (24.6 KiB slots come in chunks of 512 KiB). `unattributed_usage` should stay far below 650 MiB. If it says `without
-  enough room`, the imports of title memory (4.8 GB) are next: which of it no program reads.
+- **P0 — PRAGMATA: play the first scene of a new game.** The 18:48 and 20:16 runs stopped there for GPU memory. Next: let one
+  image serve all arrays of a shadow map (about 260 MiB), find out why 352 MiB of evicted images wait for the GPU, and name
+  the 577 MiB of buffers. Then the imports of title memory (4.4 GB): which of it no program reads.
 - **P0 — PRAGMATA: new shaders stop the game.** Metal took up to 23 s for one shader and two minutes in all, with up to
-  4.7 MB of Metal source each. Check that the next run does not repeat it. Then show a note while the player prepares
-  shaders, and look at why these programs become so large; smaller ones discard the stored shaders, so ask first.
+  4.7 MB of Metal source each. The 20:16 run did not repeat it. Look at why these programs become so large.
 - **P0 — PRAGMATA: images outside the cache.** `[detached-images]` lists them with their holders, `[depth-memory]` the layered
   copies. About 250 MiB had no known owner in the 17:58 run.
 - **P0 — PRAGMATA: storage images at the limit.** `[storage] ... evictions by reason` had 28 `cache eviction` in ten seconds
@@ -149,6 +269,22 @@ reset or discard unique commits or edits to recover repository access.
 - **PRAGMATA: indirect dispatches wait for the draw thread.** The queue worker stops until `draw-commit` has recorded all
   before it: `packet drains by opcode` 0x16 (indirect dispatch) 174 and 0x93 (wait for memory) 145 times in ten
   seconds, 3.5 seconds in all. Record indirect dispatches on that thread too, as direct ones are.
+- **P0, first priority — the effect of the GPU's own shader math.** Turn *Faster shader math* on. The first start builds
+  all shaders again, so judge the second one, on a cool phone. Compare with the 21:15 run: 92 to 111 pictures in ten seconds
+  in the opening screens, the GPU busy for 65 to 78 ms of a frame. `[gpu-costs]` shows what the four small programs take now (about 46 of
+  74 ms). The user's goal is 30 frames a second from the first screens on. If a picture has new faults, switch it off
+  and compare; then look at programs that need exact results.
+- **P0, first priority — PRAGMATA: draw counts read back from the GPU.** On the title screen and in the level the queue worker
+  waits about five times per frame, 1.24 of ten seconds, to read the count of an indirect draw. Let the GPU read the
+  count, or prove that no pending write covers it: 223 of 228 reads found the value unchanged after the wait.
+  The cause is known: `ClassifyIndirectDraw` sends the draws of a mesh program to the processor (`non-vertex path`,
+  1,000 to 5,600 of 4,000 to 8,800 draws in ten seconds) unless there is one record and no count (`meshGpuSide`). Extend that case:
+  write the mesh arguments of each record with a compute program, zero for records past the count, and draw indirectly.
+  Another 1.3 to 2 seconds go into `bindings` in `[draws]`, and mostly 4 to 11 seconds a window in the new game's scene.
+- **P0 — PRAGMATA: depth metadata read back.** `storeBackClearedHtile` waits for the GPU when a program that is not
+  recognized wrote the metadata. Log that program.
+- **P0 — PRAGMATA: do frames of the game and of the GPU overlap?** In the opening they do not. Count the title's polls of the flip
+  status to see whether it waits for the flip or for a GPU label.
 - **P0, first priority — PRAGMATA: frame rate.** The title screen runs at 2.7 to 2.9 frames a second
   (`b89cc87c535`), at 3.0 to 3.2 with fewer dispatches a frame (`e48c2601a7e`). The title keeps its graphics option, so
   compare runs with the same count of `DISPATCH_INDIRECT` a submission on queue 0x0. In the log look at:
@@ -334,7 +470,7 @@ reset or discard unique commits or edits to recover repository access.
   integrated `rxprobe-toolchain-ipa` build, then PRAGMATA conversion journal
   through native compile/link. Linux validation is not Apple SDK or physical
   acceptance. Preserve the LLVM pin and do not initiate a provider build.
-- **Current P0 — recover the completed PRAGMATA conversion without recompiling validated objects.**
+- **Completed PRAGMATA conversion recovery milestone (historical).**
   The latest user report for installed revision `799a2775790c162f12b1b87c0709e74cf144f603`
   says 839 compiler jobs completed over 84,258.5 seconds (about 23 h 24 min),
   producing 1,298,573,720 bytes of object data; linking then completed in 1.2 s.
@@ -355,7 +491,7 @@ reset or discard unique commits or edits to recover repository access.
   again. Recovery is host-tested; no linked PRAGMATA binary was available here
   to exercise its actual size.
 - **Physical preservation-stage interruption (user-reported on the integrated build at `6cbfb6ef95f56034d9a7ea962a9f56afbe7580f8`).** Cache preflight reported 838 verified object hits, one expected assembly miss and zero uncached C++ bytes. Translation took 51.8 s, compilation 21.1 s and linking 1.2 s. The app then force-closed at `preserve linked output…`; `Documents/RecompileX-Linked` was absent. The journal recovered the newest interrupted attempt. This confirms the existing cache identity worked for 838 objects. It does not establish the exact preservation failure or library size. Source review found a second `InspectBase` after linking and before `PersistLinkedGame` creates the recovery directory. The base already passed the same inspection before conversion. The fix reuses only its framework-name list, reports the checked 64-bit linked size before recovery work, and checkpoints validation, hashing, copying, manifest writing and publication durably. `InspectGameLibrary` reads bounded headers/load commands/export metadata and streams the hash; it does not load the whole library. A 1 GiB+1 sparse synthetic library test injects an interruption after 256 MiB of copy, then succeeds in a fresh attempt with digest and manifest validation. Compiler diagnostics now identify the assembly input as `Image.s`/assembly instead of the `-I` option. The precise physical cause remains unconfirmed; physical retest is pending.
-- **P0 — cache preflight and restart recovery.** Before compiler jobs, validate
+- **Completed cache preflight and restart-recovery implementation (historical).** Before compiler jobs, validate
   each existing object and digest sidecar against the unchanged `recompilex-object-cache 1`
   cache key inputs; report verified hits and each miss reason without deleting
   or rewriting any old cache entry. Ask for explicit in-app authorization when
@@ -373,7 +509,7 @@ reset or discard unique commits or edits to recover repository access.
   this exact stage resumption. Packaging is independently retryable from the
   retained verified library. Compiler performance work and compiler argument
   changes remain separate so the 799a277 cache is not invalidated.
-- **P1 — investigate the nearly 24-hour compile separately.** The latest run
+- **Deferred compilation-time investigation (historical priority).** The latest run
   completed all 839 jobs and linking, but the report does not identify per-job
   durations, cache state or exact linked-library size. Keep the existing LLVM
   pin, source partitioning, optimization and cache identity unchanged for the

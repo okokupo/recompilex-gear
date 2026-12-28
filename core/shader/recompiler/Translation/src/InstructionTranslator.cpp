@@ -281,7 +281,15 @@ void emitEntryPrologue(IrProgram& program, IrBlock& entryBlock, const TranslateO
 
     for (std::uint32_t index = 0; index < options.userDataCount; index++) {
         const auto reg = static_cast<ScalarReg>(options.userDataBaseRegister + index);
-        IrValue& value = entryIr.GetUserData(reg);
+        IrValue* recorded = nullptr;
+        if (options.stage == ShaderStageKind::Mesh) {
+            const auto recordWords = options.inputInfo.vertex->mesh.recordWords;
+            for (std::uint32_t word = 0; word < static_cast<std::uint32_t>(MeshRecordWord::Count); word++) {
+                if (MeshRecordUserWord(recordWords, static_cast<MeshRecordWord>(word)) != index) continue;
+                recorded = &entryIr.Emit(IrOpcode::MeshArgument, IrOpcodeType(IrOpcode::MeshArgument), {&entryIr.Constant(MeshArgumentRecordDword + word)});
+            }
+        }
+        IrValue& value = recorded != nullptr ? *recorded : entryIr.GetUserData(reg);
         entryIr.SetScalarReg(reg, value);
         entryIr.SetScalarMaskTag(reg, entryIr.ConstantBool(false));
     }
@@ -776,7 +784,7 @@ IrProgram InstructionTranslator::Translate(const RdnaProgram& decoded, const Con
     };
     const auto regionsOf = [&](const BasicBlock& source) {
         std::vector<SpeculationRegion> regions;
-        if (!speculation.enabled || NanSpeculationSuppressed(options.shaderHash) || UsesTessellationLanes(options.stage) || ((speculation.stageMask >> static_cast<std::uint32_t>(options.stage)) & 1u) == 0u || source.terminator.loopHeader || relativeBlocks.contains(source.id)) return regions;
+        if (!speculation.enabled || options.hostMath || NanSpeculationSuppressed(options.shaderHash) || UsesTessellationLanes(options.stage) || ((speculation.stageMask >> static_cast<std::uint32_t>(options.stage)) & 1u) == 0u || source.terminator.loopHeader || relativeBlocks.contains(source.id)) return regions;
         std::uint32_t index = source.instructionBegin;
         while (index < source.instructionEnd) {
             if (!pureVector(decoded.instructions[index])) {
@@ -878,6 +886,7 @@ IrProgram InstructionTranslator::Translate(const RdnaProgram& decoded, const Con
         context.SetFloatMode(options.floatMode);
         context.SetNativeFloat16(options.nativeFloat16, options.nativeFloat16Fma, options.float16HostNans);
         context.SetNativeInteger16(options.nativeInteger16);
+        context.SetHostMath(options.hostMath);
         context.SetFloat32DenormPreserve(options.float32DenormPreserve);
         context.SetFloat32FlushToZero(options.float32FlushToZero);
         context.SetFloat32FlushDeclared(options.float32FlushDeclared);

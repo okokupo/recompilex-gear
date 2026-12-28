@@ -6,37 +6,49 @@ RecompileX is a fork of AnyPS5 that aims to run PS5 games natively on an iPhone.
 2. **A static recompiler** that turns the game's x86-64 code into ARM64 when it is converted, and small bridges where recompiled code calls a library, since the two follow different calling conventions (System V x86-64 and AAPCS64). How it works and where it stands: [RECOMPILER](RECOMPILER.md).
 3. **An iOS app** that holds the recompiled game and the libraries, with the game's data imported on the device.
 
-## Current PRAGMATA status — starts, then ends without a message
+## Current PRAGMATA status — entry point reached; gameplay remains very slow
 
-PRAGMATA (PPSA02530) converts on a foldable iPhone Duo with an A20 Pro processor,
-iOS 27.3 and LiveContainer, and its startup code runs. Two stops are fixed and
-confirmed on the phone: a missing function at `0x400010`, and a memory pool above
-the end of the iPhone's address space; see
-[the recompiler notes](RECOMPILER.md#address-limit-on-iphone). The game now ends
-without a message soon after it opens `/app0/natives/PS5/runtime.args`. Graphics,
-audio, controller input, gameplay and save/load are not yet confirmed.
+PRAGMATA (PPSA02530) has physically loaded its native library, initialized guest memory and reached the guest entry point through LiveContainer on iOS 27.3. In the latest user-reported test, the opening reached 36.1 FPS, the title screen ran at 3–6 FPS, and gameplay at approximately 0.1–1.5 FPS. Startup/entry-point execution is confirmed; useful gameplay performance is not.
 
-### Next physical run
+One graphics report interval recorded 19,358 MiB cumulatively reclaimed over 152 GPU completion waits, 4,037 MiB of guest imports, 338 MiB of detached images, 9,982 ms attributed to resource binding in a nominal 10-second interval, and 276 MoltenVK timestamp allocation failures with fallback. The reclaim total is cumulative, not a simultaneous-memory figure. The exact guest-import counter field was not supplied: the source distinguishes current live imported bytes from cumulative bytes ever imported. Detached images remain retained while recorder or in-flight command owners require them.
 
-Use the converted library that is already installed; no build or conversion is
-needed. Replace the stop report tweak with the current one, switch it on, sign it
-and start PRAGMATA once; see
-[Finding out why a game stopped](#finding-out-why-a-game-stopped).
+The latest report after revision `bcfb880e` shows zero working-set completion waits and a peak reported working set of 6,643 MiB. Title-screen performance remains about 2–5 FPS. One interval measured 12,648 MiB of direct storage-image uploads and 12,519 MiB of partial write-backs, while GPU busy/idle time averaged 43.7/208.5 ms per frame. Thirty-eight MoltenVK timestamp-allocation errors remain. These measurements confirm that memory-reclamation waits improved; they do not establish that the image transfers are redundant or that the remaining errors come from failed `vkCreateQueryPool` calls.
 
-The log separately contains 16 duplicate SDL Objective-C class warnings
-from `libSceAgcDriver.prx` and `libSceAudioOut.prx`, which both link
-`SDL2-static`. Dreaming Sarah prints the same warnings and plays, and the
-transfer does not involve SDL. Preview 4 release preparation and website
-deployment stay suspended while PRAGMATA startup is P0.
+The source's `StorageTexture::refresh` proves unchanged images from epochs, write stamps, pending-write state, and original content before skipping work. Changed guest blocks or DCC keys require refresh. Partial write-back preserves pending GPU results for guest-visible ranges. The direct upload/write-back paths can use the GPU with host-imported buffers. No transfer suppression was made without evidence that the guest data can safely remain unchanged.
 
-The physical converter source revision was `405ab8039d5a3dbb6d85fa46dbbe037a1bb1ec39`.
-The report states that no game files were uploaded and no remote computer
-performed conversion. This PRAGMATA conversion was local to the phone but was
-not explicitly tested in Airplane Mode. The generated-source count from the
-latest attempt was not available for cross-check here and is omitted from the
-release claim. Existing development records and the user's current report
-corroborate 328,655 discovered functions and 32,036,061 translated
-instructions.
+Draw recipes are only attempted after a draw-cache hit and only apply to eligible direct draws with reusable resources; the current mesh indirect path is outside that recipe. The existing `[recipe] draw` report already exposes pre-check miss reasons and attach/restart counts. The GPU mesh compute shader still consumes a single record, so multi-record GPU processing requires a shader ABI/SPIR-V update and device pipeline-cache invalidation. Approval is needed before that change.
+
+The profiling interval reset now resets `imageResolveUs` together with the other resource-phase values. A host test covers that reset. The zero-wait and frame-rate report remains user-provided; no build or new physical test was run here.
+
+### Current graphics source changes — awaiting player build
+
+Emergency process-memory cleanup no longer drains every reusable pool on each 50 ms emergency poll. It is admitted at most once per second while available process memory is at or below 768 MiB, and rearms only after availability exceeds 1 GiB. With no measured GPU deficit, emergency cleanup requests the existing 64 MiB margin; with a deficit, it requests the measured shortfall plus that margin. The BufferPool targeted overload evicts oldest free, non-slab allocations, at most 64 slots and up to 64 MiB beyond its requested target. A remaining deficit may trigger another bounded callback after required completion; the existing texture-cache fallback remains in place. Active allocations and pool slabs are preserved. A real Vulkan working-set shortage still uses measured shortage handling and can wait for GPU completion when required. The critical idle-trim path uses incremental 64 MiB retention release.
+
+The draw report now separates resource-plan construction from deferred image resolution and table lookups, then reports upload, descriptor updates and other work separately. The 9,982 ms attribution is not treated as pure descriptor-bind cost. The next physical trace should compare these fields to locate actual CPU allocation and image-resolution costs.
+
+The periodic gpu-query-pools report shows application-visible query-pool creates, direct failures and requests deferred by retry backoff, even if timestamp reads did not complete. Timestamp pool capacity and detailed sampling limits are unchanged. MoltenVK can internally fall back after vkCreateQueryPool succeeds, so the retry handler cannot observe that internal path; new counters show application create successes, direct failures and retry-backoff deferrals, but do not prove why a downstream fallback occurred. No shader or shader-cache input changed.
+
+The existing indirect path skips broad completion only when imported argument and count ranges have no pending writer. CPU record reads remain when writes are pending/unresolved or the current mesh-argument ABI cannot safely express multi-record draws. No shader changes were made. Earlier compatible array supersession and descriptor-state correctness changes remain in source. Dreaming Sarah and Mortal Kombat 60 FPS compatibility has not been re-measured.
+
+Focused host WorkingSetRoom tests pass with strict GCC warnings and ASan/UBSan, with LeakSanitizer disabled. A source-fragment harness checks targeted LRU eviction. There has been no full AGC/Vulkan compile, validation-layer run, player build or new physical measurement. StopReport remains enabled. No caches, compiled game libraries or saves were changed.
+
+### Next physical test
+
+Build and test only after independent source review. Keep StopReport enabled. In the same PRAGMATA scene and reporting interval, capture:
+- opening/title/gameplay FPS;
+- working-set rounds, bytes freed and GPU-wait count;
+- memory-trim releases;
+- live and ever guest-import counters with their exact labels;
+- detached-image bytes plus owners/last-present age;
+- resource plan, image resolution, upload and descriptor-work timings;
+- timestamp pool create success/failure/deferred counts, dropped ranges and MoltenVK warnings;
+- indirect draw path counts and waits.
+
+Do not clear shader caches or replace the converted game library for this measurement. Existing Dreaming Sarah and Mortal Kombat behavior should be checked in their previously tested scenes with StopReport still enabled.
+
+### Player compilation correction
+
+The player build error at source revision a7ef98ef was a Vulkan function pointer wrapper mismatch in CommandState::BindDescriptorSet. cmdBindDescriptorSets is a plain member of DeviceFunctions, not a TrackedFunction; the call uses Context::Resolved. The remaining modified tracked Vulkan calls use members declared as TrackedFunction, while direct descriptor-bind paths use Resolved. This source fix is historical and does not provide Apple/Vulkan validation for the current changes.
 
 ### Separate compilation, recovery and packaging reports
 
@@ -396,7 +408,12 @@ variable `RX_LIST_GPU_BUFFERS` (any value) brings the old way back, and *Faster 
 in the player's settings sets it when it is off.
 [`size_tessellation_buffers.py`](../../tools/ios/size_tessellation_buffers.py) sizes the
 temporary buffers of tessellated draws by what the shaders really write; MoltenVK takes
-the largest size that Vulkan allows, 512 bytes for each vertex. Two more scripts change SPIRV-Cross:
+the largest size that Vulkan allows, 512 bytes for each vertex.
+[`inline_precise_math.py`](../../tools/ios/inline_precise_math.py) lets Metal inline the additions
+and multiplications that must not be merged. SPIRV-Cross wrote each of them as a call of a function
+marked `[[clang::optnone]]`. The change follows upstream (`98cbb7c0`, `95fe5ad4`, and `300681bb` for the
+sign of zero) and also rewrites the Metal source that an existing cache holds, so nothing has to be
+converted again; Metal compiles each shader once more. Two more scripts change SPIRV-Cross:
 [`localize_mesh_outputs.py`](../../tools/ios/localize_mesh_outputs.py) keeps mesh outputs in
 each thread's own memory, and [`keep_loop_values.py`](../../tools/ios/keep_loop_values.py)
 corrects loops that end in more than one block. MoltenVK and SPIRV-Cross are under the
@@ -1661,7 +1678,7 @@ On Linux, linking Dreaming Sarah's objects against the real base with the update
 
 ### When the player opens
 
-1. It shows the **game library**: every `Game-<title ID>.dylib`, with the title and `sce_sys/icon0.png` of its data folder, and a legacy `Game.dylib` with `Documents/app0` (hidden when the library also holds that title). A row without data says to add the game's folder to Documents. **Settings** has *Show diagnostics in games*, stored in `NSUserDefaults` as `RXShowDiagnostics`, and *Draw on more cores* (`RXDrawOnMoreCores`, on by default), which sets `APS5_DRAW_PIPELINE=1`, `APS5_PIPELINED_DRAWS=32`, `APS5_PIPELINE_DISPATCH=1` and `APS5_PIPELINE_DISPATCH_MISSES=1` for the next game that starts. *Faster graphics passes* (`RXFasterGraphicsPasses`, on by default) sets `RX_LIST_GPU_BUFFERS=1` when it is off. While a game waits longer than three seconds for a shader pipeline, a note at the bottom of the screen shows how long.
+1. It shows the **game library**: every `Game-<title ID>.dylib`, with the title and `sce_sys/icon0.png` of its data folder, and a legacy `Game.dylib` with `Documents/app0` (hidden when the library also holds that title). A row without data says to add the game's folder to Documents. **Settings** has *Show diagnostics in games*, stored in `NSUserDefaults` as `RXShowDiagnostics`, and *Draw on more cores* (`RXDrawOnMoreCores`, on by default), which sets `APS5_DRAW_PIPELINE=1`, `APS5_PIPELINED_DRAWS=32`, `APS5_PIPELINE_DISPATCH=1` and `APS5_PIPELINE_DISPATCH_MISSES=1` for the next game that starts. *Faster graphics passes* (`RXFasterGraphicsPasses`, on by default) sets `RX_LIST_GPU_BUFFERS=1` when it is off. *Hold the display at its maximum rate* (`RXHoldDisplayRate`, on by default) runs a display link that asks for the screen's highest refresh rate; the log shows the rate every 30 seconds. *Faster shader math* (`RXFasterShaderMath`, off by default) sets `APS5_HOST_SHADER_MATH=1` (see [Host shader math](ARCHITECTURE.md#host-shader-math)). These shaders have a folder of their own in the shader cache, and `APS5_SHADER_CACHE_NO_PRUNE=1` keeps the others. While a game waits longer than three seconds for a shader pipeline, a note at the bottom of the screen shows how long. When the shaders of earlier runs take longer than six seconds at the start, the note counts them.
 2. It finds each game's data in `Documents`: a top-level folder or a folder one level down whose `sce_sys/param.json` has the title ID, or `Documents/RecompileX/<title ID>/app0`. `Documents/app0` wins for its title, so existing installs keep working.
 3. Choosing a game sets the game root: `Documents` when the data is `Documents/app0` (so Dreaming Sarah keeps the saves it already has under `Documents/_sd`), otherwise `Documents/RecompileX/<title ID>`, where `app0` is a relative link to the data folder. Each game therefore has its own `_sd`, `run/data` and `run/download0`.
 4. It writes everything the game and the libraries print to `Documents/player.log` (the logs of the three runs before move to `player-previous.log`, `player-previous-2.log` and `player-previous-3.log`), points `ANYPS5_VULKAN_LIBRARY` and `SDL_VULKAN_LIBRARY` at the bundled MoltenVK, makes the game root the working folder, so `/app0` is `<root>/app0`, and loads the game's library.

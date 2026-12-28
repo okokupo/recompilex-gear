@@ -29,6 +29,7 @@ struct GuestMemorySnapshot {
     std::span<const std::byte> bytes;
     bool compared = false;
     std::shared_ptr<const SnapshotDiagnostic::Origin> origin{};
+    bool programHeader = false;
 };
 
 // A guest allocation imported with VK_EXT_external_memory_host, usable by the GPU in place.
@@ -292,6 +293,7 @@ void CountLeaseOutcome(bool synced, std::uint64_t batchSerial, bool writes);
 void FinishLeaseWork();
 void FinishLeaseWrites();
 bool LeaseWorkPending();
+bool LeaseWritesPending();
 bool LeaseWritesMayBePending();
 struct LeaseStats {
     std::uint64_t deferred = 0;
@@ -330,6 +332,7 @@ struct AddressSpaceStats {
     std::uint64_t dissolvedImports = 0;
     std::uint64_t waiterDrops = 0;
     std::uint64_t patchedEpoch = 0;
+    std::uint64_t movedGeneration = 0;
     std::uint64_t rebuiltGrowth = 0;
     std::uint64_t heapRetries = 0;
     std::uint64_t heapRetryImports = 0;
@@ -337,6 +340,7 @@ struct AddressSpaceStats {
     std::uint64_t heapRetryRetakes = 0;
 };
 AddressSpaceStats AddressSpaceCounters();
+void ForgetAddressSpace();
 
 struct MirrorStats {
     std::uint64_t heapMirrors = 0;
@@ -501,6 +505,7 @@ public:
     // GuestBufferMemory.cpp): its lease and the sorted, immutable regions of the ranges served in
     // place by imports and mirrors. Opaque outside GuestBufferMemory.cpp.
     struct AddressSpace;
+    static std::shared_ptr<const AddressSpace> UnpinnedSpace(const AddressSpace& space);
     void WriteBack();
     bool WritesOverlap(std::uint64_t address, std::size_t bytes) const;
     bool CopiedWritesOverlap(std::uint64_t address, std::size_t bytes) const;
@@ -550,6 +555,8 @@ public:
     // build's own lease, or by the cached address space it holds.
     bool HoldsLease() const { return !lease.empty() || space != nullptr; }
     bool SpaceOnly() const;
+    enum class OwnParts : std::uint8_t { None, NoSpace, SpaceCopies, SparseMirrors, Snapshot, AcrossImports, OutsideSpace };
+    OwnParts OwnPartsBesideSpace() const;
     std::shared_ptr<const void> ReleaseSpace();
     bool RetakeSpace();
     bool RebaseSpace();

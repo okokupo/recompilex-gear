@@ -1,6 +1,153 @@
 # RecompileX development status
 
-**Current P0: resolve PRAGMATA startup compatibility after successful native conversion and installation**
+## PRAGMATA performance pass of December 28: source changes awaiting a player build
+
+One pass over the paths that hold PRAGMATA back, with the user's approval to discard the saved
+shaders once. The shader recompiler changed, so every translated shader is rebuilt at its first use.
+Game libraries, object caches and saves are untouched. StopReport stays on. No player was built and no
+workflow was started. None of the numbers below were measured on the phone after the change.
+
+**What the last device log showed.** On the title screen the packet thread was busy for about 8.5 of
+10 seconds and the thread that commits draws for about 7, while the GPU worked 35 to 45 ms per
+picture: the processor and the waits between the two are the limit there. In the first gameplay scene
+one draw samples a table of about 1,600 textures. The sampled cache held 1,500 to 1,750 entries, and
+3,000 textures were evicted and 3,000 made in every 10 seconds while no picture was finished. Dropping
+the least recently used texture for each new one removes exactly the one the table needs next, so one
+missing texture made the whole table again, at up to 10 seconds for one draw.
+
+**Changes**
+
+- *Texture memory.* When the GPU runs out of room, sampled textures no present used lately still go
+  first. Then the ones idle for longer than twice their longest gap between uses go, then the ones
+  whose next use is farthest by that gap. A texture made again after an eviction keeps its history. In
+  a model of the scene (1,600 textures in a table, 240 beside it, room for 1,700) 1,260 textures are
+  made over eight frames instead of 14,720. The `[texture-cache]` line counts textures made again.
+- *Indirect mesh draws.* `MeshArguments.comp` translates every record of a draw, applies the draw
+  count, and hands base vertex, start instance and draw index to the mesh shader through the record's
+  argument block. One program serves all records, and the records are no longer read on the processor
+  or drained for. Programs the scheme cannot serve keep the old path.
+- *DISPATCH_INDIRECT* on queue 0 is queued behind the draws ahead of it instead of draining them.
+- *Address space of shaders.* An allocation change replaces the ranges the change log names instead
+  of rebuilding the whole space, and threads that need the same space share one build.
+- *Address-based draws* skip the program headers, which lie outside GPU memory, when they decide
+  whether a build can be reused. A new `[rescache]` line names the reason of every refusal.
+- *Timestamps.* Batches share at most ten query pools instead of owning one each, so MoltenVK
+  allocates a bounded number of counter buffers.
+- *Caches.* The player keeps 192 MiB of resource plans and 96 MiB of results, halved while less than
+  768 MiB are left to the process. A half full dispatch cache only admits a dispatch at its second
+  sight. The draw cache gives memory back while it brings no hits. A record's changed user word is
+  forwarded to the shader instead of rebuilding its stage.
+- *Bug fixes.* Mesh draws read a 16-bit index buffer that starts between two dwords one index off.
+  Two rules of the commits since 81db2bb went too far: an array image was dropped as soon as a larger
+  one of the same memory appeared, even if the frame still used both, and an indirect draw could read
+  its records on the processor while a shader was still storing them through an address. Arrays used in
+  this or the last present now stay while there is room, and such draws take their records on the GPU.
+
+**Validation** on Linux with lavapipe: see the commit message of this change for the test runs. The
+execution test of the mesh records needs subgroups of 32 lanes, which lavapipe does not have; it passed
+there on a local build limited to 8 threads per group, in all three modes (processor path, settled
+records, records resolved on the GPU). It has not run on an Apple GPU.
+
+**Not done.** Render targets of different shapes that share memory are still copied through guest
+memory when one follows the other; the log names 150 GB of such copies in one session. That is GPU
+time, which does not limit the picture rate yet.
+
+## PRAGMATA graphics performance follow-up at 788c62e (historical)
+
+**Current P0:** improve PRAGMATA rendering performance while preserving shader caches, converted game libraries, saves, StopReport, and existing Dreaming Sarah/Mortal Kombat behavior.
+
+The latest physical report after `bcfb880e` shows the memory-reclamation correction holding: zero working-set GPU completion waits and a peak reported working set of 6,643 MiB. The title screen remains at about 2–5 FPS. One interval reports 12,648 MiB of direct storage-image uploads and 12,519 MiB of partial write-backs; GPU time averages 43.7 ms busy and 208.5 ms idle per frame. The user also reports 38 remaining MoltenVK timestamp-allocation errors. These are interval/cumulative traffic reports as labeled by the source, not simultaneous memory usage.
+
+Source review confirms that storage images are cached by a device/surface key and that refresh skips transfers when epoch, write-stamp, pending-write and content proofs establish unchanged data. A refresh reaches upload for changed guest blocks or changed DCC keys; partial write-back preserves pending GPU results when guest-visible bytes or overlapping resources need them. The direct upload route can detile from a Vulkan host import on the GPU, and the direct write-back path can retile to that import; these counters do not by themselves prove CPU readback or redundant transfer. No safe change can skip them without evidence that the guest-visible write or changed input is unnecessary. The physical trace lacks cache create/hit/eviction totals and upload-reason breakdown, so the reported traffic is not yet attributed to cache churn versus real guest writes.
+
+Draw-recipe reuse is similarly gated: the stored recipe is only built for eligible direct draws with reusable, non-space-reuse resources and a current proof; the lookup is only attempted after a draw-cache hit. Mesh indirect draws do not use this direct-draw recipe path. Existing `[recipe] draw` telemetry distinguishes no-recipe, device, template, target, and recordability misses and reports attachments/restarts. The zero-hit count alone does not identify which gate dominates.
+
+The GPU mesh argument compute shader reads one guest record address and writes one translated argument record; driver admission currently requires a single indirect mesh record. Safe multi-record GPU processing therefore needs a per-record shader/argument ABI and embedded SPIR-V update, which changes pipeline-cache input. No such change was made because it would invalidate the device shader cache and requires the user's approval. Existing conservative CPU handling remains.
+
+The 38 MoltenVK messages cannot be mapped to the retry path without the exact warning text and the paired `[gpu-query-pools]` create-success/failure/deferred line. The retry code only observes `vkCreateQueryPool` return values; it cannot catch MoltenVK fallback after a successful Vulkan call.
+
+The draw interval profile omitted `imageResolveUs` from its resource-phase reset. The resource-phase totals now share a tested `Reset()` method so image-resolution time is cleared with bindings, upload, descriptor, and other time. This corrects reporting only; it does not reduce rendering work.
+
+The latest physical report after revision 70f840c7 measured 36.1 FPS in the opening, 3–6 FPS at the title screen, and about 0.1–1.5 FPS during gameplay. One interval reported 19,358 MiB cumulatively reclaimed over 152 GPU completion waits. This sum is cumulative work, not simultaneous memory use. The same report listed 4,037 MiB of guest memory imports, 338 MiB of detached images, 9,982 ms attributed to resource binding in a nominal 10-second interval, and 276 MoltenVK timestamp allocation failures with emulated fallback. StopReport remains enabled.
+
+Source review found the emergency low-process-memory check was bypassing the normal cooldown and calling BufferPool::ReleaseRetained() with no target, which fully trims reusable buffer and image pools. It now has a one-second per-pressure-episode gate (emergency threshold 768 MiB; rearm above 1 GiB) and when there is no measured GPU deficit, requests the existing 64 MiB margin; with a measured deficit it requests that deficit plus the same margin. The new targeted overload evicts oldest free, non-slab allocations first, at most 64 slots and no more than a further 64 MiB beyond its target; active allocations and reusable slabs remain untouched. If a measured GPU shortage persists after that release, WorkingSetRoom may invoke the callback again after its required GPU completion. The critical idle trim path also returns at most 64 MiB of retained buffers per pass. A real Vulkan working-set deficit still requests enough release for the measured shortage and can use the existing queue-safe completion path if pressure remains. These changes target idle-pool churn; they do not remove required GPU waits or establish a frame-rate improvement.
+
+The 9,982 ms number is not just vkCmdBindDescriptorSets. ShaderResources stage A accounts for content-key/address/descriptor planning; stage B performs deferred sampled/storage image resolution and image-table lookups. Draw reporting now separates resource plan, image resolution, upload, descriptor work, and remaining work. This is an instrumentation clarification, not a suppression of descriptor commands. The next same-scene trace can identify whether planning, image lookup/allocation, uploads, or descriptor updates dominate.
+
+GuestBufferMemory records both current tracked live bytes and process-lifetime successful-import bytes. The user-reported 4,037 MiB cannot be classified as simultaneous live memory without the exact source log field. Detached image diagnostics already expose byte totals and ownership/last-present information. Images still held by recording or in-flight commands cannot safely be released just because they appear detached from a cache; the existing recorder lifetime and completion rules remain in force. The earlier array-image supersession correction continues to retire clean smaller arrays when a larger compatible array replaces them.
+
+The application retry path sees failures returned directly by vkCreateQueryPool; it cannot catch an internal MoltenVK allocation fallback that occurs after the Vulkan call succeeds. The periodic gpu-query-pools report now distinguishes application-visible query-pool create successes, failures, and requests deferred by retry backoff; it is emitted with the existing draw/barrier diagnostics even if timestamp reads did not complete. Timestamp pool capacity and detailed sampling limits are unchanged. The exact MoltenVK warning path and whether its fallback is caused by this application's query demand still require a physical trace. This instrumentation does not change guest shaders, shader-cache inputs, or runtime rendering.
+
+The existing indirect-draw path remains conservative. Imported argument and count ranges proven to have no pending GPU writer already skip the broad completion wait. CPU-side record handling remains for unresolved or pending writes and mesh cases whose current single-record shader argument ABI cannot safely represent multi-record indirect draws. No unsafe bypass was added. The current counters should be compared with the next physical trace before changing this path further.
+
+Focused WorkingSetRoom tests pass with strict GCC warnings and ASan/UBSan (LeakSanitizer disabled in this sandbox). A source-fragment harness checks the bounded LRU release algorithm. Full AGC/Vulkan integration compilation, same-GPU validation-layer comparisons, and physical performance measurements are unavailable here. No shader-cache input, player, game library, save, or game data changed. No build was started. Dreaming Sarah and Mortal Kombat's prior 60 FPS compatibility is preserved in source but not re-measured by these changes.
+
+## Earlier PRAGMATA graphics performance baseline (historical)
+
+The user-reported baseline for one PRAGMATA reporting interval was 14.9 GiB
+cumulative reclamation, 220 working-set rounds and 217 GPU completion waits.
+This is not a peak or simultaneous-memory measurement. CPU-side indirect mesh
+draws, repeated graphics binding cost, duplicate resources and GPU timestamp
+allocation failures were also reported. StopReport must remain enabled.
+
+At source revision `81db2bb275305c69782d7cc6abde750a32cf583e`, the working-set
+controller could schedule another full GPU completion shortly after a wait
+freed enough memory. Source changes now impose a 100 ms starting cooldown with
+exponential growth up to 1.6 s while use remains close to the existing limit;
+when usage becomes comfortably lower, normal polling resumes. Existing limits,
+release order and required synchronization barriers are retained.
+
+Timestamp-pool allocation failure now backs off from 100 ms to a 3.2 s maximum,
+limits retries to once per batch and emits rate-limited failure diagnostics.
+A fixed-size descriptor memo suppresses only repeated exact binds within the
+same command-state lifetime and is cleared on invalidation or layout changes.
+This targets redundant Vulkan binding calls; it does not prove or remove
+duplicate resource allocations.
+
+Multi-record indirect mesh draws remain unchanged. The current mesh argument
+shader/ABI consumes one record address, so safe GPU multi-draw support needs a
+per-record argument design and dedicated shader correctness validation. No
+guest shader source, shader cache key or cache directory was changed. The
+storage-image visibility synchronization before CPU-reading pending indirect
+arguments remains in place.
+
+The focused WorkingSetRoom, timestamp-retry and descriptor-memo tests each
+passed with GCC `-Wall -Wextra -Wconversion -Wsign-conversion -Werror` and
+ASan/UBSan (LeakSanitizer disabled). WorkingSetRoom was compiled with a temporary
+type-only Vulkan header shim; that verifies its tested logic but not Vulkan SDK
+integration. The complete repository suite, AGC build, Vulkan validation-layer
+suite, GPU trace comparison and device measurements were unavailable in this
+workspace. No claim of reduced PRAGMATA GPU waits, improved frame rate or
+preserved 60 FPS compatibility can be made until the same scene and report are
+measured on a player build. StopReport remains enabled.
+
+### Player compile error correction — source-only
+
+Review of the failed player build at `a7ef98ef` confirmed that
+`Context::tracked` takes a `TrackedFunction<T>` member pointer, but
+`DeviceFunctions::cmdBindDescriptorSets` is a plain
+`PFN_vkCmdBindDescriptorSets`. `CommandState::BindDescriptorSet` now calls
+`Context::Resolved` for this entry point. An audit of the other modified
+`context.tracked` calls found their members declared as `TrackedFunction`;
+modified descriptor binds in Draw and ShaderResources use `Resolved`.
+
+Focused host checks remain green, but they do not compile Recorder.cpp against
+the full Vulkan/AGC build. Apple-targeted compilation is still required. No
+build or workflow was started.
+
+### PRAGMATA graphics follow-up at 3de26b8e — source-only, unbuilt
+
+The WorkingSetRoom cooldown has a throttled emergency check: while the cooldown is active, process-available memory is sampled at most every 50 ms, and availability at or below 768 MiB bypasses the delay. This pass now requests the existing 64 MiB idle-release target when Vulkan reports no working-set shortage or GPU telemetry is unavailable. Missing/unsupported process-memory measurements do not activate it. If GPU budget remains short, cleanup uses the existing cache-release and queue-safe deferred-retirement path.
+
+Descriptor set memoization now honors `CommandState::Begin(..., suppress)`; suppression-off binds every non-null set and invalidates the bind point's memo to prevent stale reuse if suppression later resumes. The direct graphics-bind audit found untracked binds only on fallback paths where no recording CommandState is available. Begin, invalidation, secondary-command execution and layout changes reset the memo.
+
+Indirect count and argument ranges are checked separately. When both ranges are imported and have no pending writes, CPU record interpretation skips the global `FinishLeaseWrites` completion. Other paths retain their existing synchronization. This removes a redundant wait, while CPU record/count reads needed for conservative mesh handling remain.
+
+When a larger array image is created for the same validated base and storage layout, clean smaller cached array images are retired immediately rather than waiting for the total cache to exceed budget. Dirty entries are preserved, and in-flight resources remain recorder-owned until safe completion. This targets superseded storage-array shadow allocations; distinct cropped depth shadows are not shared because recorded commands can still reference each image.
+
+Four focused tests exercise these conditions, including emergency idle release when the GPU budget is comfortable; the existing GPU timestamp retry regression also passed. No guest shader, shader-cache identity, cache directory, player, compiled game library, save, or game data changed. The focused host tests have no physical GPU validation in this workspace. No player build was started; StopReport remains required. Dreaming Sarah and Mortal Kombat performance remains un-revalidated.
+
+**Historical P0 at 3de26b8e: reduce PRAGMATA graphics memory churn and CPU/GPU synchronization without changing shader-cache inputs**
 
 ## Preview 4 physical milestone and current objectives
 
@@ -190,6 +337,64 @@ page, reads every code page before the game starts, logs exits from every librar
 and samples the game without pause. Its signature check is tested against a signed,
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
+
+**PRAGMATA: which programs fill the opening frame, and shaders in the GPU's own math (December 27, 2026, from the 21:15
+log).** The run used `c3617ce77e2` with *Faster shader math* off. The user saw no difference.
+
+- *Correction.* Inlined additions and multiplications, the change of the run before, were not the main cost. The opening
+  screens show 92 to 111 pictures in ten seconds (111 to 137 before), with the GPU busy for 65 to 78 ms of a frame.
+- *Confirmed.* On the title screen the GPU works 35 to 100 ms per frame, against about 130 ms before. The picture rate stays at
+  2.6 to 3.6 a second, because waiting grew to 100 to 250 ms. The display is held at its highest rate. Metal compiled 1,364 shaders
+  again at the start in 128.6 s, and none failed.
+- *Finding.* `[gpu-costs]` names the opening frame's 74 ms: the upscaler takes 25 to 31 ms, and three other small programs 13 to
+  20 ms together. Their exact translation is about twenty times as long as their own code. It picks the console's NaN bits,
+  orders zeros, flushes denormals and imitates unorm and logarithm results for every pixel.
+- *Change.* `APS5_HOST_SHADER_MATH` translates float instructions to the GPU's plain operations, half precision included.
+  *Faster shader math* in the player, off by default, now sets it instead of `APS5_FAST_F32` and `APS5_HOST_F16_NANS`.
+  Operations per thread of the four programs: 22,360 to 3,305, 7,077 to 1,201, 8,793 to 618 and 2,050 to 485.
+- *Finding.* In the opening the draw thread waited 10 to 14 ms per frame for the GPU, before a program read an image's memory
+  as a buffer.
+- *Change.* The image is now stored in the GPU's order there, without the wait, when all pending writes over it are
+  known. `APS5_NO_BUFFER_FLUSH_GPU_ORDERED` restores the wait.
+- *Change.* An ordered store took a block for untouched when a fill over it was recorded but had not run, and put the older
+  image over it. A newer pending write now counts as written. This also concerns the ordered stores that existed before.
+- *Checked on Linux.* Pictures of three of the programs in both modes: 86 to 99.6 % of the pixels are bit-identical, and the others
+  differ by one step of the 11- or 10-bit format. A new test compares 94,683 results of 64 instructions in both modes. All 62
+  driver tests give the results of before in three configurations. Nothing ran on an Apple GPU.
+- *Effect.* The first start translates and compiles the saved shaders of every game once more, in both settings of the
+  switch. Games, saves, converted libraries and the object cache stay.
+- *Next.* The title screen and the level wait for the GPU about five times per frame to read the draw counts of indirect draws.
+
+**Why the GPU is so slow: every exact addition and multiplication was a function call (December 27, 2026, from the 20:16
+log).** The run used `035d2699014`. The user saw a little less freezing, about 16 frames a second after the grey screen, 2 to 4
+in the menus, and a stop in the new game's scene. Dreaming Sarah and Mortal Kombat run at 60.
+
+- *Finding.* The GPU is the limit from the start: the opening screens keep it busy for 59 to 63 ms of a frame of 73 ms.
+- *Finding.* The translated shaders mark additions and multiplications as `NoContraction`, because the console does not
+  merge them. SPIRV-Cross, inside MoltenVK, wrote each one as a call of a function marked `[[clang::optnone]]`,
+  which Metal may not inline. The upscaler of the opening screens makes about 525 such calls in each of 2.1 million
+  threads. In the 15:03 run it was charged with 30 of 90 ms.
+- *Evidence from others.* Upstream fixed it in `98cbb7c0` and `95fe5ad4` (October 21 and November 25, 2026). Its author
+  measured 26.6 ms before and 6.0 ms after for one pass on an M4 Pro, with the same picture bit for bit. Other projects report
+  gains between 1.6 and several times. What it brings here is not measured.
+- *Change.* `tools/ios/inline_precise_math.py` lets Metal inline these functions, with contraction switched off inside
+  them, and keeps the sign of a zero product (`300681bb`). It also corrects the Metal source that an
+  existing cache holds. No translated shader is discarded, but Metal compiles all of them once more at the next start.
+- *Change.* While the player builds the shaders of earlier runs for longer than six seconds, a note shows how many are done.
+- *Change.* *Hold the display at its maximum rate* in the player's settings, on by default, as in the user's Madeira
+  build: a display link asks for the highest refresh rate, so iOS does not lower it while the title is slow.
+- *Change.* *Faster shader math*, off by default, sets `APS5_FAST_F32` and the new `APS5_HOST_F16_NANS`. The shaders
+  no longer imitate the console's NaN bits. The upscaler shrinks from 110,351 to 65,536 SPIR-V words. They are
+  translated again into a folder of their own; the present ones stay.
+- *Change.* While `APS5_PROFILE_GPU_EVERY` is set, one frame in 30 seconds runs with every command in a batch of its own, and
+  `[gpu-costs]` lists what each one took. The stamps inside a batch no longer measure anything on the phone.
+- *Confirmed.* The memory changes of the run before work: 895 MiB of textures stay set aside (they came back within seconds),
+  memory without an owner fell from about 650 to 335 MiB, and no new shader took long.
+- *Finding.* It still stopped for GPU memory, at 7,859 of 8,192 MiB. Imports of title memory hold 4,448 MiB, textures 989,
+  storage images 926 (six growing arrays of one shadow map 324 of them, evicted images that wait for the GPU 352),
+  and buffers 577.
+- *Checked.* The rewritten stored text equals a new translation in every function the shaders use. Driver and tool tests
+  passed, also with every command in a batch of its own. The changed MoltenVK was not built, and nothing ran on a phone.
 
 **PRAGMATA: the first scene of a new game, new shaders, memory and rumble (December 27, 2026, from the 18:48 log).**
 The run used `f907faf64c1`. The new game loaded into its first scene for the first time, showed a few pictures and

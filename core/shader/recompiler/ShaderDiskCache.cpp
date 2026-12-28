@@ -616,6 +616,7 @@ void encodeArtifact(Writer& writer, const CompiledShaderArtifact& result) {
     writer.Value(result.barycentricEmulation.smooth);
     writer.Value(result.barycentricEmulation.linear);
     writer.Value(result.barycentricEmulation.smoothOffset);
+    writer.Value(result.meshRecordWords);
     writer.Value(result.meshBarycentrics.has_value());
     if (result.meshBarycentrics) {
         writer.Value(result.meshBarycentrics->emulation.active);
@@ -688,6 +689,7 @@ void decodeArtifact(Reader& reader, CompiledShaderArtifact& result) {
     reader.Value(result.barycentricEmulation.smooth);
     reader.Value(result.barycentricEmulation.linear);
     reader.Value(result.barycentricEmulation.smoothOffset);
+    reader.Value(result.meshRecordWords);
     bool hasMeshBarycentrics = false;
     reader.Value(hasMeshBarycentrics);
     result.meshBarycentrics.reset();
@@ -2080,11 +2082,12 @@ DiskStore& store() {
 }
 
 std::uint64_t SourceVersion() {
-    return SourceVersionFor(NanSpeculation(), ExactF32Arithmetic());
+    return SourceVersionFor(NanSpeculation(), ExactF32Arithmetic(), HostShaderMath());
 }
 
-std::uint64_t SourceVersionFor(const NanSpeculationConfig& speculation, bool exactF32) {
+std::uint64_t SourceVersionFor(const NanSpeculationConfig& speculation, bool exactF32, bool hostMath) {
     auto version = exactF32 ? Generated::SourceVersion : Generated::SourceVersion ^ 0x9e3779b97f4a7c15ull;
+    if (hostMath) version ^= 0xbb67ae8584caa73bull;
     const auto mix = [&](std::uint64_t value) {
         version = (version ^ value) * 0x9e3779b97f4a7c15ull;
         version ^= version >> 29u;

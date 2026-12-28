@@ -33,8 +33,25 @@ std::uint64_t WorkingSetRoom::Spare(const GpuWorkingSet& set) noexcept {
     return std::min(allowed - set.used, set.deviceFree - DeviceReserve);
 }
 
-void WorkingSetRoom::Keep(Clock::time_point now, const WorkingSetSteps& steps) {
-    if (working || !Due(now)) return;
+bool WorkingSetRoom::EmergencyPollDue(Clock::time_point now) noexcept {
+    if (Due(now) || now < nextEmergencyCheck) return false;
+    nextEmergencyCheck = now + EmergencyCheckInterval;
+    return true;
+}
+
+bool WorkingSetRoom::EmergencyReclaimDue(std::optional<std::uint64_t> available, Clock::time_point now) noexcept {
+    if (!available) return false;
+    if (*available > EmergencyRearmAvailable) {
+        nextEmergencyReclaim = {};
+        return false;
+    }
+    if (!EmergencyPressure(available) || now < nextEmergencyReclaim) return false;
+    nextEmergencyReclaim = now + EmergencyReclaimInterval;
+    return true;
+}
+
+void WorkingSetRoom::Keep(Clock::time_point now, const WorkingSetSteps& steps, bool emergency) {
+    if (working || (!emergency && !Due(now))) return;
     working = true;
     const struct Done {
         bool& flag;
@@ -42,15 +59,28 @@ void WorkingSetRoom::Keep(Clock::time_point now, const WorkingSetSteps& steps) {
     } done{working};
     const auto before = steps.read();
     if (!before) {
+        if (emergency) {
+            ++totals.rounds;
+            steps.releaseUnused(Extra);
+        }
         next = Clock::time_point::max();
         return;
     }
     totals.most = std::max(totals.most, before->used);
     totals.leastFree = std::min(totals.leastFree, before->deviceFree);
     auto missing = Missing(*before);
-    if (missing == 0) {
-        next = now + (before->used + Reserve + Close > before->limit || before->deviceFree < DeviceReserve + Close ? CloseInterval : FarInterval);
-        pause = ShortestPause;
+    if (missing == 0 && !emergency) {
+        const bool close = before->used + Reserve + Close > before->limit || before->deviceFree < DeviceReserve + Close;
+        if (waitedRecently && close) {
+            next = now + pause;
+            pause = std::min<Clock::duration>(pause * 2, LongestPause);
+        } else {
+            next = now + (close ? CloseInterval : FarInterval);
+            if (!close) {
+                pause = ShortestPause;
+                waitedRecently = false;
+            }
+        }
         return;
     }
     ++totals.rounds;
@@ -60,6 +90,7 @@ void WorkingSetRoom::Keep(Clock::time_point now, const WorkingSetSteps& steps) {
     if (missing = Missing(after); missing != 0) {
         ++totals.finished;
         steps.finishGpuWork();
+        waitedRecently = true;
         steps.releaseUnused(missing + Extra);
         after = steps.read().value_or(after);
         missing = Missing(after);
@@ -67,8 +98,17 @@ void WorkingSetRoom::Keep(Clock::time_point now, const WorkingSetSteps& steps) {
     totals.freed += before->used > after.used ? before->used - after.used : 0u;
     const auto ended = std::max(now, Clock::now());
     if (missing == 0) {
-        next = ended + CloseInterval;
-        pause = ShortestPause;
+        const bool close = after.used + Reserve + Close > after.limit || after.deviceFree < DeviceReserve + Close;
+        if (waitedRecently && close) {
+            next = ended + pause;
+            pause = std::min<Clock::duration>(pause * 2, LongestPause);
+        } else {
+            next = ended + (close ? CloseInterval : FarInterval);
+            if (!close) {
+                pause = ShortestPause;
+                waitedRecently = false;
+            }
+        }
     } else {
         ++totals.without;
         next = ended + pause;
